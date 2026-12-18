@@ -1,52 +1,40 @@
-import asyncio
-from aiortc import RTCPeerConnection, RTCSessionDescription
-from avatars import create_avatar
-from streamout.webrtc import WebRTCOutput
+from typing import Dict
 from server.session_manager import session_manager
-from config import CONFIG
+from utils.logger import get_logger
+
+logger = get_logger("RTCManager")
+
 
 class RTCManager:
-    async def create_session(self, sdp: str, sdp_type: str, avatar_id: str | None = None) -> dict:
-        offer = RTCSessionDescription(sdp=sdp, type=sdp_type)
-        pc = RTCPeerConnection()
+    """Quản lý tập trung các kết nối WebRTC (RTCPeerConnection)."""
 
-        aid = avatar_id or CONFIG["avatar"]["avatar_id"]
-        video_path = f"data/avatars/{aid}/source.mp4"
-        avatar = create_avatar(
-            model=CONFIG["avatar"]["model"],
-            avatar_id=aid,
-            video_path=video_path,
-        )
+    def __init__(self):
+        self._pcs: Dict[str, object] = {}
 
-        output = WebRTCOutput(avatar)
-        video_track, audio_track = await output.start()
-        pc.addTrack(video_track)
-        pc.addTrack(audio_track)
+    def add(self, sid: str, pc: object, avatar_id: str = "phuongloan", model: str = "wav2lip", voice: str = "vi-VN-HoaiMyNeural"):
+        self._pcs[sid] = pc
+        session_manager.register(sid=sid, avatar_id=avatar_id, model=model, voice=voice, transport="webrtc")
+        logger.info(f"Đã thêm phiên WebRTC SID={sid} (avatar={avatar_id}, model={model})")
 
-        session_id = session_manager.create(pc, video_track, audio_track, aid)
+    def get(self, sid: str):
+        return self._pcs.get(sid)
 
-        @pc.on("connectionstatechange")
-        async def on_connectionstatechange():
-            if pc.connectionState in ("failed", "closed"):
-                await output.stop()
+    async def remove(self, sid: str):
+        pc = self._pcs.pop(sid, None)
+        session_manager.remove(sid)
+        if pc is not None:
+            try:
                 await pc.close()
-                session_manager.remove(session_id)
-
-        await pc.setRemoteDescription(offer)
-        answer = await pc.createAnswer()
-        await pc.setLocalDescription(answer)
-
-        return {
-            "sdp": pc.localDescription.sdp,
-            "type": pc.localDescription.type,
-            "sessionid": session_id,
-            "avatar_id": aid,
-        }
+            except Exception as e:
+                logger.warning(f"Lỗi khi đóng PC SID={sid}: {e}")
+        logger.info(f"Đã đóng phiên WebRTC SID={sid}")
 
     async def close_all(self):
-        pcs = session_manager.all_pcs()
-        if pcs:
-            await asyncio.gather(*(pc.close() for pc in pcs), return_exceptions=True)
-        session_manager.clear()
+        for sid in list(self._pcs.keys()):
+            await self.remove(sid)
+
+    def count(self) -> int:
+        return len(self._pcs)
+
 
 rtc_manager = RTCManager()

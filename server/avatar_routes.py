@@ -1,62 +1,107 @@
 import os
+import shutil
 from aiohttp import web
-from avatars.wav2lip.genavatar import generate_avatar
-from server.task_manager import task_manager
-from utils.async_utils import run_in_thread
+from server.admin_db import upsert_avatar, list_avatars as db_list_avatars, init_db
+from utils.logger import get_logger
 
-AVATARS_ROOT = os.path.join("data", "avatars")
+logger = get_logger("AvatarRoutes")
+AVATARS_DIR = "data/avatars"
 
-async def list_avatars(request):
-    os.makedirs(AVATARS_ROOT, exist_ok=True)
-    items = []
-    for name in sorted(os.listdir(AVATARS_ROOT)):
-        path = os.path.join(AVATARS_ROOT, name)
-        if os.path.isdir(path):
-            has_video = os.path.exists(os.path.join(path, "source.mp4"))
-            has_frames = os.path.isdir(os.path.join(path, "frames"))
-            items.append({"avatar_id": name, "has_video": has_video, "has_frames": has_frames})
-    return web.json_response({"avatars": items})
 
-async def upload_avatar(request):
+async def handle_list_avatars(request: web.Request) -> web.Response:
+    """Trả về danh sách nhân vật từ DB kết hợp kiểm tra thư mục thực tế."""
+    os.makedirs(AVATARS_DIR, exist_ok=True)
+    init_db()
+    rows = {r["avatar_id"]: r for r in db_list_avatars()}
+
+    result = []
+    for name in sorted(os.listdir(AVATARS_DIR)):
+        folder = os.path.join(AVATARS_DIR, name)
+        if not os.path.isdir(folder):
+            continue
+        has_video = os.path.exists(os.path.join(folder, "source.mp4"))
+        meta = rows.get(name, {})
+        result.append({
+            "avatar_id": name,
+            "name": meta.get("name", name),
+            "model": meta.get("model", "wav2lip"),
+            "img_size": meta.get("img_size", 256),
+            "description": meta.get("description", ""),
+            "has_video": has_video,
+            "frames": 1 if has_video else 0,
+        })
+    return web.json_response({"avatars": result})
+
+
+async def handle_upload_avatar(request: web.Request) -> web.Response:
+    """Nhận form multipart từ Modal Tạo nhân vật mới và lưu source.mp4."""
     reader = await request.multipart()
-    avatar_id = "mai"
+    avatar_id = ""
+    name = ""
+    model = "wav2lip"
+    img_size = 256
+    description = ""
     saved_path = None
 
-    async for part in reader:
+    while True:
+        part = await reader.next()
+        if part is None:
+            break
         if part.name == "avatar_id":
-            avatar_id = (await part.text()).strip() or "mai"
-        elif part.name == "video":
-            target_dir = os.path.join(AVATARS_ROOT, avatar_id)
+            avatar_id = (await part.text()).strip()
+        elif part.name == "name":
+            name = (await part.text()).strip()
+        elif part.name == "model":
+            model = (await part.text()).strip() or "wav2lip"
+        elif part.name == "img_size":
+            try:
+                img_size = int((await part.text()).strip())
+            except ValueError:
+                img_size = 256
+        elif part.name == "description":
+            description = (await part.text()).strip()
+        elif part.name == "file" and avatar_id:
+            target_dir = os.path.join(AVATARS_DIR, avatar_id)
             os.makedirs(target_dir, exist_ok=True)
             saved_path = os.path.join(target_dir, "source.mp4")
             with open(saved_path, "wb") as f:
                 while True:
-                    chunk = await part.read_chunk()
+                    chunk = await part.read_chunk(65536)
                     if not chunk:
                         break
                     f.write(chunk)
 
-    if not saved_path:
-        return web.json_response({"error": "Thiếu file video tải lên"}, status=400)
-    return web.json_response({"status": "uploaded", "avatar_id": avatar_id, "path": saved_path})
+    if not avatar_id or not saved_path:
+        return web.json_response({"error": "Thiếu avatar_id hoặc tệp video."}, status=400)
 
-async def build_avatar(request):
-    params = await request.json()
-    avatar_id = params.get("avatar_id", "mai").strip()
-    video_path = os.path.join(AVATARS_ROOT, avatar_id, "source.mp4")
-    if not os.path.exists(video_path):
-        return web.json_response({"error": f"Không tìm thấy {video_path}"}, status=404)
-    task_id = task_manager.submit(
-        f"genavatar:{avatar_id}",
-        run_in_thread(generate_avatar, video_path, avatar_id),
+    upsert_avatar(
+        avatar_id=avatar_id,
+        name=name or avatar_id,
+        model=model,
+        img_size=img_size,
+        description=description,
     )
-    return web.json_response({"status": "queued", "task_id": task_id})
+    logger.info(f"Đã tạo nhân vật '{avatar_id}' (model={model}, img_size={img_size})")
+    return web.json_response({
+        "message": f"Đã tạo nhân vật {avatar_id} thành công!",
+        "avatar_id": avatar_id,
+    })
 
-async def list_tasks(request):
-    return web.json_response({"tasks": task_manager.list_tasks()})
+
+async def handle_delete_avatar(request: web.Request) -> web.Response:
+    """Xóa thư mục nhân vật theo avatar_id."""
+    avatar_id = request.match_info.get("avatar_id", "").strip()
+    if not avatar_id:
+        return web.json_response({"error": "Thiếu avatar_id."}, status=400)
+    target_dir = os.path.join(AVATARS_DIR, avatar_id)
+    if os.path.isdir(target_dir):
+        shutil.rmtree(target_dir)
+        logger.info(f"Đã xóa nhân vật '{avatar_id}'")
+        return web.json_response({"message": f"Đã xóa {avatar_id}."})
+    return web.json_response({"error": "Không tìm thấy nhân vật."}, status=404)
+
 
 def setup_avatar_routes(app: web.Application):
-    app.router.add_get("/api/avatars", list_avatars)
-    app.router.add_post("/api/avatars/upload", upload_avatar)
-    app.router.add_post("/api/avatars/build", build_avatar)
-    app.router.add_get("/api/tasks", list_tasks)
+    app.router.add_get("/api/avatars", handle_list_avatars)
+    app.router.add_post("/api/avatars/upload", handle_upload_avatar)
+    app.router.add_delete("/api/avatars/{avatar_id}", handle_delete_avatar)
