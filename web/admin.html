@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head><meta charset="UTF-8"><title>Admin - Live Avatar</title></head>
+<body style="font-family:sans-serif;background:#121212;color:#fff;padding:24px;">
+  <h2>Quản trị hệ thống</h2>
+  <pre id="stats" style="background:#1f2937;padding:16px;border-radius:8px;overflow:auto;">Đang tải...</pre>
+  <p><a style="color:#60a5fa" href="/">← Quay lại trang chính</a></p>
+  <script>
+    fetch("/api/admin/stats").then(r => r.json()).then(d => {
+      document.getElementById("stats").innerText = JSON.stringify(d, null, 2);
+    });
+  </script>
+</body>
+</html>

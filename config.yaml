@@ -9,5 +9,14 @@ server:
   port: 8010
 
 avatar:
-  name: "mai"
+  avatar_id: "mai"
+  model: "wav2lip"
   video_path: "data/avatars/mai/source.mp4"
+  fps: 25
+
+tts:
+  engine: "edge"
+  voice: "vi-VN-HoaiMyNeural"
+
+stream:
+  transport: "webrtc"

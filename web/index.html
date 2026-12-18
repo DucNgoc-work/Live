@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Live Avatar - Lê Đức Ngọc</title>
+  <style>
+    body { font-family: sans-serif; max-width: 560px; margin: 24px auto; padding: 0 16px; background: #121212; color: #fff; text-align: center; }
+    video { width: 100%; max-width: 420px; border-radius: 12px; background: #000; display: block; margin: 16px auto; }
+    textarea { width: 100%; height: 70px; padding: 10px; border-radius: 8px; border: none; font-size: 15px; box-sizing: border-box; }
+    .row { display: flex; gap: 8px; justify-content: center; margin-top: 10px; flex-wrap: wrap; }
+    button { padding: 10px 16px; font-size: 14px; cursor: pointer; border: none; border-radius: 8px; color: #fff; background: #2563eb; }
+    button.secondary { background: #059669; }
+    button.danger { background: #dc2626; }
+    #replyBox { margin-top: 14px; padding: 10px; background: #1f2937; border-radius: 8px; min-height: 24px; text-align: left; }
+  </style>
+</head>
+<body>
+  <h2>Live Avatar - Chặng 2 (WebRTC + TTS + LLM)</h2>
+  <video id="video" autoplay playsinline></video>
+  <div class="row">
+    <button onclick="start()">1. Kết nối Avatar</button>
+    <button class="danger" onclick="interrupt()">Ngắt lời</button>
+  </div>
+  <br />
+  <textarea id="inputText" placeholder="Nhập câu muốn Mai nói hoặc trò chuyện..."></textarea>
+  <div class="row">
+    <button onclick="sendTalk('echo')">Đọc nguyên văn (TTS)</button>
+    <button class="secondary" onclick="sendTalk('chat')">Chat với Mai (LLM)</button>
+  </div>
+  <div id="replyBox">Trạng thái: Chưa kết nối</div>
+  <script src="/web/client.js"></script>
+</body>
+</html>
