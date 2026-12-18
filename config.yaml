@@ -1,17 +1,17 @@
 project:
   name: "Live Talking Avatar"
   author: "Lê Đức Ngọc"
-  github: "https://github.com/DucNgoc-work"
+  github: "https://github.com/DucNgoc-work/Live"
   email: "leducngoc.work@gmail.com"
 
 server:
   host: "0.0.0.0"
-  port: 8020
+  port: 8030
 
 avatar:
-  avatar_id: "mai"
+  avatar_id: "ngoclinh"
   model: "wav2lip"
-  video_path: "data/avatars/mai/source.mp4"
+  video_path: "data/avatars/ngoclinh/source.mp4"
   fps: 25
 
 tts:

@@ -1,14 +1,53 @@
 <!DOCTYPE html>
 <html lang="vi">
-<head><meta charset="UTF-8"><title>Admin - Live Avatar</title></head>
-<body style="font-family:sans-serif;background:#121212;color:#fff;padding:24px;">
-  <h2>Quản trị hệ thống</h2>
-  <pre id="stats" style="background:#1f2937;padding:16px;border-radius:8px;overflow:auto;">Đang tải...</pre>
-  <p><a style="color:#60a5fa" href="/">← Quay lại trang chính</a></p>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Trang quản trị - LiveTalking</title>
+  <style>
+    :root { --bg: #eef2f9; --card: #fff; --border: #e2e8f0; --text: #1e293b; --muted: #64748b; --primary: #4353d8; --shadow: 0 4px 16px rgba(15,23,42,0.06); }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); }
+    header { background: linear-gradient(90deg, #3b5bdb 0%, #4c51bf 100%); color: #fff; padding: 12px 28px; display: flex; justify-content: space-between; align-items: center; }
+    header a { color: #fff; text-decoration: none; font-size: 13px; margin-left: 14px; }
+    .container { max-width: 960px; margin: 24px auto; padding: 0 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; box-shadow: var(--shadow); margin-bottom: 16px; }
+    button { background: var(--primary); color: #fff; border: none; border-radius: 8px; padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+    pre { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-size: 12px; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <header>
+    <div style="font-weight:700; font-size:17px;">LiveTalking · Trang quản trị</div>
+    <nav>
+      <a href="/">← Phòng điều khiển</a>
+      <a href="/avatars">Quản lý nhân vật</a>
+      <a href="/tts/index.html">TTS Giọng nói</a>
+    </nav>
+  </header>
+  <div class="container">
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h3 style="margin:0;">Tác vụ nền (`/api/tasks`)</h3>
+        <button onclick="loadTasks()">↻ Làm mới</button>
+      </div>
+      <pre id="tasksBox">Đang tải...</pre>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0;">Thông tin dự án</h3>
+      <p style="font-size:13px; color:var(--muted); margin:0;">
+        <b>Dự án:</b> Live Talking Avatar · <b>Tác giả:</b> Lê Đức Ngọc · <b>GitHub:</b> DucNgoc-work/Live
+      </p>
+    </div>
+  </div>
   <script>
-    fetch("/api/admin/stats").then(r => r.json()).then(d => {
-      document.getElementById("stats").innerText = JSON.stringify(d, null, 2);
-    });
+    function loadTasks() {
+      fetch("/api/tasks")
+        .then(r => r.json())
+        .then(d => document.getElementById("tasksBox").innerText = JSON.stringify(d, null, 2))
+        .catch(e => document.getElementById("tasksBox").innerText = "Lỗi tải tác vụ: " + e.message);
+    }
+    loadTasks();
   </script>
 </body>
 </html>

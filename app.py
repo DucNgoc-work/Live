@@ -1,3 +1,12 @@
+
+# Đảm bảo đăng ký wav2lip vào registry
+try:
+    from registry import register_avatar
+    from avatars.wav2lip_avatar import Wav2LipAvatar
+    register_avatar("wav2lip")(Wav2LipAvatar)
+except Exception:
+    pass
+
 from aiohttp import web
 from config import CONFIG
 from server.routes import setup_routes

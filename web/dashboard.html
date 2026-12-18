@@ -1,18 +1,35 @@
 <!DOCTYPE html>
 <html lang="vi">
 <head>
-  <meta charset="UTF-8">
-  <title>Bảng điều khiển - Live Avatar</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TTS Quản lý giọng nói - LiveTalking</title>
   <style>
-    body { font-family: sans-serif; max-width: 680px; margin: 24px auto; padding: 0 16px; background: #121212; color: #fff; }
-    .card { background: #1f2937; padding: 14px; border-radius: 10px; margin-bottom: 10px; }
-    a { color: #60a5fa; text-decoration: none; font-weight: bold; }
+    :root { --bg: #eef2f9; --card: #fff; --border: #e2e8f0; --text: #1e293b; --muted: #64748b; --primary: #4353d8; --shadow: 0 4px 16px rgba(15,23,42,0.06); }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); }
+    header { background: linear-gradient(90deg, #3b5bdb 0%, #4c51bf 100%); color: #fff; padding: 12px 28px; display: flex; justify-content: space-between; align-items: center; }
+    header a { color: #fff; text-decoration: none; font-size: 13px; margin-left: 14px; }
+    .container { max-width: 900px; margin: 24px auto; padding: 0 18px; display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; box-shadow: var(--shadow); }
+    .card h3 { margin: 0 0 8px; color: var(--primary); font-size: 15px; }
+    .card p { margin: 0; font-size: 13px; color: var(--muted); }
+    a.card-link { text-decoration: none; color: inherit; }
   </style>
 </head>
 <body>
-  <h2>Bảng điều khiển - Live Talking Avatar</h2>
-  <div class="card"><a href="/">Phòng trò chuyện chính (WebRTC + TTS + Micro)</a></div>
-  <div class="card"><a href="/avatars">Quản lý & Tải lên Avatar</a></div>
-  <div class="card"><a href="/admin">Nhật ký hội thoại & Phiên hoạt động (Admin)</a></div>
+  <header>
+    <div style="font-weight:700; font-size:17px;">LiveTalking · Bảng điều khiển & TTS</div>
+    <nav>
+      <a href="/">← Phòng điều khiển</a>
+      <a href="/avatars">Quản lý nhân vật</a>
+      <a href="/admin">Trang quản trị</a>
+    </nav>
+  </header>
+  <div class="container">
+    <a class="card-link" href="/"><div class="card"><h3>Phòng điều khiển WebRTC</h3><p>Kết nối Avatar, đọc văn bản (TTS), chat AI và điều khiển thời gian thực.</p></div></a>
+    <a class="card-link" href="/avatars"><div class="card"><h3>Quản lý nhân vật</h3><p>Tải video .mp4 cho ngoclinh / phuongloan và tách khung hình nền.</p></div></a>
+    <a class="card-link" href="/admin"><div class="card"><h3>Trang quản trị (Admin)</h3><p>Giám sát phiên WebRTC đang mở và lịch sử hội thoại SQLite.</p></div></a>
+  </div>
 </body>
 </html>

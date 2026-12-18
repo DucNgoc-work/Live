@@ -1,64 +1,21 @@
-let pc = null;
-let sessionId = null;
-
-async function start() {
-  document.getElementById("replyBox").innerText = "Đang kết nối WebRTC...";
-  pc = new RTCPeerConnection();
-  pc.addTransceiver("video", { direction: "recvonly" });
-  pc.addTransceiver("audio", { direction: "recvonly" });
-
-  pc.ontrack = (event) => {
-    document.getElementById("video").srcObject = event.streams[0];
+let _pc = null;
+async function start(avatarId = "ngoclinh") {
+  if (_pc) _pc.close();
+  _pc = new RTCPeerConnection();
+  _pc.ontrack = (evt) => {
+    const v = document.getElementById("v") || document.getElementById("avatarVideo");
+    if (v && evt.streams && evt.streams[0]) v.srcObject = evt.streams[0];
   };
-
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-
-  await new Promise((resolve) => {
-    if (pc.iceGatheringState === "complete") resolve();
-    else {
-      pc.addEventListener("icegatheringstatechange", () => {
-        if (pc.iceGatheringState === "complete") resolve();
-      });
-    }
-  });
-
+  _pc.addTransceiver("video", { direction: "recvonly" });
+  _pc.addTransceiver("audio", { direction: "recvonly" });
+  const offer = await _pc.createOffer();
+  await _pc.setLocalDescription(offer);
   const res = await fetch("/offer", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      sdp: pc.localDescription.sdp,
-      type: pc.localDescription.type
-    })
+    body: JSON.stringify({ sdp: _pc.localDescription.sdp, type: _pc.localDescription.type, avatar_id: avatarId })
   });
-
-  const answer = await res.json();
-  sessionId = answer.sessionid;
-  await pc.setRemoteDescription({ sdp: answer.sdp, type: answer.type });
-  document.getElementById("replyBox").innerText = `Đã kết nối (Phiên: ${sessionId})`;
-}
-
-async function sendTalk(type) {
-  const text = document.getElementById("inputText").value.trim();
-  if (!sessionId) return alert("Hãy bấm '1. Kết nối Avatar' trước!");
-  if (!text) return;
-
-  document.getElementById("replyBox").innerText = "Đang xử lý giọng nói...";
-  const res = await fetch("/human", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sessionid: sessionId, text, type })
-  });
-  const data = await res.json();
-  document.getElementById("replyBox").innerText = data.reply ? `Mai: ${data.reply}` : `Lỗi: ${data.error}`;
-}
-
-async function interrupt() {
-  if (!sessionId) return;
-  await fetch("/interrupt_talk", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sessionid: sessionId })
-  });
-  document.getElementById("replyBox").innerText = "Đã ngắt lời.";
+  const ans = await res.json();
+  if (ans.sdp) await _pc.setRemoteDescription(new RTCSessionDescription({ sdp: ans.sdp, type: ans.type }));
+  return ans;
 }

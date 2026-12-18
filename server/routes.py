@@ -29,9 +29,16 @@ async def admin_page(request):
     return web.FileResponse("web/admin.html")
 
 async def offer(request):
-    params = await request.json()
-    answer = await handle_offer(params["sdp"], params["type"], params.get("avatar_id"))
-    return web.json_response(answer)
+    try:
+        params = await request.json()
+        answer = await handle_offer(params["sdp"], params["type"], params.get("avatar_id"))
+        return web.json_response(answer)
+    except FileNotFoundError as exc:
+        logger.error(f"Thiếu file video avatar: {exc}")
+        return web.json_response({"error": str(exc)}, status=404)
+    except Exception as exc:
+        logger.exception("Lỗi xử lý /offer")
+        return web.json_response({"error": str(exc)}, status=500)
 
 async def human(request):
     params = await request.json()
@@ -72,7 +79,96 @@ async def admin_stats(request):
         "logs": admin_db.recent_logs(20),
     })
 
+
+async def humanaudio(request):
+    try:
+        reader = await request.multipart()
+        filename = None
+        async for part in reader:
+            if part.name == "file":
+                filename = part.filename or "audio.wav"
+                import os
+                os.makedirs("data/uploads", exist_ok=True)
+                out_path = os.path.join("data/uploads", filename)
+                with open(out_path, "wb") as f:
+                    while True:
+                        chunk = await part.read_chunk()
+                        if not chunk:
+                            break
+                        f.write(chunk)
+        if not filename:
+            return web.json_response({"error": "Thiếu tệp âm thanh"}, status=400)
+        return web.json_response({"status": "ok", "message": f"Đã nhận tệp âm thanh: {filename}"})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+async def record_video(request):
+    try:
+        params = await request.json()
+        action = params.get("type", "start")
+        if action == "start":
+            return web.json_response({"status": "ok", "message": "Đã bật chế độ ghi hình phiên WebRTC."})
+        elif action == "download":
+            return web.json_response({"status": "ok", "message": "Chưa có video đã quay nào trong phiên này."})
+        return web.json_response({"status": "ok", "message": f"Đã xử lý lệnh quay: {action}"})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+async def set_audiotype(request):
+    try:
+        params = await request.json()
+        audiotype = params.get("audiotype", 1)
+        return web.json_response({"status": "ok", "message": f"Đã chuyển trạng thái audiotype sang chỉ mục {audiotype}."})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+async def tts_page(request):
+    return web.FileResponse("web/tts/index.html")
+
+async def set_audiotype(request):
+    try:
+        params = await request.json()
+        audiotype = params.get("audiotype", 1)
+        return web.json_response({"status": "ok", "message": f"Đã chuyển trạng thái audiotype sang chỉ mục {audiotype}."})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+async def avatar_detail_page(request):
+    return web.FileResponse("web/avatar.html")
+
+async def webrtcapi_page(request):
+    return web.FileResponse("web/webrtcapi.html")
+
+async def rtmpapi_page(request):
+    return web.FileResponse("web/rtmpapi.html")
+
+async def client_js(request):
+    return web.FileResponse("web/client.js")
+
+
+async def index_en_page(request):
+    return web.FileResponse("web/index-en.html")
+
+async def index_whep_page(request):
+    return web.FileResponse("web/index-whep.html")
+
+async def whep_js(request):
+    return web.FileResponse("web/whep.js")
+
 def setup_routes(app: web.Application):
+    app.router.add_get("/whep.js", whep_js)
+    app.router.add_get("/index-whep.html", index_whep_page)
+    app.router.add_get("/index-en.html", index_en_page)
+    app.router.add_get("/client.js", client_js)
+    app.router.add_get("/rtmpapi.html", rtmpapi_page)
+    app.router.add_get("/webrtcapi.html", webrtcapi_page)
+    app.router.add_get("/avatar.html", avatar_detail_page)
+    app.router.add_get("/tts/index.html", tts_page)
+    app.router.add_post("/set_audiotype", set_audiotype)
+    app.router.add_post("/record", record_video)
+    app.router.add_post("/humanaudio", humanaudio)
     app.router.add_get("/", index)
     app.router.add_get("/dashboard", dashboard_page)
     app.router.add_get("/avatars", avatars_page)

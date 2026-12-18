@@ -7,3 +7,4 @@ models/*
 data/avatars/**/*.mp4
 *.log
 data/*.db
+data/uploads/

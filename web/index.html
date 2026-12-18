@@ -2,32 +2,446 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <title>Live Avatar - Lê Đức Ngọc</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Talking Avatar - Lê Đức Ngọc</title>
   <style>
-    body { font-family: sans-serif; max-width: 560px; margin: 24px auto; padding: 0 16px; background: #121212; color: #fff; text-align: center; }
-    video { width: 100%; max-width: 420px; border-radius: 12px; background: #000; display: block; margin: 16px auto; }
-    textarea { width: 100%; height: 70px; padding: 10px; border-radius: 8px; border: none; font-size: 15px; box-sizing: border-box; }
-    .row { display: flex; gap: 8px; justify-content: center; margin-top: 10px; flex-wrap: wrap; }
-    button { padding: 10px 16px; font-size: 14px; cursor: pointer; border: none; border-radius: 8px; color: #fff; background: #2563eb; }
-    button.secondary { background: #059669; }
-    button.danger { background: #dc2626; }
-    #replyBox { margin-top: 14px; padding: 10px; background: #1f2937; border-radius: 8px; min-height: 24px; text-align: left; }
+    :root {
+      --bg: #eef2f9;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #1e293b;
+      --muted: #64748b;
+      --primary: #4353d8;
+      --primary-hover: #3645c2;
+      --primary-soft: #eef2ff;
+      --danger: #ef4444;
+      --success: #10b981;
+      --shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+
+    /* Header */
+    header {
+      background: linear-gradient(90deg, #3b5bdb 0%, #4c51bf 100%);
+      color: #fff;
+      padding: 12px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      box-shadow: 0 2px 10px rgba(59, 91, 219, 0.25);
+    }
+    .brand { font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .lang-link { color: rgba(255,255,255,0.85); font-size: 13px; text-decoration: none; }
+    .status-badge {
+      background: #fff;
+      color: var(--text);
+      padding: 5px 14px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .status-badge .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+    .status-badge.online .dot { background: var(--success); }
+
+    /* Container */
+    .container {
+      max-width: 1120px;
+      margin: 22px auto 40px;
+      padding: 0 18px;
+    }
+
+    /* Top 3 shortcut cards */
+    .quick-nav {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      max-width: 780px;
+      margin: 0 auto 22px;
+    }
+    .quick-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 14px;
+      text-align: center;
+      text-decoration: none;
+      color: var(--text);
+      box-shadow: var(--shadow);
+      transition: transform 0.15s, border-color 0.15s;
+    }
+    .quick-card:hover { transform: translateY(-2px); border-color: #c7d2fe; }
+    .quick-card .icon { font-size: 22px; color: var(--primary); margin-bottom: 6px; }
+    .quick-card .title { font-weight: 600; font-size: 14px; color: var(--primary); margin-bottom: 4px; }
+    .quick-card .sub { font-size: 12px; color: var(--muted); }
+
+    /* Main 2-column grid */
+    .grid {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 900px) {
+      .quick-nav, .grid { grid-template-columns: 1fr; }
+    }
+    .col { display: flex; flex-direction: column; gap: 18px; }
+
+    /* Card */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: var(--shadow);
+    }
+    .card-title {
+      font-size: 14px;
+      font-weight: 700;
+      margin: 0 0 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--text);
+    }
+
+    /* Form elements */
+    .row-3 {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 600px) { .row-3 { grid-template-columns: 1fr; } }
+    label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; font-weight: 500; }
+    input[type="text"], input[type="number"], input[type="file"], select, textarea {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 13px;
+      color: var(--text);
+      background: #fff;
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--primary); }
+    textarea { height: 78px; resize: vertical; }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border-radius: 8px;
+      padding: 8px 16px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: all 0.15s;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-outline { background: #fff; color: var(--primary); border-color: #c7d2fe; }
+    .btn-outline:hover { background: var(--primary-soft); }
+    .btn-sm { padding: 6px 12px; font-size: 12px; }
+
+    /* Video */
+    .video-box {
+      margin-top: 12px;
+      background: #0f172a;
+      border-radius: 10px;
+      overflow: hidden;
+      aspect-ratio: 16 / 9;
+      position: relative;
+    }
+    video { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+    /* Subtitle box */
+    .subtitle-box {
+      min-height: 180px;
+      max-height: 260px;
+      overflow-y: auto;
+      background: #f8fafc;
+      border: 1px dashed #cbd5e1;
+      border-radius: 10px;
+      padding: 12px;
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .sub-line { color: var(--text); background: #fff; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); }
+
+    /* Controls bar */
+    .action-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .action-left, .action-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .switch-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; margin: 0; }
+    .inline-form { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; }
   </style>
 </head>
 <body>
-  <h2>Live Avatar - Chặng 2 (WebRTC + TTS + LLM)</h2>
-  <video id="video" autoplay playsinline></video>
-  <div class="row">
-    <button onclick="start()">1. Kết nối Avatar</button>
-    <button class="danger" onclick="interrupt()">Ngắt lời</button>
+  <header>
+    <div class="brand">LiveTalking</div>
+    <a href="/index-en.html" class="lang-link">English</a>
+    <div id="statusBadge" class="status-badge">
+      <span class="dot"></span>
+      <span id="statusText">Chưa kết nối</span>
+    </div>
+  </header>
+
+  <div class="container">
+    <!-- 3 thẻ điều hướng trên cùng -->
+    <div class="quick-nav">
+      <a href="/avatars" class="quick-card">
+        <div class="icon">👤</div>
+        <div class="title">Quản lý nhân vật</div>
+        <div class="sub">Tạo · Sửa · Dựng</div>
+      </a>
+      <a href="/admin" class="quick-card">
+        <div class="icon">📊</div>
+        <div class="title">Trang quản trị</div>
+        <div class="sub">Giám sát phiên và cấu hình</div>
+      </a>
+      <a href="/tts/index.html" class="quick-card">
+        <div class="icon">🎙️</div>
+        <div class="title">TTS Quản lý giọng nói</div>
+        <div class="sub">Danh sách giọng · Nhân bản · Tổng hợp</div>
+      </a>
+    </div>
+
+    <!-- Lưới 2 cột -->
+    <div class="grid">
+      <!-- Cột trái -->
+      <div class="col">
+        <section class="card">
+          <h3 class="card-title">🔗 WebRTC Kết nối</h3>
+          <div class="row-3">
+            <div>
+              <label for="avatarId">Avatar ID</label>
+              <input type="text" id="avatarId" value="ngoclinh" list="avatarOptions" />
+              <datalist id="avatarOptions">
+                <option value="ngoclinh"></option>
+                <option value="phuongloan"></option>
+                <option value="mai"></option>
+              </datalist>
+            </div>
+            <div>
+              <label for="refAudio">Âm thanh tham chiếu</label>
+              <input type="text" id="refAudio" value="vi-VN-HoaiMyNeural" />
+            </div>
+            <div>
+              <label for="refText">Văn bản âm thanh tham chiếu</label>
+              <input type="text" id="refText" placeholder="Văn bản tham chiếu (tùy chọn)" />
+            </div>
+          </div>
+          <button class="btn btn-primary btn-sm" onclick="connectAvatar()">▶ Bắt đầu kết nối</button>
+          <div class="video-box">
+            <video id="avatarVideo" autoplay playsinline controls></video>
+          </div>
+        </section>
+
+        <section class="card">
+          <h3 class="card-title">Phụ đề (DataChannel)</h3>
+          <div id="subtitleBox" class="subtitle-box">
+            Hiển thị phụ đề thời gian thực sau khi kết nối...
+          </div>
+        </section>
+      </div>
+
+      <!-- Cột phải -->
+      <div class="col">
+        <section class="card">
+          <h3 class="card-title">💬 Điều khiển bằng văn bản (POST /human)</h3>
+          <label for="inputText">Nhập văn bản</label>
+          <textarea id="inputText">Xin chào, chào mừng bạn sử dụng LiveTalking</textarea>
+          <div class="action-bar">
+            <div class="action-left">
+              <select id="talkMode" style="width:auto;">
+                <option value="echo">Echo Đọc lại</option>
+                <option value="chat">Chat AI (LLM)</option>
+              </select>
+              <label class="switch-label">
+                <input type="checkbox" id="interruptSwitch" />
+                Ngắt lời
+              </label>
+            </div>
+            <div class="action-right">
+              <button class="btn btn-primary btn-sm" onclick="sendTalk()">➤ Gửi</button>
+              <button class="btn btn-outline btn-sm" onclick="interruptTalk()">⊘ Ngắt lời</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <h3 class="card-title">🎙️ Điều khiển bằng âm thanh (POST /humanaudio)</h3>
+          <label for="audioFile">Chọn tệp</label>
+          <input type="file" id="audioFile" accept="audio/*" />
+          <div style="margin-top:10px;">
+            <button class="btn btn-primary btn-sm" onclick="uploadAudio()">⬆ Tải lên và phát</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <h3 class="card-title">🎬 Điều khiển quay video (POST /record)</h3>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-outline btn-sm" onclick="recordAction('start')">⏺ Bắt đầu quay</button>
+            <button class="btn btn-outline btn-sm" onclick="recordAction('download')">⬇ Tải xuống video đã quay</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <h3 class="card-title">🎛️ Biên đạo động tác (POST /set_audiotype)</h3>
+          <div class="inline-form">
+            <div>
+              <label for="audioTypeIdx">Audiotype Chỉ mục</label>
+              <input type="number" id="audioTypeIdx" value="1" min="0" />
+            </div>
+            <button class="btn btn-primary btn-sm" onclick="setAudioType()">↻ Chuyển đổi trạng thái</button>
+          </div>
+        </section>
+      </div>
+    </div>
   </div>
-  <br />
-  <textarea id="inputText" placeholder="Nhập câu muốn Mai nói hoặc trò chuyện..."></textarea>
-  <div class="row">
-    <button onclick="sendTalk('echo')">Đọc nguyên văn (TTS)</button>
-    <button class="secondary" onclick="sendTalk('chat')">Chat với Mai (LLM)</button>
-  </div>
-  <div id="replyBox">Trạng thái: Chưa kết nối</div>
-  <script src="/web/client.js"></script>
+
+  <script>
+    let pc = null;
+    let sessionId = null;
+
+    function setStatus(online, text) {
+      const badge = document.getElementById("statusBadge");
+      badge.classList.toggle("online", online);
+      document.getElementById("statusText").innerText = text;
+    }
+
+    function addSubtitle(text) {
+      const box = document.getElementById("subtitleBox");
+      if (box.innerText.includes("Hiển thị phụ đề thời gian thực")) box.innerHTML = "";
+      const div = document.createElement("div");
+      div.className = "sub-line";
+      div.innerText = text;
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function connectAvatar() {
+      const avatarId = document.getElementById("avatarId").value.trim() || "ngoclinh";
+      setStatus(false, "Đang kết nối...");
+      if (pc) { pc.close(); pc = null; }
+
+      try {
+        pc = new RTCPeerConnection();
+        pc.ontrack = (evt) => {
+          const video = document.getElementById("avatarVideo");
+          if (evt.streams && evt.streams[0]) video.srcObject = evt.streams[0];
+        };
+        pc.addTransceiver("video", { direction: "recvonly" });
+        pc.addTransceiver("audio", { direction: "recvonly" });
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+
+        const res = await fetch("/offer", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sdp: pc.localDescription.sdp,
+            type: pc.localDescription.type,
+            avatar_id: avatarId
+          })
+        });
+        const answer = await res.json();
+        if (!res.ok) throw new Error(answer.error || "Kết nối thất bại");
+
+        sessionId = answer.sessionid;
+        await pc.setRemoteDescription(new RTCSessionDescription({ sdp: answer.sdp, type: answer.type }));
+        setStatus(true, "Đã kết nối (" + avatarId + ")");
+        addSubtitle("Đã kết nối WebRTC với Avatar: " + avatarId + " (Session: " + sessionId + ")");
+      } catch (err) {
+        setStatus(false, "Chưa kết nối");
+        addSubtitle("Lỗi kết nối: " + err.message);
+      }
+    }
+
+    async function sendTalk() {
+      if (!sessionId) return alert("Hãy bấm 'Bắt đầu kết nối' trước!");
+      const text = document.getElementById("inputText").value.trim();
+      const mode = document.getElementById("talkMode").value;
+      const interrupt = document.getElementById("interruptSwitch").checked;
+      if (!text) return;
+
+      if (interrupt) await interruptTalk(true);
+      const res = await fetch("/human", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionid: sessionId, text, type: mode, interrupt })
+      });
+      const data = await res.json();
+      addSubtitle((mode === "chat" ? "AI: " : "TTS: ") + (data.reply || JSON.stringify(data)));
+    }
+
+    async function interruptTalk(silent = false) {
+      if (!sessionId) return;
+      await fetch("/interrupt_talk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionid: sessionId })
+      });
+      if (!silent) addSubtitle("Đã gửi lệnh ngắt lời.");
+    }
+
+    async function uploadAudio() {
+      if (!sessionId) return alert("Hãy bấm 'Bắt đầu kết nối' trước!");
+      const f = document.getElementById("audioFile").files[0];
+      if (!f) return alert("Vui lòng chọn tệp âm thanh!");
+      const fd = new FormData();
+      fd.append("sessionid", sessionId);
+      fd.append("file", f);
+      const res = await fetch("/humanaudio", { method: "POST", body: fd });
+      if (res.ok) addSubtitle("Đã tải lên âm thanh: " + f.name);
+      else addSubtitle("Endpoint /humanaudio chưa được kích hoạt trên server.");
+    }
+
+    async function recordAction(type) {
+      if (!sessionId) return alert("Hãy bấm 'Bắt đầu kết nối' trước!");
+      const res = await fetch("/record", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionid: sessionId, type })
+      });
+      if (res.ok) addSubtitle("Đã gửi lệnh quay video: " + type);
+      else addSubtitle("Endpoint /record chưa được kích hoạt trên server.");
+    }
+
+    async function setAudioType() {
+      if (!sessionId) return alert("Hãy bấm 'Bắt đầu kết nối' trước!");
+      const audiotype = parseInt(document.getElementById("audioTypeIdx").value || "1", 10);
+      const res = await fetch("/set_audiotype", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionid: sessionId, audiotype, reinit: true })
+      });
+      if (res.ok) addSubtitle("Đã chuyển đổi audiotype sang: " + audiotype);
+      else addSubtitle("Endpoint /set_audiotype chưa được kích hoạt trên server.");
+    }
+  </script>
 </body>
 </html>
