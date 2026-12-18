@@ -1,0 +1,13 @@
+project:
+  name: "Live Talking Avatar"
+  author: "Lê Đức Ngọc"
+  github: "https://github.com/DucNgoc-work"
+  email: "leducngoc.work@gmail.com"
+
+server:
+  host: "0.0.0.0"
+  port: 8010
+
+avatar:
+  name: "mai"
+  video_path: "data/avatars/mai/source.mp4"
