@@ -17,6 +17,29 @@ async def list_avatars(request):
             items.append({"avatar_id": name, "has_video": has_video, "has_frames": has_frames})
     return web.json_response({"avatars": items})
 
+async def upload_avatar(request):
+    reader = await request.multipart()
+    avatar_id = "mai"
+    saved_path = None
+
+    async for part in reader:
+        if part.name == "avatar_id":
+            avatar_id = (await part.text()).strip() or "mai"
+        elif part.name == "video":
+            target_dir = os.path.join(AVATARS_ROOT, avatar_id)
+            os.makedirs(target_dir, exist_ok=True)
+            saved_path = os.path.join(target_dir, "source.mp4")
+            with open(saved_path, "wb") as f:
+                while True:
+                    chunk = await part.read_chunk()
+                    if not chunk:
+                        break
+                    f.write(chunk)
+
+    if not saved_path:
+        return web.json_response({"error": "Thiếu file video tải lên"}, status=400)
+    return web.json_response({"status": "uploaded", "avatar_id": avatar_id, "path": saved_path})
+
 async def build_avatar(request):
     params = await request.json()
     avatar_id = params.get("avatar_id", "mai").strip()
@@ -34,5 +57,6 @@ async def list_tasks(request):
 
 def setup_avatar_routes(app: web.Application):
     app.router.add_get("/api/avatars", list_avatars)
+    app.router.add_post("/api/avatars/upload", upload_avatar)
     app.router.add_post("/api/avatars/build", build_avatar)
     app.router.add_get("/api/tasks", list_tasks)

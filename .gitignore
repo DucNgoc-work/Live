@@ -6,3 +6,4 @@ models/*
 !models/.gitkeep
 data/avatars/**/*.mp4
 *.log
+data/*.db

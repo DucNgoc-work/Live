@@ -1,20 +1,51 @@
 <!DOCTYPE html>
 <html lang="vi">
-<head><meta charset="UTF-8"><title>Quản lý Avatar</title></head>
-<body style="font-family:sans-serif;background:#121212;color:#fff;padding:24px;">
-  <h2>Danh sách Avatar</h2>
+<head>
+  <meta charset="UTF-8">
+  <title>Quản lý Avatar - Live</title>
+  <style>
+    body { font-family: sans-serif; max-width: 680px; margin: 24px auto; padding: 0 16px; background: #121212; color: #fff; }
+    .card { background: #1f2937; padding: 14px; border-radius: 10px; margin-bottom: 12px; }
+    input, button { padding: 8px 12px; border-radius: 6px; border: none; font-size: 14px; }
+    button { background: #2563eb; color: #fff; cursor: pointer; }
+    a { color: #60a5fa; }
+  </style>
+</head>
+<body>
+  <h2>Quản lý Avatar</h2>
+  <div class="card">
+    <h3>Tải lên video Avatar mới (.mp4)</h3>
+    <input id="aid" placeholder="Tên avatar (vd: mai)" value="mai" />
+    <input id="vfile" type="file" accept="video/mp4" />
+    <button onclick="upload()">Tải lên</button>
+  </div>
+  <h3>Danh sách hiện có</h3>
   <div id="list">Đang tải...</div>
-  <p><a style="color:#60a5fa" href="/">← Quay lại trang chính</a></p>
+  <p><a href="/">← Quay lại phòng trò chuyện</a> | <a href="/dashboard">Bảng điều khiển</a></p>
   <script>
-    fetch("/api/avatars").then(r => r.json()).then(data => {
-      const html = data.avatars.map(a =>
-        `<div style="margin:8px 0;padding:10px;background:#1f2937;border-radius:8px;">
-          <b>${a.avatar_id}</b> | Video: ${a.has_video ? "Có" : "Thiếu"} | Frames: ${a.has_frames ? "Đã tách" : "Chưa tách"}
-          <button onclick="build('${a.avatar_id}')" style="margin-left:12px;">Tách khung hình</button>
-        </div>`
-      ).join("");
-      document.getElementById("list").innerHTML = html || "Chưa có avatar nào.";
-    });
+    function loadList() {
+      fetch("/api/avatars").then(r => r.json()).then(data => {
+        const html = data.avatars.map(a =>
+          `<div class="card">
+            <b>${a.avatar_id}</b> | Video: ${a.has_video ? "Có" : "Thiếu"} | Frames: ${a.has_frames ? "Đã tách" : "Chưa tách"}
+            <button onclick="build('${a.avatar_id}')" style="margin-left:12px;">Tách khung hình</button>
+          </div>`
+        ).join("");
+        document.getElementById("list").innerHTML = html || "Chưa có avatar nào.";
+      });
+    }
+    async function upload() {
+      const f = document.getElementById("vfile").files[0];
+      const aid = document.getElementById("aid").value.trim() || "mai";
+      if (!f) return alert("Hãy chọn file .mp4!");
+      const fd = new FormData();
+      fd.append("avatar_id", aid);
+      fd.append("video", f);
+      const res = await fetch("/api/avatars/upload", { method: "POST", body: fd });
+      const data = await res.json();
+      alert(JSON.stringify(data));
+      loadList();
+    }
     function build(id) {
       fetch("/api/avatars/build", {
         method: "POST",
@@ -22,6 +53,7 @@
         body: JSON.stringify({avatar_id: id})
       }).then(r => r.json()).then(d => alert(JSON.stringify(d)));
     }
+    loadList();
   </script>
 </body>
 </html>
