@@ -1,5 +1,7 @@
 {
-  "default_avatar": "mai",
+  "author": "Lê Đức Ngọc",
+  "default_avatar": "phuongloan",
+  "default_model": "wav2lip",
   "default_voice": "vi-VN-HoaiMyNeural",
-  "author": "Lê Đức Ngọc"
+  "port": 8030
 }

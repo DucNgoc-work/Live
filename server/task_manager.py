@@ -1,26 +1,28 @@
-import asyncio
 import uuid
+import asyncio
+from server.admin_db import log_task, list_tasks
 
 class TaskManager:
     def __init__(self):
-        self._tasks = {}
+        self._running = {}
 
-    def submit(self, name: str, coro) -> str:
+    def create_task(self, task_type: str, coro):
         task_id = uuid.uuid4().hex[:8]
-        self._tasks[task_id] = {"id": task_id, "name": name, "status": "running", "error": None}
+        log_task(task_id, task_type, "running", "Đang xử lý...")
 
         async def _runner():
             try:
                 await coro
-                self._tasks[task_id]["status"] = "done"
-            except Exception as exc:
-                self._tasks[task_id]["status"] = "failed"
-                self._tasks[task_id]["error"] = str(exc)
+                log_task(task_id, task_type, "completed", "Hoàn tất")
+            except Exception as e:
+                log_task(task_id, task_type, "failed", str(e))
+            finally:
+                self._running.pop(task_id, None)
 
-        asyncio.create_task(_runner())
+        self._running[task_id] = asyncio.create_task(_runner())
         return task_id
 
-    def list_tasks(self) -> list:
-        return list(self._tasks.values())
+    def get_all(self):
+        return list_tasks()
 
 task_manager = TaskManager()

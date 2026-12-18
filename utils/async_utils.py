@@ -1,6 +1,6 @@
 import asyncio
-from functools import partial
+from typing import Awaitable, Callable
 
-async def run_in_thread(func, *args, **kwargs):
+async def run_in_executor(func: Callable, *args):
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, partial(func, *args, **kwargs))
+    return await loop.run_in_executor(None, func, *args)

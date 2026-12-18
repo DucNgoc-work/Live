@@ -1,11 +1,11 @@
 import logging
 
-def get_logger(name: str = "Live") -> logging.Logger:
+def get_logger(name: str = "LiveTalking"):
     logger = logging.getLogger(name)
     if not logger.handlers:
-        logger.setLevel(logging.INFO)
         handler = logging.StreamHandler()
-        formatter = logging.Formatter("[%(asctime)s] [%(levelname)s] %(name)s: %(message)s")
-        handler.setFormatter(formatter)
+        fmt = logging.Formatter("[%(asctime)s] [%(levelname)s] %(name)s: %(message)s")
+        handler.setFormatter(fmt)
         logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
     return logger
