@@ -152,6 +152,48 @@
     }
     .session-meta b { color: var(--text); font-weight: 600; }
   </style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style id="inter-font-sync">
+  :root {
+    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  html, body, button, input, select, textarea {
+    font-family: var(--font-sans) !important;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 1.45;
+    color: #0f172a;
+  }
+  h1, h2, h3, .card-title, .nav-title, .topbar-title {
+    font-weight: 600 !important;
+    letter-spacing: -0.015em;
+    color: #0f172a;
+  }
+  label, .field-label, .nav-sub {
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0;
+  }
+  button {
+    font-size: 13px;
+    font-weight: 600 !important;
+    letter-spacing: -0.005em;
+  }
+  input, select, textarea {
+    font-size: 13.5px;
+    font-weight: 400;
+  }
+  #sidLabel, #sessionIdText, .sid, .mono-num, video::-webkit-media-text-track-display {
+    font-variant-numeric: tabular-nums;
+  }
+</style>
 </head>
 <body>
   <header>
