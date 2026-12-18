@@ -1,343 +1,40 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="vi">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>TTS Quản lý giọng nói - LiveTalking</title>
   <style>
-    :root {
-      --bg: #eef2f9;
-      --card: #ffffff;
-      --border: #e2e8f0;
-      --text: #1e293b;
-      --muted: #64748b;
-      --primary: #4353d8;
-      --primary-hover: #3645c2;
-      --primary-soft: #eef2ff;
-      --danger: #ef4444;
-      --success: #10b981;
-      --shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      min-height: 100vh;
-    }
-    header {
-      background: linear-gradient(90deg, #3b5bdb 0%, #4c51bf 100%);
-      color: #fff;
-      padding: 12px 28px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      box-shadow: 0 2px 10px rgba(59, 91, 219, 0.25);
-    }
-    .brand { font-size: 17px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
-    .header-right { display: flex; align-items: center; gap: 16px; font-size: 13px; }
-    .header-right a { color: rgba(255,255,255,0.9); text-decoration: none; }
-    .header-right a:hover { color: #fff; text-decoration: underline; }
-    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #fbbf24; display: inline-block; margin-right: 5px; }
-    .status-dot.online { background: var(--success); }
-
-    .container { max-width: 1120px; margin: 22px auto 40px; padding: 0 18px; }
-
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 18px 20px;
-      box-shadow: var(--shadow);
-      margin-bottom: 18px;
-    }
-    .card-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 14px;
-    }
-    .card-title { font-size: 14px; font-weight: 700; margin: 0; display: flex; align-items: center; gap: 8px; }
-
-    .grid-2 {
-      display: grid;
-      grid-template-columns: 1.05fr 1fr;
-      gap: 18px;
-      align-items: start;
-    }
-    @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
-    .col { display: flex; flex-direction: column; }
-
-    label { display: block; font-size: 12px; color: var(--text); font-weight: 600; margin-bottom: 5px; }
-    label .req { color: var(--danger); }
-    .hint { font-size: 11px; color: var(--muted); margin-top: 4px; margin-bottom: 10px; }
-
-    input[type="text"], input[type="url"], input[type="number"], select, textarea {
-      width: 100%;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 9px 12px;
-      font-size: 13px;
-      color: var(--text);
-      background: #fff;
-      outline: none;
-    }
-    input:focus, select:focus, textarea:focus { border-color: var(--primary); }
-    textarea { resize: vertical; height: 76px; }
-
-    .server-row { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: end; }
-    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 8px; }
-    @media (max-width: 600px) { .server-row, .row-2 { grid-template-columns: 1fr; } }
-
-    .btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      border-radius: 8px; padding: 9px 16px; font-size: 13px; font-weight: 600;
-      cursor: pointer; border: 1px solid transparent; transition: all 0.15s;
-    }
-    .btn-primary { background: var(--primary); color: #fff; }
-    .btn-primary:hover { background: var(--primary-hover); }
-    .btn-outline { background: #fff; color: var(--text); border-color: var(--border); }
-    .btn-outline:hover { background: #f8fafc; }
-    .btn-sm { padding: 6px 12px; font-size: 12px; }
-    .btn-block { width: 100%; }
-
-    .empty-box {
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 36px 16px;
-      text-align: center;
-      color: var(--muted);
-      font-size: 13px;
-      background: #fafbfe;
-    }
-    .voice-item {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px;
-      cursor: pointer; transition: background 0.15s;
-    }
-    .voice-item:hover { background: var(--primary-soft); border-color: #c7d2fe; }
-    .file-inline { display: flex; gap: 6px; align-items: center; }
-    .file-inline input[type="file"] { font-size: 12px; }
-    .speed-row { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
-    .speed-row input[type="range"] { flex: 1; }
-    .speed-badge {
-      border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font-size: 12px; font-weight: 600; min-width: 44px; text-align: center;
-    }
-    .synth-actions { display: grid; grid-template-columns: 1.8fr 1fr; gap: 10px; margin-top: 14px; }
+    body { font-family: system-ui, sans-serif; background: #f4f6fb; color: #1e293b; margin: 0; padding: 24px; }
+    .card { max-width: 720px; margin: 0 auto; background: #fff; border-radius: 12px; padding: 24px; box-shadow: 0 2px 10px rgba(0,0,0,.06); }
+    a { color: #2563eb; text-decoration: none; font-weight: 600; }
+    textarea, input, select { width: 100%; padding: 10px; margin: 8px 0 16px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; }
+    button { background: #2563eb; color: #fff; border: 0; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-weight: 600; }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">🎵 TTS Quản lý giọng nói</div>
-    <div class="header-right">
-      <a href="/index-en.html">English</a>
-      <span><span id="statusDot" class="status-dot"></span><span id="statusText">Chưa kết nối</span></span>
-      <a href="/">🏠 Trang chủ</a>
-    </div>
-  </header>
-
-  <div class="container">
-    <!-- Cấu hình máy chủ -->
-    <section class="card">
-      <h3 class="card-title" style="margin-bottom:14px;">⚙️ Cấu hình máy chủ</h3>
-      <div class="server-row">
-        <div>
-          <label for="serverUrl">TTS Địa chỉ máy chủ</label>
-          <input type="url" id="serverUrl" value="http://localhost:8091" />
-          <div class="hint" style="margin-bottom:0;">vLLM Omni URL gốc của dịch vụ (ví dụ http://your-server:8091)</div>
-        </div>
-        <button class="btn btn-primary" onclick="testConnection()">⚡ Kiểm thử kết nối</button>
-      </div>
-    </section>
-
-    <!-- Lưới 2 cột -->
-    <div class="grid-2">
-      <!-- Cột trái -->
-      <div class="col">
-        <!-- Danh sách giọng nói -->
-        <section class="card">
-          <div class="card-header">
-            <h3 class="card-title">👥 Danh sách giọng nói</h3>
-            <div style="display:flex; align-items:center; gap:10px;">
-              <span id="voiceCount" style="font-size:12px; color:var(--muted);">0 giọng nói</span>
-              <button class="btn btn-outline btn-sm" onclick="refreshVoices()">↻ Làm mới</button>
-            </div>
-          </div>
-          <div id="voiceList" class="empty-box">
-            <div style="font-size:20px; margin-bottom:8px;">ⓘ</div>
-            Vui lòng kết nối máy chủ trước, sau đó nhấp "Làm mới" lấy danh sách giọng nói
-          </div>
-        </section>
-
-        <!-- Tải lên giọng nhân bản -->
-        <section class="card">
-          <h3 class="card-title" style="margin-bottom:14px;">☁ Tải lên giọng nhân bản</h3>
-          <div class="row-2">
-            <div>
-              <label>Mẫu âm thanh <span class="req">*</span></label>
-              <div class="file-inline">
-                <input type="file" id="cloneFile" accept=".wav,.mp3,.flac,.ogg,.aac,.webm,.mp4" />
-                <button class="btn btn-outline btn-sm" onclick="autoTranscribe()">🎤 Nhận dạng</button>
-              </div>
-              <div class="hint">Hỗ trợ wav, mp3, flac, ogg, aac, webm, mp4 (tối đa 10MB)</div>
-            </div>
-            <div>
-              <label for="cloneName">Tên giọng nói <span class="req">*</span></label>
-              <input type="text" id="cloneName" placeholder="Ví dụ: my_custom_voice" />
-              <div class="hint">Tên duy nhất, dùng để chọn khi tổng hợp sau này</div>
-            </div>
-          </div>
-
-          <label for="refText">Văn bản tham chiếu <span class="req">*</span></label>
-          <textarea id="refText" placeholder="Văn bản chép lời chính xác của mẫu âm thanh, nhấp cạnh âm thanh nút"></textarea>
-          <div class="hint">Cung cấp bản chép lời chính xác giúp bật chế độ nhân bản theo ngữ cảnh chất lượng cao hơn</div>
-
-          <label for="speakerDesc">Mô tả người nói</label>
-          <textarea id="speakerDesc" placeholder="Ví dụ: Giọng nữ dẫn chuyện ấm áp, giọng nam trung trầm ổn (tùy chọn)"></textarea>
-          <div class="hint">Mô tả đặc trưng giọng nói dạng tự do</div>
-
-          <button class="btn btn-primary" onclick="uploadClone()">☁ Tải lên nhân bản</button>
-        </section>
-      </div>
-
-      <!-- Cột phải: Kiểm thử tổng hợp giọng nói -->
-      <div class="col">
-        <section class="card">
-          <h3 class="card-title" style="margin-bottom:14px;">💬 Kiểm thử tổng hợp giọng nói</h3>
-
-          <label for="voiceSelect">Chọn giọng nói <span class="req">*</span></label>
-          <select id="voiceSelect" style="margin-bottom:12px;">
-            <option value="">-- Vui lòng làm mới danh sách giọng nói trước --</option>
-          </select>
-
-          <label for="synthText">Tổng hợp văn bản <span class="req">*</span></label>
-          <textarea id="synthText" style="margin-bottom:12px;">Xin chào, chào mừng bạn sử dụng hệ thống điều khiển nhân vật số thời gian thực LiveTalking.</textarea>
-
-          <div class="row-2">
-            <div>
-              <label for="speedRange">Tốc độ nói</label>
-              <div class="speed-row">
-                <input type="range" id="speedRange" min="0.5" max="2.0" step="0.1" value="1.0" oninput="document.getElementById('speedVal').innerText = parseFloat(this.value).toFixed(1)" />
-                <span id="speedVal" class="speed-badge">1.0</span>
-              </div>
-            </div>
-            <div>
-              <label for="langSelect">Ngôn ngữ</label>
-              <select id="langSelect">
-                <option value="auto">Tự động phát hiện</option>
-                <option value="vi">Tiếng Việt</option>
-                <option value="en">English</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="row-2" style="margin-top:8px;">
-            <div>
-              <label for="formatSelect">Định dạng đầu ra</label>
-              <select id="formatSelect">
-                <option value="wav">WAV</option>
-                <option value="mp3">MP3</option>
-              </select>
-            </div>
-            <div>
-              <label for="taskSelect">Loại tác vụ</label>
-              <select id="taskSelect">
-                <option value="CustomVoice">CustomVoice</option>
-                <option value="CloneVoice">CloneVoice</option>
-              </select>
-            </div>
-          </div>
-
-          <div style="margin-top:8px;">
-            <label for="styleHint">Chỉ dẫn giọng nói (Tùy chọn)</label>
-            <input type="text" id="styleHint" placeholder="Ví dụ: Giọng điệu vui vẻ, nói chậm lại, giọng điệu nghi vấn" />
-            <div class="hint">Mô tả phong cách giọng nói, cảm xúc hoặc cách nói</div>
-          </div>
-
-          <div class="synth-actions">
-            <button class="btn btn-primary" onclick="synthesize()">▶ Tổng hợp giọng nói</button>
-            <button class="btn btn-outline" onclick="downloadAudio()">↓ Tải xuống</button>
-          </div>
-          <audio id="previewAudio" controls style="width:100%; margin-top:12px; display:none;"></audio>
-        </section>
-      </div>
-    </div>
+  <div class="card">
+    <a href="/">← Quay lại trang chính</a>
+    <h2>Trình quản lý giọng nói TTS</h2>
+    <label>Giọng đọc</label>
+    <input id="voice" value="vi-VN-HoaiMyNeural" />
+    <label>Văn bản thử nghiệm</label>
+    <textarea id="text" rows="4">Xin chào, đây là trình kiểm tra giọng nói của LiveTalking.</textarea>
+    <button onclick="speak()">▶ Đọc thử (Web Speech)</button>
+    <p id="status"></p>
   </div>
-
   <script>
-    const defaultVoices = [
-      { id: "vi-VN-HoaiMyNeural", name: "Hoài My (EdgeTTS - Nữ)" },
-      { id: "vi-VN-NamMinhNeural", name: "Nam Minh (EdgeTTS - Nam)" }
-    ];
-
-    function setConnected(ok, text) {
-      document.getElementById("statusDot").classList.toggle("online", ok);
-      document.getElementById("statusText").innerText = text;
-    }
-
-    async function testConnection() {
-      const url = document.getElementById("serverUrl").value.trim();
-      setConnected(false, "Đang kiểm thử...");
-      try {
-        await fetch(url, { mode: "no-cors" });
-        setConnected(true, "Đã kết nối");
-        alert("Đã gửi yêu cầu kiểm thử tới " + url);
-      } catch (e) {
-        setConnected(false, "Chưa kết nối");
-        alert("Chưa kết nối được máy chủ TTS ngoài (" + url + "). Bạn vẫn có thể bấm 'Làm mới' để dùng giọng EdgeTTS mặc định.");
+    function speak() {
+      const text = document.getElementById("text").value.trim();
+      const voice = document.getElementById("voice").value.trim();
+      if (!text) return;
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = voice.startsWith("vi") ? "vi-VN" : "en-US";
+        window.speechSynthesis.speak(u);
       }
-    }
-
-    function refreshVoices() {
-      const listEl = document.getElementById("voiceList");
-      const selEl = document.getElementById("voiceSelect");
-      listEl.className = "";
-      listEl.innerHTML = defaultVoices.map(v => `
-        <div class="voice-item" onclick="document.getElementById('voiceSelect').value='${v.id}'">
-          <div><b>${v.id}</b><div style="font-size:12px; color:var(--muted);">${v.name}</div></div>
-          <span style="font-size:12px; color:var(--primary); font-weight:600;">Chọn</span>
-        </div>
-      `).join("");
-      selEl.innerHTML = defaultVoices.map(v => `<option value="${v.id}">${v.id} - ${v.name}</option>`).join("");
-      document.getElementById("voiceCount").innerText = defaultVoices.length + " giọng nói";
-      setConnected(true, "Sẵn sàng (EdgeTTS)");
-    }
-
-    function autoTranscribe() {
-      alert("Chế độ nhận dạng văn bản tham chiếu cần kết nối máy chủ ASR/vLLM Omni.");
-    }
-
-    function uploadClone() {
-      const name = document.getElementById("cloneName").value.trim();
-      const f = document.getElementById("cloneFile").files[0];
-      if (!name || !f) return alert("Vui lòng chọn mẫu âm thanh và nhập tên giọng nói!");
-      alert("Đã nhận yêu cầu nhân bản giọng: " + name + " (cần bật dịch vụ vLLM Omni tại " + document.getElementById("serverUrl").value + ").");
-    }
-
-    async function synthesize() {
-      const voice = document.getElementById("voiceSelect").value;
-      const text = document.getElementById("synthText").value.trim();
-      if (!voice) return alert("Vui lòng nhấp 'Làm mới' và chọn giọng nói trước!");
-      if (!text) return alert("Vui lòng nhập văn bản cần tổng hợp!");
-      const res = await fetch("/api/tts/synthesize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ voice, text })
-      });
-      const data = await res.json();
-      if (data.url) {
-        const audio = document.getElementById("previewAudio");
-        audio.src = data.url;
-        audio.style.display = "block";
-        audio.play();
-      } else {
-        alert("Lỗi tổng hợp: " + (data.error || "Không rõ"));
-      }
-    }
-
-    function downloadAudio() {
-      alert("Chưa có tệp âm thanh đã tổng hợp để tải xuống.");
+      document.getElementById("status").textContent = "Đã gửi yêu cầu đọc: " + text;
     }
   </script>
 </body>

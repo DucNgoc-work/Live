@@ -371,7 +371,7 @@
         const answer = await res.json();
         if (!res.ok) throw new Error(answer.error || "Kết nối thất bại");
 
-        sessionId = answer.sessionid;
+        sessionId = answer.sessionid || answer.session_id || answer.sid;
         await pc.setRemoteDescription(new RTCSessionDescription({ sdp: answer.sdp, type: answer.type }));
         setStatus(true, "Đã kết nối (" + avatarId + ")");
         addSubtitle("Đã kết nối WebRTC với Avatar: " + avatarId + " (Session: " + sessionId + ")");

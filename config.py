@@ -15,3 +15,9 @@ def load_config(path: str = CONFIG_PATH) -> dict:
         return yaml.safe_load(f) or {}
 
 CFG = load_config()
+
+if "CFG" not in globals():
+    CFG = load_config()
+CONFIG = CFG
+
+CONFIG.setdefault("project", {"name": "LiveTalking"})

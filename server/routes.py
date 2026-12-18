@@ -32,6 +32,15 @@ async def offer(request):
     try:
         params = await request.json()
         answer = await handle_offer(params["sdp"], params["type"], params.get("avatar_id"))
+        if isinstance(answer, dict):
+            sid = (
+                answer.get("sessionid")
+                or answer.get("session_id")
+                or answer.get("sid")
+                or params.get("sessionid")
+                or uuid.uuid4().hex[:8]
+            )
+            answer["sessionid"] = sid
         return web.json_response(answer)
     except FileNotFoundError as exc:
         logger.error(f"Thiếu file video avatar: {exc}")

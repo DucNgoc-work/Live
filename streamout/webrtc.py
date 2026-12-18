@@ -1,21 +1,76 @@
 import asyncio
+import os
 import time
 from fractions import Fraction
+import cv2
 import numpy as np
-from av import VideoFrame, AudioFrame
-from aiortc import VideoStreamTrack, MediaStreamTrack
-from registry import STREAM_REGISTRY
-from streamout.base_output import BaseStreamOutput
+
+try:
+    from av import VideoFrame, AudioFrame
+    from aiortc import VideoStreamTrack, MediaStreamTrack
+    HAS_WEBRTC_MEDIA = True
+except Exception:
+    HAS_WEBRTC_MEDIA = False
+    VideoFrame = AudioFrame = None
+
+    class VideoStreamTrack:  # type: ignore
+        kind = "video"
+        def stop(self):
+            pass
+
+    class MediaStreamTrack:  # type: ignore
+        kind = "audio"
+        def stop(self):
+            pass
+
+
+class AvatarVideoTrack(VideoStreamTrack):
+    """Phát lặp video nguồn của avatar qua WebRTC."""
+
+    def __init__(self, video_path: str):
+        super().__init__()
+        self.video_path = video_path
+        self.cap = cv2.VideoCapture(video_path) if video_path and os.path.exists(video_path) else None
+
+    async def recv(self):
+        if not HAS_WEBRTC_MEDIA:
+            await asyncio.sleep(0.04)
+            return None
+
+        pts, time_base = await self.next_timestamp()
+        frame = None
+        if self.cap is not None and self.cap.isOpened():
+            ret, f = self.cap.read()
+            if not ret:
+                self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                ret, f = self.cap.read()
+            if ret:
+                frame = f
+
+        if frame is None:
+            frame = np.zeros((480, 640, 3), dtype=np.uint8)
+
+        video_frame = VideoFrame.from_ndarray(frame, format="bgr24")
+        video_frame.pts = pts
+        video_frame.time_base = time_base
+        return video_frame
+
+    def stop(self):
+        super().stop()
+        if self.cap is not None and self.cap.isOpened():
+            self.cap.release()
+
 
 class AvatarAudioTrack(MediaStreamTrack):
+    """Hàng đợi âm thanh PCM 48kHz mono cho WebRTC."""
+
     kind = "audio"
 
     def __init__(self):
         super().__init__()
         self.sample_rate = 48000
         self.samples_per_frame = 960  # 20ms
-        self.queue = asyncio.Queue()
-        self.latest_chunk = np.zeros(self.samples_per_frame, dtype=np.int16)
+        self.queue: asyncio.Queue = asyncio.Queue()
         self._pts = 0
         self._start = None
 
@@ -32,9 +87,12 @@ class AvatarAudioTrack(MediaStreamTrack):
                 self.queue.get_nowait()
             except asyncio.QueueEmpty:
                 break
-        self.latest_chunk = np.zeros(self.samples_per_frame, dtype=np.int16)
 
     async def recv(self):
+        if not HAS_WEBRTC_MEDIA:
+            await asyncio.sleep(0.02)
+            return None
+
         if self._start is None:
             self._start = time.time()
         else:
@@ -47,36 +105,9 @@ class AvatarAudioTrack(MediaStreamTrack):
         except asyncio.QueueEmpty:
             chunk = np.zeros(self.samples_per_frame, dtype=np.int16)
 
-        self.latest_chunk = chunk
         frame = AudioFrame.from_ndarray(chunk.reshape(1, -1), format="s16", layout="mono")
         frame.sample_rate = self.sample_rate
         frame.pts = self._pts
         frame.time_base = Fraction(1, self.sample_rate)
         self._pts += self.samples_per_frame
         return frame
-
-class AvatarVideoTrack(VideoStreamTrack):
-    def __init__(self, avatar, audio_track: AvatarAudioTrack):
-        super().__init__()
-        self.avatar = avatar
-        self.audio_track = audio_track
-
-    async def recv(self):
-        pts, time_base = await self.next_timestamp()
-        frame = self.avatar.render_frame(self.audio_track.latest_chunk)
-        video_frame = VideoFrame.from_ndarray(frame, format="bgr24")
-        video_frame.pts = pts
-        video_frame.time_base = time_base
-        return video_frame
-
-@STREAM_REGISTRY.register("webrtc")
-class WebRTCOutput(BaseStreamOutput):
-    def __init__(self, avatar):
-        self.audio_track = AvatarAudioTrack()
-        self.video_track = AvatarVideoTrack(avatar, self.audio_track)
-
-    async def start(self):
-        return self.video_track, self.audio_track
-
-    async def stop(self):
-        self.audio_track.clear()

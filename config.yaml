@@ -1,24 +1,14 @@
+project:
+  name: "Live Talking Avatar"
+  author: "Lê Đức Ngọc"
+  github: "https://github.com/DucNgoc-work"
+  email: "leducngoc.work@gmail.com"
 server:
   host: "0.0.0.0"
   port: 8030
-  transport: "webrtc"
-
 avatar:
-  default_id: "phuongloan"
-  model: "wav2lip"
-  batch_size: 2
-  fps: 25
-  img_size: 256
-
+  name: "phuongloan"
+  video_path: "data/avatars/phuongloan/source.mp4"
 tts:
-  engine: "edgetts"
+  engine: "edge"
   voice: "vi-VN-HoaiMyNeural"
-  ref_text: ""
-
-stream:
-  push_url: ""
-  virtualcam: false
-
-author:
-  name: "Lê Đức Ngọc"
-  github: "https://github.com/DucNgoc-work/Live"

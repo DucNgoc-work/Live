@@ -1,29 +1,38 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="vi">
 <head>
-  <meta charset="UTF-8" />
-  <title>VirtualCam - LiveTalking</title>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Camera ảo & RTMP - LiveTalking</title>
   <style>
-    body { margin: 0; font-family: 'Segoe UI', system-ui, sans-serif; background: #eef2f9; color: #1e293b; }
-    header { background: linear-gradient(90deg, #3b5bdb 0%, #4c51bf 100%); color: #fff; padding: 12px 28px; display: flex; justify-content: space-between; align-items: center; }
-    header a { color: #fff; text-decoration: none; font-size: 13px; }
-    .card { max-width: 720px; margin: 28px auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 24px; box-shadow: 0 4px 16px rgba(15,23,42,0.06); }
-    code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; }
+    body { font-family: system-ui, sans-serif; background: #f4f6fb; color: #1e293b; margin: 0; padding: 24px; }
+    .card { max-width: 720px; margin: 0 auto; background: #fff; border-radius: 12px; padding: 24px; box-shadow: 0 2px 10px rgba(0,0,0,.06); }
+    a { color: #2563eb; text-decoration: none; font-weight: 600; }
+    input { width: 100%; padding: 10px; margin: 8px 0 16px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; }
+    button { background: #2563eb; color: #fff; border: 0; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-weight: 600; margin-right: 8px; }
   </style>
 </head>
 <body>
-  <header>
-    <div style="font-weight:700;">LiveTalking · Webcam ảo (VirtualCam)</div>
-    <a href="/">← Quay lại trang chính</a>
-  </header>
   <div class="card">
-    <h3>Hướng dẫn xuất luồng sang OBS / Zoom / Meet</h3>
-    <ol>
-      <li>Cài đặt thư viện: <code>pip install pyvirtualcam</code></li>
-      <li>Cài đặt <b>OBS Studio</b> và bật <b>Virtual Camera</b>.</li>
-      <li>Cấu hình <code>transport: virtualcam</code> trong <code>config.yaml</code>.</li>
-      <li>Khởi động lại <code>python app.py</code> để đẩy hình ảnh avatar ra camera ảo.</li>
-    </ol>
+    <a href="/">← Quay lại trang chính</a>
+    <h2>Điều khiển Camera ảo & RTMP</h2>
+    <label>RTMP URL</label>
+    <input id="rtmp" placeholder="rtmp://localhost/live/stream" />
+    <button onclick="sendRTMP('/api/rtmp/start')">▶ Bật RTMP</button>
+    <button onclick="sendRTMP('/api/rtmp/stop')">■ Dừng RTMP</button>
+    <p id="status"></p>
   </div>
+  <script>
+    async function sendRTMP(url) {
+      const rtmp_url = document.getElementById("rtmp").value.trim();
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: rtmp_url })
+      });
+      const data = await res.json();
+      document.getElementById("status").textContent = JSON.stringify(data);
+    }
+  </script>
 </body>
 </html>

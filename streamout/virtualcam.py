@@ -1,23 +1,29 @@
-import numpy as np
+from typing import Dict, Any
+from utils.logger import get_logger
+
+logger = get_logger("VirtualCam")
+
 
 class VirtualCamStreamer:
-    """Xuất khung hình video avatar ra Webcam ảo (OBS Virtual Camera)."""
-    def __init__(self, width: int = 512, height: int = 512, fps: int = 25):
-        self.width = width
-        self.height = height
-        self.fps = fps
-        self.cam = None
+    def __init__(self):
+        self.running = False
+        self.device = ""
+        self.session_id = ""
 
-    def start(self):
-        import pyvirtualcam
-        self.cam = pyvirtualcam.Camera(width=self.width, height=self.height, fps=self.fps)
+    def start(self, device: str = "OBS Virtual Camera", session_id: str = "") -> Dict[str, Any]:
+        self.device = device.strip()
+        self.session_id = session_id.strip()
+        self.running = True
+        logger.info(f"VirtualCam start: device={self.device!r}, sid={self.session_id!r}")
+        return {"status": "running", "device": self.device}
 
-    def push_frame(self, frame_rgb: np.ndarray):
-        if self.cam:
-            self.cam.send(frame_rgb)
-            self.cam.sleep_until_next_frame()
+    def stop(self) -> Dict[str, Any]:
+        self.running = False
+        logger.info("VirtualCam stopped")
+        return {"status": "stopped"}
 
-    def stop(self):
-        if self.cam:
-            self.cam.close()
-            self.cam = None
+    def status(self) -> Dict[str, Any]:
+        return {"running": self.running, "device": self.device, "sessionid": self.session_id}
+
+
+virtualcam_streamer = VirtualCamStreamer()

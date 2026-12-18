@@ -67,3 +67,48 @@ def list_tasks():
         conn.row_factory = sqlite3.Row
         rows = conn.execute("SELECT * FROM tasks ORDER BY created_at DESC LIMIT 50").fetchall()
         return [dict(r) for r in rows]
+
+
+class AdminDB:
+    def __init__(self, db_path: str = DB_PATH):
+        self.db_path = db_path
+        init_db()
+
+    def init_db(self):
+        init_db()
+
+    def upsert_avatar(self, avatar_id: str, name: str, model: str = "wav2lip", img_size: int = 256, description: str = ""):
+        upsert_avatar(avatar_id, name, model, img_size, description)
+
+    def list_avatars(self):
+        return list_avatars()
+
+    def log_task(self, task_id: str, task_type: str, status: str, message: str = ""):
+        log_task(task_id, task_type, status, message)
+
+    def list_tasks(self):
+        return list_tasks()
+
+    def add_log(self, session_id, mode: str, text: str, reply: str = ""):
+        init_db()
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS chat_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT,
+                    mode TEXT,
+                    text TEXT,
+                    reply TEXT,
+                    created_at REAL
+                )
+                """
+            )
+            conn.execute(
+                "INSERT INTO chat_logs (session_id, mode, text, reply, created_at) VALUES (?, ?, ?, ?, ?)",
+                (str(session_id), mode, text, reply, time.time()),
+            )
+            conn.commit()
+
+
+admin_db = AdminDB()
