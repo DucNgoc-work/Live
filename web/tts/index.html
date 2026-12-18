@@ -315,12 +315,25 @@
       alert("Đã nhận yêu cầu nhân bản giọng: " + name + " (cần bật dịch vụ vLLM Omni tại " + document.getElementById("serverUrl").value + ").");
     }
 
-    function synthesize() {
+    async function synthesize() {
       const voice = document.getElementById("voiceSelect").value;
       const text = document.getElementById("synthText").value.trim();
       if (!voice) return alert("Vui lòng nhấp 'Làm mới' và chọn giọng nói trước!");
       if (!text) return alert("Vui lòng nhập văn bản cần tổng hợp!");
-      alert("Đang tổng hợp với giọng " + voice + ":\n\"" + text + "\"");
+      const res = await fetch("/api/tts/synthesize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ voice, text })
+      });
+      const data = await res.json();
+      if (data.url) {
+        const audio = document.getElementById("previewAudio");
+        audio.src = data.url;
+        audio.style.display = "block";
+        audio.play();
+      } else {
+        alert("Lỗi tổng hợp: " + (data.error || "Không rõ"));
+      }
     }
 
     function downloadAudio() {

@@ -2,59 +2,35 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ASR Nhận diện giọng nói - LiveTalking</title>
   <style>
-    :root { --bg: #eef2f9; --card: #fff; --border: #e2e8f0; --text: #1e293b; --muted: #64748b; --primary: #4353d8; --danger: #ef4444; --shadow: 0 4px 16px rgba(15,23,42,0.06); }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); }
+    body { margin: 0; font-family: 'Segoe UI', system-ui, sans-serif; background: #eef2f9; color: #1e293b; }
     header { background: linear-gradient(90deg, #3b5bdb 0%, #4c51bf 100%); color: #fff; padding: 12px 28px; display: flex; justify-content: space-between; align-items: center; }
-    header a { color: #fff; text-decoration: none; font-size: 13px; margin-left: 14px; }
-    .container { max-width: 780px; margin: 24px auto; padding: 0 18px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; box-shadow: var(--shadow); }
-    button { background: var(--primary); color: #fff; border: none; border-radius: 8px; padding: 10px 18px; font-size: 14px; font-weight: 600; cursor: pointer; margin-right: 8px; }
-    button.stop { background: var(--danger); }
-    textarea { width: 100%; height: 140px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-size: 14px; margin-top: 14px; }
+    header a { color: #fff; text-decoration: none; font-size: 13px; }
+    .card { max-width: 720px; margin: 28px auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 24px; box-shadow: 0 4px 16px rgba(15,23,42,0.06); }
+    button { background: #4353d8; color: #fff; border: none; border-radius: 8px; padding: 10px 18px; font-weight: 600; cursor: pointer; }
+    textarea { width: 100%; height: 120px; margin-top: 14px; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; font-size: 14px; }
   </style>
 </head>
 <body>
   <header>
-    <div style="font-weight:700; font-size:17px;">LiveTalking · ASR Nhận diện giọng nói</div>
-    <nav>
-      <a href="/">← Phòng điều khiển</a>
-      <a href="/avatars">Quản lý nhân vật</a>
-      <a href="/tts/index.html">TTS Giọng nói</a>
-    </nav>
+    <div style="font-weight:700;">LiveTalking · ASR Nhận diện giọng nói</div>
+    <a href="/">← Quay lại trang chính</a>
   </header>
-  <div class="container">
-    <div class="card">
-      <h3 style="margin-top:0;">Thu âm tiếng Việt thời gian thực (Micro)</h3>
-      <button onclick="startASR()">🎙️ Bắt đầu nói</button>
-      <button class="stop" onclick="stopASR()">⏹ Dừng</button>
-      <span id="status" style="font-size:13px; color:var(--muted);">Sẵn sàng</span>
-      <textarea id="result" placeholder="Văn bản nhận diện từ micro sẽ hiện tại đây..."></textarea>
-    </div>
+  <div class="card">
+    <h3>Chuyển giọng nói thành văn bản (Web Speech API)</h3>
+    <button onclick="startASR()">🎙️ Bắt đầu nói</button>
+    <textarea id="asrText" placeholder="Văn bản nhận dạng sẽ hiển thị tại đây..."></textarea>
   </div>
   <script>
-    let recognition = null;
     function startASR() {
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) return alert("Trình duyệt không hỗ trợ Web Speech API (hãy dùng Chrome/Edge).");
-      recognition = new SR();
-      recognition.lang = "vi-VN";
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.onstart = () => document.getElementById("status").innerText = "Đang nghe...";
-      recognition.onresult = (e) => {
-        let txt = "";
-        for (let i = 0; i < e.results.length; i++) txt += e.results[i][0].transcript + " ";
-        document.getElementById("result").value = txt.trim();
-      };
-      recognition.onerror = (e) => document.getElementById("status").innerText = "Lỗi: " + e.error;
-      recognition.onend = () => document.getElementById("status").innerText = "Đã dừng";
-      recognition.start();
+      if (!SR) return alert("Trình duyệt chưa hỗ trợ Web Speech API.");
+      const rec = new SR();
+      rec.lang = "vi-VN";
+      rec.onresult = (e) => { document.getElementById("asrText").value = e.results[0][0].transcript; };
+      rec.start();
     }
-    function stopASR() { if (recognition) recognition.stop(); }
   </script>
 </body>
 </html>
