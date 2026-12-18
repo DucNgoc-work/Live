@@ -157,7 +157,13 @@ async def index_whep_page(request):
 async def whep_js(request):
     return web.FileResponse("web/whep.js")
 
+
+async def api_get_config(request):
+    from config import load_config
+    return web.json_response(load_config())
+
 def setup_routes(app: web.Application):
+    app.router.add_get("/api/config", api_get_config)
     app.router.add_get("/whep.js", whep_js)
     app.router.add_get("/index-whep.html", index_whep_page)
     app.router.add_get("/index-en.html", index_en_page)

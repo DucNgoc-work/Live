@@ -3,88 +3,308 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Quản lý nhân vật - LiveTalking</title>
+  <title>LiveTalking Quản lý nhân vật</title>
   <style>
-    :root { --bg: #eef2f9; --card: #fff; --border: #e2e8f0; --text: #1e293b; --muted: #64748b; --primary: #4353d8; --shadow: 0 4px 16px rgba(15,23,42,0.06); }
+    :root {
+      --bg: #eef2f9;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #1e293b;
+      --muted: #64748b;
+      --primary: #4353d8;
+      --primary-hover: #3645c2;
+      --shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+    }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); }
-    header { background: linear-gradient(90deg, #3b5bdb 0%, #4c51bf 100%); color: #fff; padding: 12px 28px; display: flex; justify-content: space-between; align-items: center; }
-    header a { color: #fff; text-decoration: none; font-size: 13px; margin-left: 14px; }
-    .container { max-width: 900px; margin: 24px auto; padding: 0 18px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; box-shadow: var(--shadow); margin-bottom: 16px; }
-    h2, h3 { margin-top: 0; }
-    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-    input[type="text"], input[type="file"] { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; background: #fff; }
-    button { background: var(--primary); color: #fff; border: none; border-radius: 8px; padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
-    button.outline { background: #fff; color: var(--primary); border: 1px solid #c7d2fe; }
-    .badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #e2e8f0; color: var(--text); margin-left: 6px; }
-    .badge.ok { background: #d1fae5; color: #065f46; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      background: linear-gradient(90deg, #3b5bdb 0%, #4c51bf 100%);
+      color: #fff;
+      padding: 12px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      box-shadow: 0 2px 10px rgba(59, 91, 219, 0.25);
+    }
+    .brand { font-size: 17px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    header a { color: rgba(255,255,255,0.9); text-decoration: none; font-size: 13px; }
+    header a:hover { color: #fff; text-decoration: underline; }
+
+    .container { max-width: 1120px; margin: 28px auto 48px; padding: 0 18px; }
+
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .page-title {
+      font-size: 28px;
+      font-weight: 800;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: #1e293b;
+    }
+    .actions { display: flex; align-items: center; gap: 10px; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border-radius: 8px;
+      padding: 9px 18px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: all 0.15s;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-outline { background: #eef2f9; color: var(--text); border-color: #cbd5e1; padding: 8px 12px; }
+    .btn-outline:hover { background: #e2e8f0; }
+    .btn-secondary { background: #64748b; color: #fff; }
+    .btn-secondary:hover { background: #475569; }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      box-shadow: var(--shadow);
+    }
+    .empty-state {
+      text-align: center;
+      padding: 64px 20px;
+      color: var(--muted);
+    }
+    .empty-icon { font-size: 46px; opacity: 0.45; margin-bottom: 12px; }
+    .empty-title { font-size: 16px; font-weight: 600; color: #475569; margin-bottom: 6px; }
+    .empty-sub { font-size: 13px; }
+
+    .avatar-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 16px;
+    }
+    .avatar-item {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      background: #fafbfe;
+    }
+    .avatar-item h4 { margin: 0 0 6px; font-size: 15px; color: var(--primary); }
+    .avatar-meta { font-size: 12px; color: var(--muted); line-height: 1.7; margin-bottom: 10px; }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: #fff;
+      width: 100%;
+      max-width: 520px;
+      border-radius: 16px;
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.2);
+      overflow: hidden;
+    }
+    .modal-header {
+      padding: 16px 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+    }
+    .modal-title { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .close-btn {
+      background: none;
+      border: none;
+      font-size: 20px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .modal-body { padding: 18px 22px; }
+    label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--text); }
+    label .muted { font-weight: 400; color: var(--muted); font-size: 12px; }
+    input[type="text"], input[type="number"], input[type="file"], select, textarea {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 13px;
+      margin-bottom: 14px;
+      outline: none;
+      background: #fff;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--primary); }
+    textarea { height: 74px; resize: vertical; }
+    .row-2 { display: grid; grid-template-columns: 1.5fr 1fr; gap: 12px; }
+    .modal-footer {
+      padding: 14px 22px;
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      border-top: 1px solid var(--border);
+      background: #f8fafc;
+    }
   </style>
 </head>
 <body>
   <header>
-    <div style="font-weight:700; font-size:17px;">LiveTalking · Quản lý nhân vật</div>
-    <nav>
-      <a href="/">← Phòng điều khiển</a>
-      <a href="/dashboard">TTS Giọng nói</a>
-      <a href="/admin">Trang quản trị</a>
-    </nav>
+    <div class="brand">👤 LiveTalking Quản lý nhân vật</div>
+    <a href="/">Về trang chủ</a>
   </header>
+
   <div class="container">
-    <div class="card">
-      <h3>Tải lên video Avatar mới (.mp4)</h3>
-      <div class="row">
-        <input id="aid" type="text" placeholder="Avatar ID (vd: ngoclinh)" value="ngoclinh" />
-        <input id="vfile" type="file" accept="video/mp4" />
-        <button onclick="upload()">⬆ Tải lên video</button>
+    <div class="top-bar">
+      <h1 class="page-title">👥 Quản lý nhân vật</h1>
+      <div class="actions">
+        <button class="btn btn-primary" onclick="openModal()">+ Tạo nhân vật mới</button>
+        <button class="btn btn-outline" title="Làm mới" onclick="loadAvatars()">↻</button>
       </div>
     </div>
+
     <div class="card">
-      <h3>Danh sách nhân vật hiện có</h3>
-      <div id="list" style="color:var(--muted); font-size:13px;">Đang tải...</div>
+      <div id="avatarContainer" class="empty-state">
+        <div class="empty-icon">📥</div>
+        <div class="empty-title">Chưa có nhân vật nào</div>
+        <div class="empty-sub">Nhấp “Tạo nhân vật mới” ở góc trên bên phải để tải video lên và bắt đầu tạo.</div>
+      </div>
     </div>
   </div>
+
+  <!-- Modal Tạo nhân vật mới -->
+  <div id="createModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-header">
+        <div class="modal-title">⊕ Tạo nhân vật mới</div>
+        <button class="close-btn" onclick="closeModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <label for="aName">Tên</label>
+        <input type="text" id="aName" placeholder="VD: Nhân vật số của tôi" />
+
+        <label for="aId">Avatar ID</label>
+        <input type="text" id="aId" placeholder="Như: my_avatar_001" />
+
+        <div class="row-2">
+          <div>
+            <label for="aModel">Mô hình thuật toán</label>
+            <select id="aModel">
+              <option value="wav2lip">Wav2Lip</option>
+              <option value="musetalk">MuseTalk</option>
+              <option value="ultralight">Ultralight</option>
+            </select>
+          </div>
+          <div>
+            <label for="aSize">FaceKích thước <span class="muted">img_size</span></label>
+            <input type="number" id="aSize" value="256" min="96" step="32" />
+          </div>
+        </div>
+
+        <label for="aFile">Tệp video</label>
+        <input type="file" id="aFile" accept="video/mp4,video/*" />
+
+        <label for="aDesc">Mô tả</label>
+        <textarea id="aDesc" placeholder="Tùy chọn"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal()">Hủy</button>
+        <button class="btn btn-primary" onclick="submitCreate()">☁ Gửi để tạo</button>
+      </div>
+    </div>
+  </div>
+
   <script>
-    function loadList() {
-      fetch("/api/avatars").then(r => r.json()).then(data => {
-        if (!data.avatars || !data.avatars.length) {
-          document.getElementById("list").innerText = "Chưa có nhân vật nào.";
+    function openModal() {
+      document.getElementById("createModal").classList.add("open");
+    }
+    function closeModal() {
+      document.getElementById("createModal").classList.remove("open");
+    }
+
+    async function loadAvatars() {
+      const box = document.getElementById("avatarContainer");
+      try {
+        const res = await fetch("/api/avatars");
+        const data = await res.json();
+        const list = Array.isArray(data) ? data : (data.avatars || []);
+        if (!list.length) {
+          box.className = "empty-state";
+          box.innerHTML = `
+            <div class="empty-icon">📥</div>
+            <div class="empty-title">Chưa có nhân vật nào</div>
+            <div class="empty-sub">Nhấp “Tạo nhân vật mới” ở góc trên bên phải để tải video lên và bắt đầu tạo.</div>
+          `;
           return;
         }
-        document.getElementById("list").innerHTML = data.avatars.map(a => `
-          <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px solid var(--border);">
-            <div>
-              <b>${a.avatar_id}</b>
-              <span class="badge ${a.has_video ? 'ok' : ''}">${a.has_video ? 'Đã có video' : 'Thiếu video'}</span>
-              <span class="badge ${a.has_frames ? 'ok' : ''}">${a.has_frames ? 'Đã tách frames' : 'Chưa tách frames'}</span>
+        box.className = "avatar-grid";
+        box.innerHTML = list.map(item => {
+          const id = typeof item === "string" ? item : (item.avatar_id || item.id || "unknown");
+          const model = item.model || "wav2lip";
+          const frames = item.frames ?? "-";
+          return `
+            <div class="avatar-item">
+              <h4>${id}</h4>
+              <div class="avatar-meta">
+                <div>Mô hình: <b>${model}</b></div>
+                <div>Khung hình: <b>${frames}</b></div>
+              </div>
+              <a class="btn btn-primary" style="padding:6px 12px; font-size:12px; text-decoration:none;" href="/?avatar_id=${encodeURIComponent(id)}">Dùng ngay</a>
             </div>
-            <button class="outline" onclick="build('${a.avatar_id}')">Tách khung hình</button>
-          </div>
-        `).join("");
-      });
+          `;
+        }).join("");
+      } catch (e) {
+        box.className = "empty-state";
+        box.innerHTML = `<div class="empty-title">Không tải được danh sách nhân vật</div><div class="empty-sub">${e.message}</div>`;
+      }
     }
-    async function upload() {
-      const f = document.getElementById("vfile").files[0];
-      const aid = document.getElementById("aid").value.trim() || "ngoclinh";
-      if (!f) return alert("Hãy chọn file .mp4!");
+
+    async function submitCreate() {
+      const avatarId = document.getElementById("aId").value.trim();
+      const file = document.getElementById("aFile").files[0];
+      if (!avatarId) return alert("Vui lòng nhập Avatar ID!");
+      if (!file) return alert("Vui lòng chọn tệp video!");
+
       const fd = new FormData();
-      fd.append("avatar_id", aid);
-      fd.append("video", f);
-      const res = await fetch("/api/avatars/upload", { method: "POST", body: fd });
-      const data = await res.json();
-      alert(data.status ? `Đã tải lên thành công: ${data.avatar_id}` : (data.error || "Lỗi tải lên"));
-      loadList();
+      fd.append("avatar_id", avatarId);
+      fd.append("name", document.getElementById("aName").value.trim() || avatarId);
+      fd.append("model", document.getElementById("aModel").value);
+      fd.append("img_size", document.getElementById("aSize").value);
+      fd.append("description", document.getElementById("aDesc").value.trim());
+      fd.append("file", file);
+
+      try {
+        const res = await fetch("/api/avatars/upload", { method: "POST", body: fd });
+        const data = await res.json();
+        alert(data.message || data.status || "Đã gửi tạo nhân vật!");
+        closeModal();
+        loadAvatars();
+      } catch (e) {
+        alert("Lỗi tải lên: " + e.message);
+      }
     }
-    async function build(id) {
-      const res = await fetch("/api/avatars/build", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ avatar_id: id })
-      });
-      const data = await res.json();
-      alert(JSON.stringify(data));
-      loadList();
-    }
-    loadList();
+
+    loadAvatars();
   </script>
 </body>
 </html>

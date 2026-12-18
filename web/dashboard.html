@@ -3,33 +3,222 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TTS Quản lý giọng nói - LiveTalking</title>
+  <title>LiveTalking Bảng điều khiển</title>
   <style>
-    :root { --bg: #eef2f9; --card: #fff; --border: #e2e8f0; --text: #1e293b; --muted: #64748b; --primary: #4353d8; --shadow: 0 4px 16px rgba(15,23,42,0.06); }
+    :root {
+      --bg: #eef2f9;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #1e293b;
+      --muted: #64748b;
+      --primary: #3b5bdb;
+      --primary-soft: #eef2ff;
+      --shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+    }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); }
-    header { background: linear-gradient(90deg, #3b5bdb 0%, #4c51bf 100%); color: #fff; padding: 12px 28px; display: flex; justify-content: space-between; align-items: center; }
-    header a { color: #fff; text-decoration: none; font-size: 13px; margin-left: 14px; }
-    .container { max-width: 900px; margin: 24px auto; padding: 0 18px; display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; box-shadow: var(--shadow); }
-    .card h3 { margin: 0 0 8px; color: var(--primary); font-size: 15px; }
-    .card p { margin: 0; font-size: 13px; color: var(--muted); }
-    a.card-link { text-decoration: none; color: inherit; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      background: linear-gradient(90deg, #3b5bdb 0%, #4c51bf 100%);
+      color: #fff;
+      padding: 10px 28px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+    }
+    header a { color: rgba(255,255,255,0.92); text-decoration: none; margin-left: 16px; }
+    header a:hover { color: #fff; text-decoration: underline; }
+
+    .container { max-width: 1120px; margin: 28px auto 48px; padding: 0 20px; }
+
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 22px;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .page-title {
+      font-size: 28px;
+      font-weight: 800;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: #1e293b;
+    }
+    .btn-refresh {
+      background: #fff;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 1px 4px rgba(15,23,42,0.05);
+    }
+    .btn-refresh:hover { background: #f8fafc; border-color: #cbd5e1; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 0.95fr 1.25fr;
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px 24px;
+      box-shadow: var(--shadow);
+    }
+    .card-title {
+      font-size: 17px;
+      font-weight: 700;
+      margin: 0 0 18px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: #1e293b;
+    }
+    .badge {
+      background: #1d4ed8;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 2px 9px;
+      border-radius: 999px;
+      margin-left: 4px;
+    }
+
+    .config-table { width: 100%; border-collapse: collapse; }
+    .config-table td {
+      padding: 10px 4px;
+      border-bottom: 1px solid #f1f5f9;
+      font-size: 13px;
+    }
+    .config-table tr:last-child td { border-bottom: none; }
+    .config-table td.label {
+      color: var(--muted);
+      text-transform: uppercase;
+      font-size: 11px;
+      letter-spacing: 0.3px;
+      font-weight: 600;
+      width: 56%;
+    }
+    .config-table td.val { color: var(--text); font-weight: 600; }
+
+    .session-card {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-left: 4px solid #3b5bdb;
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin-bottom: 12px;
+    }
+    .session-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      margin-bottom: 12px;
+    }
+    .sid { font-size: 15px; font-weight: 700; color: #1d4ed8; }
+    .transport { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .mute-pill {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 12px;
+      font-size: 12px;
+      color: #475569;
+      font-weight: 500;
+    }
+    .session-meta {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px 16px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .session-meta b { color: var(--text); font-weight: 600; }
   </style>
 </head>
 <body>
   <header>
-    <div style="font-weight:700; font-size:17px;">LiveTalking · Bảng điều khiển & TTS</div>
+    <div style="font-weight:700;">LiveTalking · Lê Đức Ngọc</div>
     <nav>
-      <a href="/">← Phòng điều khiển</a>
+      <a href="/">Phòng điều khiển</a>
       <a href="/avatars">Quản lý nhân vật</a>
-      <a href="/admin">Trang quản trị</a>
+      <a href="/tts/index.html">TTS Giọng nói</a>
     </nav>
   </header>
+
   <div class="container">
-    <a class="card-link" href="/"><div class="card"><h3>Phòng điều khiển WebRTC</h3><p>Kết nối Avatar, đọc văn bản (TTS), chat AI và điều khiển thời gian thực.</p></div></a>
-    <a class="card-link" href="/avatars"><div class="card"><h3>Quản lý nhân vật</h3><p>Tải video .mp4 cho ngoclinh / phuongloan và tách khung hình nền.</p></div></a>
-    <a class="card-link" href="/admin"><div class="card"><h3>Trang quản trị (Admin)</h3><p>Giám sát phiên WebRTC đang mở và lịch sử hội thoại SQLite.</p></div></a>
+    <div class="top-bar">
+      <h1 class="page-title">🧭 LiveTalking Bảng điều khiển</h1>
+      <button class="btn-refresh" onclick="loadData()">↻ Làm mới dữ liệu</button>
+    </div>
+
+    <div class="grid">
+      <!-- Cấu hình toàn cục -->
+      <section class="card">
+        <h2 class="card-title">⚙️ Cấu hình toàn cục</h2>
+        <table class="config-table">
+          <tr><td class="label">Mô hình nhân vật số</td><td class="val">wav2lip</td></tr>
+          <tr><td class="label">Vai diễn mặc định ID</td><td class="val">ngoclinh</td></tr>
+          <tr><td class="label">TTS Động cơ</td><td class="val">edgetts</td></tr>
+          <tr><td class="label">Giọng tham chiếu</td><td class="val">vi-VN-HoaiMyNeural</td></tr>
+          <tr><td class="label">Giao thức truyền phát</td><td class="val">webrtc</td></tr>
+          <tr><td class="label">Cổng lắng nghe</td><td class="val">8030</td></tr>
+          <tr><td class="label">Lô suy luận (Batch)</td><td class="val">2</td></tr>
+          <tr><td class="label">Tốc độ khung hình video (FPS)</td><td class="val">25</td></tr>
+          <tr><td class="label">Địa chỉ đẩy luồng</td><td class="val">Chưa thiết lập</td></tr>
+        </table>
+      </section>
+
+      <!-- Phiên đang hoạt động -->
+      <section class="card">
+        <h2 class="card-title">👥 Phiên đang hoạt động <span id="sessionCount" class="badge">1</span></h2>
+        <div id="sessionList">
+          <div class="session-card">
+            <div class="session-head">
+              <div>
+                <div class="sid">SID: 0</div>
+                <div class="transport">Lớp truyền tải: webrtc</div>
+              </div>
+              <span class="mute-pill">🔇 Tắt tiếng</span>
+            </div>
+            <div class="session-meta">
+              <div>Vai diễn ID: <b>ngoclinh</b></div>
+              <div>Giọng tham chiếu: <b>vi-VN-HoaiMyNeural</b></div>
+              <div>Mô hình lõi: <b>wav2lip</b></div>
+              <div>Biên đạo động tác: <b>Không có</b></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
+
+  <script>
+    async function loadData() {
+      try {
+        const res = await fetch("/api/tasks");
+        await res.json();
+      } catch (e) {
+        console.log("Chưa lấy được dữ liệu động từ /api/tasks:", e.message);
+      }
+    }
+  </script>
 </body>
 </html>

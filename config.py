@@ -1,20 +1,17 @@
-import json
 import os
 import yaml
-from dotenv import load_dotenv
 
-load_dotenv()
+CONFIG_PATH = os.getenv("CONFIG_PATH", "config.yaml")
 
-def load_config(yaml_path: str = "config.yaml", custom_path: str = "data/custom_config.json") -> dict:
-    with open(yaml_path, "r", encoding="utf-8") as f:
-        cfg = yaml.safe_load(f) or {}
+def load_config(path: str = CONFIG_PATH) -> dict:
+    if not os.path.exists(path):
+        return {
+            "server": {"host": "0.0.0.0", "port": 8030, "transport": "webrtc"},
+            "avatar": {"default_id": "phuongloan", "model": "wav2lip", "batch_size": 2, "fps": 25, "img_size": 256},
+            "tts": {"engine": "edgetts", "voice": "vi-VN-HoaiMyNeural", "ref_text": ""},
+            "stream": {"push_url": "", "virtualcam": False},
+        }
+    with open(path, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
 
-    if os.path.exists(custom_path):
-        with open(custom_path, "r", encoding="utf-8") as f:
-            cfg["custom"] = json.load(f)
-    else:
-        cfg["custom"] = {}
-
-    return cfg
-
-CONFIG = load_config()
+CFG = load_config()

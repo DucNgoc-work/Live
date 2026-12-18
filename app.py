@@ -1,3 +1,18 @@
+# Tự động nạp đủ 3 engine avatar vào AVATAR_REGISTRY
+try:
+    import avatars.musetalk_avatar
+    import avatars.ultralight_avatar
+except Exception as e:
+    print("Cảnh báo nạp musetalk/ultralight:", e)
+
+# Đăng ký chuẩn wav2lip vào AVATAR_REGISTRY
+from registry import AVATAR_REGISTRY
+try:
+    from avatars.wav2lip_avatar import Wav2LipAvatar
+    AVATAR_REGISTRY.register("wav2lip")(Wav2LipAvatar)
+except Exception as e:
+    print("Cảnh báo đăng ký wav2lip:", e)
+
 
 # Đảm bảo đăng ký wav2lip vào registry
 try:
