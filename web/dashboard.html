@@ -262,5 +262,131 @@
       }
     }
   </script>
+<!-- I18N_ADMIN_START -->
+<style>
+  #adminUiLangSelect {
+    width: auto !important;
+    background: rgba(255, 255, 255, 0.16) !important;
+    color: #fff !important;
+    border: 1px solid rgba(255, 255, 255, 0.35) !important;
+    padding: 4px 10px !important;
+    border-radius: 20px !important;
+    font-size: 12.5px !important;
+    font-weight: 600 !important;
+    cursor: pointer !important;
+    outline: none !important;
+    margin-left: 12px !important;
+    vertical-align: middle !important;
+  }
+  #adminUiLangSelect option {
+    color: #1e293b !important;
+    background: #fff !important;
+  }
+</style>
+<script>
+(function() {
+  const DICT = [
+    ["LiveTalking Bảng điều khiển", "LiveTalking Dashboard", "LiveTalking 控制面板"],
+    ["Tốc độ khung hình video (FPS)", "Video Frame Rate (FPS)", "视频帧率 (FPS)"],
+    ["Mô hình nhân vật số", "Avatar Model", "数字人模型"],
+    ["Vai diễn mặc định ID", "Default Avatar ID", "默认角色 ID"],
+    ["Giao thức truyền phát", "Transport Protocol", "传输协议"],
+    ["Lô suy luận (Batch)", "Inference Batch", "推理批次 (Batch)"],
+    ["Phiên đang hoạt động", "Active Sessions", "活跃会话"],
+    ["Địa chỉ đẩy luồng", "Push Stream URL", "推流地址"],
+    ["Cấu hình toàn cục", "Global Configuration", "全局配置"],
+    ["Quản lý nhân vật", "Avatar Management", "数字人管理"],
+    ["Biên đạo động tác", "Motion Control", "动作编排"],
+    ["Phòng điều khiển", "Control Room", "控制台"],
+    ["Làm mới dữ liệu", "Refresh Data", "刷新数据"],
+    ["Giọng tham chiếu", "Reference Voice", "参考音色"],
+    ["Cổng lắng nghe", "Listen Port", "监听端口"],
+    ["Chưa thiết lập", "Not configured", "未设置"],
+    ["Lớp truyền tải", "Transport", "传输层"],
+    ["TTS Giọng nói", "TTS Voice", "TTS 语音"],
+    ["TTS động cơ", "TTS Engine", "TTS 引擎"],
+    ["Vai diễn ID", "Avatar ID", "角色 ID"],
+    ["Mô hình lõi", "Core Model", "核心模型"],
+    ["Tắt tiếng", "Mute", "静音"],
+    ["Bật tiếng", "Unmute", "取消静音"],
+    ["Không có", "None", "无"]
+  ];
+
+  const LANG_IDX = { vi: 0, en: 1, zh: 2 };
+  let isTranslating = false;
+
+  function escapeRegExp(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function translateText(str, targetLang) {
+    if (!str || !str.trim()) return str;
+    const toIdx = LANG_IDX[targetLang] ?? 0;
+    let out = str;
+    for (const row of DICT) {
+      for (let i = 0; i < row.length; i++) {
+        if (i === toIdx) continue;
+        const re = new RegExp(escapeRegExp(row[i]), "gi");
+        if (re.test(out)) {
+          out = out.replace(re, row[toIdx]);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  function applyLang(lang) {
+    if (isTranslating) return;
+    isTranslating = true;
+    try {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+      let node;
+      while ((node = walker.nextNode())) {
+        const p = node.parentElement;
+        if (!p || ["SCRIPT", "STYLE"].includes(p.tagName) || p.closest("#adminUiLangSelect")) continue;
+        const txt = node.nodeValue;
+        if (txt && txt.trim()) {
+          const next = translateText(txt, lang);
+          if (next !== txt) node.nodeValue = next;
+        }
+      }
+      const sel = document.getElementById("adminUiLangSelect");
+      if (sel) sel.value = lang;
+      localStorage.setItem("main_ui_lang", lang);
+      localStorage.setItem("tts_ui_lang", lang);
+    } finally {
+      isTranslating = false;
+    }
+  }
+
+  function mountSwitcher() {
+    if (document.getElementById("adminUiLangSelect")) return;
+    const saved = localStorage.getItem("main_ui_lang") || localStorage.getItem("tts_ui_lang") || "vi";
+    const sel = document.createElement("select");
+    sel.id = "adminUiLangSelect";
+    sel.innerHTML = '<option value="vi">🌐 Tiếng Việt</option><option value="en">🌐 English</option><option value="zh">🌐 中文</option>';
+    sel.value = saved;
+    sel.addEventListener("change", (e) => applyLang(e.target.value));
+
+    // Gắn vào thanh nav bên phải của header
+    const nav = document.querySelector("header nav, .header-right, header > div:last-child, header");
+    if (nav) nav.appendChild(sel);
+
+    if (saved !== "vi") applyLang(saved);
+
+    // Tự dịch lại khi danh sách "Phiên đang hoạt động" được tải/làm mới bằng JS
+    const observer = new MutationObserver(() => {
+      const cur = localStorage.getItem("main_ui_lang") || "vi";
+      if (cur !== "vi" && !isTranslating) applyLang(cur);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  window.addEventListener("DOMContentLoaded", mountSwitcher);
+})();
+</script>
+<!-- I18N_ADMIN_END -->
+
 </body>
 </html>

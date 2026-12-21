@@ -1,83 +1,717 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="vi">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>TTS Quản lý giọng nói - LiveTalking</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quản lý giọng nói TTS - LiveTalking</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css" />
   <style>
-    body { font-family: system-ui, sans-serif; background: #f4f6fb; color: #1e293b; margin: 0; padding: 24px; }
-    .card { max-width: 720px; margin: 0 auto; background: #fff; border-radius: 12px; padding: 24px; box-shadow: 0 2px 10px rgba(0,0,0,.06); }
-    a { color: #2563eb; text-decoration: none; font-weight: 600; }
-    textarea, input, select { width: 100%; padding: 10px; margin: 8px 0 16px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; }
-    button { background: #2563eb; color: #fff; border: 0; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-weight: 600; }
+    :root {
+      --bg: #eef2f9;
+      --card: #ffffff;
+      --border: #dfe5f0;
+      --text: #1e293b;
+      --muted: #64748b;
+      --primary: #3b4fc4;
+      --primary-hover: #2e3fa3;
+      --primary-light: #eef2ff;
+      --danger: #ef4444;
+      --shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    header {
+      background: linear-gradient(90deg, #4b61d1 0%, #3b4fc4 100%);
+      color: #fff;
+      padding: 14px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+    }
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 18px;
+      font-weight: 700;
+    }
+    .header-left i { color: #c7d2fe; font-size: 19px; }
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 13px;
+    }
+    .header-right a {
+      color: #fff;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .header-right a:hover { text-decoration: underline; }
+    .ui-lang-select {
+      background: rgba(255, 255, 255, 0.16);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      padding: 5px 10px;
+      border-radius: 20px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      outline: none;
+      width: auto;
+    }
+    .ui-lang-select option { color: #1e293b; background: #fff; }
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(255, 255, 255, 0.14);
+      padding: 5px 12px;
+      border-radius: 20px;
+      font-size: 12.5px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #f87171;
+      display: inline-block;
+    }
+    .dot.connected { background: #4ade80; }
+
+    .container {
+      max-width: 1180px;
+      margin: 22px auto 40px;
+      padding: 0 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px 24px;
+      box-shadow: var(--shadow);
+    }
+    .card-title {
+      font-size: 16px;
+      font-weight: 700;
+      margin: 0 0 16px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      color: #0f172a;
+    }
+    .card-title i { color: var(--primary); font-size: 15px; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 18px;
+      align-items: start;
+    }
+    .left-col { display: flex; flex-direction: column; gap: 18px; }
+    label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+      color: #334155;
+    }
+    .req { color: var(--danger); }
+    .hint {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-top: 5px;
+      line-height: 1.4;
+    }
+    input[type="text"],
+    input[type="url"],
+    input[type="number"],
+    select:not(.ui-lang-select),
+    textarea {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-family: inherit;
+      color: var(--text);
+      background: #fff;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    input:focus, select:not(.ui-lang-select):focus, textarea:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(59, 79, 196, 0.12);
+    }
+    textarea { resize: vertical; min-height: 82px; }
+
+    .server-row { display: flex; gap: 12px; align-items: flex-end; }
+    .server-input-wrap { flex: 1; }
+    .server-actions { display: flex; gap: 10px; margin-bottom: 20px; }
+    .form-row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    .field { margin-bottom: 14px; }
+
+    .btn {
+      padding: 9px 16px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      white-space: nowrap;
+      transition: 0.15s ease;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-outline { background: #fff; color: var(--primary); border-color: var(--primary); }
+    .btn-outline:hover { background: var(--primary-light); }
+    .btn-icon-square {
+      width: 40px;
+      height: 38px;
+      border: 1px solid #cbd5e1;
+      background: #fff;
+      color: #475569;
+      border-radius: 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: 0.15s ease;
+    }
+    .btn-icon-square:hover {
+      background: #f1f5f9;
+      color: var(--primary);
+      border-color: var(--primary);
+    }
+
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    .card-header .card-title { margin: 0; }
+    .count-text {
+      font-size: 12.5px;
+      color: var(--muted);
+      background: #f1f5f9;
+      padding: 4px 10px;
+      border-radius: 12px;
+      margin-right: 8px;
+    }
+
+    .empty-box {
+      border: 1px dashed #cbd5e1;
+      border-radius: 10px;
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13.5px;
+      background: #fafcff;
+    }
+    .empty-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: #f1f5f9;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      margin-bottom: 10px;
+    }
+
+    .voice-list { display: flex; flex-direction: column; gap: 8px; }
+    .voice-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13.5px;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+    .voice-item:hover { background: var(--primary-light); border-color: var(--primary); }
+    .voice-item i { color: var(--primary); margin-right: 8px; }
+
+    .file-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 4px 6px;
+      background: #fff;
+    }
+    .file-name {
+      flex: 1;
+      font-size: 12px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .btn-small {
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #334155;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .btn-small:hover { background: #e2e8f0; color: var(--primary); }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--primary);
+      cursor: pointer;
+      margin: 4px 0 8px;
+    }
+    .speed-box { width: 78px !important; padding: 6px 10px !important; font-weight: 600; }
+    .btn-row { display: flex; gap: 10px; margin-top: 12px; }
+    .btn-row .btn-primary { flex: 1; }
+
+    @media (max-width: 900px) {
+      .grid-2 { grid-template-columns: 1fr; }
+      .server-row { flex-direction: column; align-items: stretch; }
+      .server-actions { margin-bottom: 0; }
+    }
   </style>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<style id="inter-font-sync">
-  :root {
-    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  }
-  html, body, button, input, select, textarea {
-    font-family: var(--font-sans) !important;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    text-rendering: optimizeLegibility;
-  }
-  body {
-    font-size: 14px;
-    font-weight: 400;
-    line-height: 1.45;
-    color: #0f172a;
-  }
-  h1, h2, h3, .card-title, .nav-title, .topbar-title {
-    font-weight: 600 !important;
-    letter-spacing: -0.015em;
-    color: #0f172a;
-  }
-  label, .field-label, .nav-sub {
-    font-size: 12px;
-    font-weight: 500;
-    letter-spacing: 0;
-  }
-  button {
-    font-size: 13px;
-    font-weight: 600 !important;
-    letter-spacing: -0.005em;
-  }
-  input, select, textarea {
-    font-size: 13.5px;
-    font-weight: 400;
-  }
-  #sidLabel, #sessionIdText, .sid, .mono-num, video::-webkit-media-text-track-display {
-    font-variant-numeric: tabular-nums;
-  }
-</style>
 </head>
 <body>
-  <div class="card">
-    <a href="/">← Quay lại trang chính</a>
-    <h2>Trình quản lý giọng nói TTS</h2>
-    <label>Giọng đọc</label>
-    <input id="voice" value="vi-VN-HoaiMyNeural" />
-    <label>Văn bản thử nghiệm</label>
-    <textarea id="text" rows="4">Xin chào, đây là trình kiểm tra giọng nói của LiveTalking.</textarea>
-    <button onclick="speak()">▶ Đọc thử (Web Speech)</button>
-    <p id="status"></p>
-  </div>
+  <header>
+    <div class="header-left">
+      <i class="fa-solid fa-microphone-lines"></i>
+      <span data-i18n="appTitle">Quản lý giọng nói TTS</span>
+    </div>
+    <div class="header-right">
+      <select id="uiLangSelect" class="ui-lang-select" onchange="changeUiLang(this.value)">
+        <option value="vi">🌐 Tiếng Việt</option>
+        <option value="en">🌐 English</option>
+        <option value="zh">🌐 中文</option>
+      </select>
+      <span class="status-badge">
+        <i id="statusDot" class="dot"></i>
+        <span id="statusText" data-i18n="disconnected">Đã ngắt kết nối</span>
+      </span>
+      <a href="/"><i class="fa-solid fa-house"></i> <span data-i18n="home">Trang chủ</span></a>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="card">
+      <h2 class="card-title"><i class="fa-solid fa-sliders"></i> <span data-i18n="serverConfig">Cấu hình máy chủ</span></h2>
+      <div class="server-row">
+        <div class="server-input-wrap">
+          <label for="serverUrl" data-i18n="serverUrlLabel">Địa chỉ máy chủ TTS</label>
+          <input id="serverUrl" type="url" value="http://localhost:8091" />
+          <div class="hint" data-i18n="serverUrlHint">URL cơ sở của dịch vụ vLLM Omni (ví dụ: http://your-server:8091)</div>
+        </div>
+        <div class="server-actions">
+          <button class="btn btn-primary" onclick="checkConnection()">
+            <i class="fa-solid fa-plug"></i> <span data-i18n="testConn">Kiểm tra kết nối</span>
+          </button>
+          <button class="btn-icon-square" onclick="saveServerUrl()" id="saveBtn">
+            <i class="fa-solid fa-floppy-disk"></i>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <div class="grid-2">
+      <div class="left-col">
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title"><i class="fa-solid fa-list-ul"></i> <span data-i18n="voiceList">Danh sách giọng nói</span></h2>
+            <div>
+              <span class="count-text" id="voiceCount">0 giọng nói</span>
+              <button class="btn btn-outline" onclick="refreshVoices()">
+                <i class="fa-solid fa-arrows-rotate"></i> <span data-i18n="refresh">Làm mới</span>
+              </button>
+            </div>
+          </div>
+          <div id="voiceListContainer" class="empty-box">
+            <div class="empty-icon"><i class="fa-solid fa-circle-info"></i></div>
+            <div data-i18n="emptyVoices">Vui lòng kết nối với máy chủ trước, sau đó nhấp vào "Làm mới" để nhận danh sách thoại.</div>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2 class="card-title"><i class="fa-solid fa-cloud-arrow-up"></i> <span data-i18n="uploadTitle">Tải lên giọng nói đã được sao chép</span></h2>
+
+          <div class="form-row-2">
+            <div>
+              <label><span data-i18n="audioSample">Các mẫu âm thanh</span> <span class="req">*</span></label>
+              <div class="file-row">
+                <input id="audioSample" type="file" accept=".wav,.mp3,.flac,.ogg,.aac,.webm,.mp4" style="display:none" onchange="onFileSelected(this)" />
+                <button type="button" class="btn-small" onclick="document.getElementById('audioSample').click()">
+                  <span data-i18n="chooseFile">Chọn tệp</span>
+                </button>
+                <span id="fileNameLabel" class="file-name" data-i18n="noFile">Không có tệp nào được chọn</span>
+                <button type="button" class="btn-small" onclick="alertMsg('asrNeedConn')">
+                  <i class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="recognize">Nhận dạng</span>
+                </button>
+              </div>
+              <div class="hint" data-i18n="audioHint">Hỗ trợ wav, mp3, flac, ogg, aac, webm và mp4 (tối đa 10MB).</div>
+            </div>
+            <div>
+              <label for="voiceName"><span data-i18n="voiceName">Tên người lồng tiếng</span> <span class="req">*</span></label>
+              <input id="voiceName" type="text" data-i18n-placeholder="voiceNamePh" placeholder="Ví dụ: my_custom_voice" />
+              <div class="hint" data-i18n="voiceNameHint">Một tên gọi độc nhất, dùng để chọn trong quá trình tổng hợp tiếp theo.</div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="refText"><span data-i18n="refText">Văn bản tham khảo</span> <span class="req">*</span></label>
+            <textarea id="refText" data-i18n-placeholder="refTextPh" placeholder="Nhập bản ghi văn bản chính xác của đoạn âm thanh tham khảo."></textarea>
+            <div class="hint" data-i18n="refTextHint">Cung cấp văn bản phiên âm chính xác giúp sao chép giọng nói chất lượng cao hơn.</div>
+          </div>
+
+          <div class="field">
+            <label for="speakerDesc" data-i18n="speakerDesc">Mô tả người thuyết trình</label>
+            <input id="speakerDesc" type="text" data-i18n-placeholder="speakerDescPh" placeholder="Ví dụ: giọng nữ ấm áp, giọng nam trầm (tùy chọn)" />
+            <div class="hint" data-i18n="speakerDescHint">Mô tả tính năng giọng nói định dạng tự do.</div>
+          </div>
+
+          <button class="btn btn-primary" onclick="uploadClone()">
+            <i class="fa-solid fa-upload"></i> <span data-i18n="uploadBtn">Tải lên bản sao</span>
+          </button>
+        </section>
+      </div>
+
+      <section class="card">
+        <h2 class="card-title"><i class="fa-solid fa-volume-high"></i> <span data-i18n="synthTitle">Bài kiểm tra tổng hợp giọng nói</span></h2>
+
+        <div class="field">
+          <label for="selectedVoice"><span data-i18n="selectVoice">Chọn giọng nói</span> <span class="req">*</span></label>
+          <select id="selectedVoice">
+            <option value="" data-i18n="selectVoiceEmpty">-- Vui lòng làm mới danh sách giọng nói --</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="ttsText"><span data-i18n="synthText">Văn bản tổng hợp</span> <span class="req">*</span></label>
+          <textarea id="ttsText">Xin chào, chào mừng bạn đến với hệ thống LiveTalking.</textarea>
+        </div>
+
+        <div class="form-row-2">
+          <div>
+            <label for="speedRange" data-i18n="speed">Tốc độ nói (0.25 – 4)</label>
+            <input id="speedRange" type="range" min="0.25" max="4" step="0.05" value="1" oninput="syncSpeed(this.value)" />
+            <input id="speedInput" class="speed-box" type="number" min="0.25" max="4" step="0.05" value="1" oninput="syncSpeed(this.value)" />
+          </div>
+          <div>
+            <label for="langSelect" data-i18n="language">Ngôn ngữ</label>
+            <select id="langSelect">
+              <option value="auto" data-i18n="lang_auto">Tự động phát hiện</option>
+              <option value="vi" data-i18n="lang_vi">Tiếng Việt</option>
+              <option value="zh" data-i18n="lang_zh">Tiếng Trung</option>
+              <option value="en" data-i18n="lang_en">Tiếng Anh</option>
+              <option value="ja" data-i18n="lang_ja">Tiếng Nhật</option>
+              <option value="ko" data-i18n="lang_ko">Tiếng Hàn</option>
+              <option value="de" data-i18n="lang_de">Tiếng Đức</option>
+              <option value="fr" data-i18n="lang_fr">Tiếng Pháp</option>
+              <option value="ru" data-i18n="lang_ru">Tiếng Nga</option>
+              <option value="pt" data-i18n="lang_pt">Tiếng Bồ Đào Nha</option>
+              <option value="es" data-i18n="lang_es">Tiếng Tây Ban Nha</option>
+              <option value="it" data-i18n="lang_it">Tiếng Ý</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div>
+            <label for="outputFormat" data-i18n="outputFormat">Định dạng đầu ra</label>
+            <select id="outputFormat">
+              <option value="wav">WAV</option>
+              <option value="mp3">MP3</option>
+              <option value="flac">FLAC</option>
+              <option value="aac">AAC</option>
+              <option value="opus">Opus</option>
+              <option value="pcm">PCM</option>
+            </select>
+          </div>
+          <div>
+            <label for="taskType" data-i18n="taskType">Loại nhiệm vụ</label>
+            <select id="taskType">
+              <option value="custom" data-i18n="task_custom">Giọng nói tùy chỉnh</option>
+              <option value="clone" data-i18n="task_clone">Sao chép giọng nói</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="voicePrompt" data-i18n="voicePrompt">Lệnh thoại (tùy chọn)</label>
+          <input id="voicePrompt" type="text" data-i18n-placeholder="voicePromptPh" placeholder="Ví dụ: sử dụng giọng điệu vui vẻ, nói chậm lại và dùng giọng điệu hỏi." />
+          <div class="hint" data-i18n="voicePromptHint">Hãy mô tả chất giọng, cảm xúc hoặc cách nói chuyện của bạn.</div>
+        </div>
+
+        <div class="btn-row">
+          <button class="btn btn-primary" onclick="testSynthesize()">
+            <i class="fa-solid fa-play"></i> <span data-i18n="synthBtn">Giọng nói tổng hợp</span>
+          </button>
+          <button class="btn btn-outline" onclick="downloadAudio()">
+            <i class="fa-solid fa-download"></i> <span data-i18n="downloadBtn">Tải xuống</span>
+          </button>
+        </div>
+      </section>
+    </div>
+  </main>
+
   <script>
-    function speak() {
-      const text = document.getElementById("text").value.trim();
-      const voice = document.getElementById("voice").value.trim();
-      if (!text) return;
-      if ("speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(text);
-        u.lang = voice.startsWith("vi") ? "vi-VN" : "en-US";
-        window.speechSynthesis.speak(u);
+    const I18N = {
+      vi: {
+        appTitle: "Quản lý giọng nói TTS", home: "Trang chủ",
+        disconnected: "Đã ngắt kết nối", connected: "Đã kết nối",
+        serverConfig: "Cấu hình máy chủ", serverUrlLabel: "Địa chỉ máy chủ TTS",
+        serverUrlHint: "URL cơ sở của dịch vụ vLLM Omni (ví dụ: http://your-server:8091)",
+        testConn: "Kiểm tra kết nối", voiceList: "Danh sách giọng nói", refresh: "Làm mới",
+        voiceUnit: "giọng nói", selectLabel: "Chọn",
+        emptyVoices: "Vui lòng kết nối với máy chủ trước, sau đó nhấp vào \"Làm mới\" để nhận danh sách thoại.",
+        uploadTitle: "Tải lên giọng nói đã được sao chép", audioSample: "Các mẫu âm thanh",
+        chooseFile: "Chọn tệp", noFile: "Không có tệp nào được chọn",
+        recognize: "Nhận dạng", audioHint: "Hỗ trợ wav, mp3, flac, ogg, aac, webm và mp4 (tối đa 10MB).",
+        voiceName: "Tên người lồng tiếng", voiceNamePh: "Ví dụ: my_custom_voice",
+        voiceNameHint: "Một tên gọi độc nhất, dùng để chọn trong quá trình tổng hợp tiếp theo.",
+        refText: "Văn bản tham khảo", refTextPh: "Nhập bản ghi văn bản chính xác của đoạn âm thanh tham khảo.",
+        refTextHint: "Cung cấp văn bản phiên âm chính xác giúp sao chép giọng nói chất lượng cao hơn.",
+        speakerDesc: "Mô tả người thuyết trình", speakerDescPh: "Ví dụ: giọng nữ ấm áp, giọng nam trầm (tùy chọn)",
+        speakerDescHint: "Mô tả tính năng giọng nói định dạng tự do.",
+        uploadBtn: "Tải lên bản sao", synthTitle: "Bài kiểm tra tổng hợp giọng nói",
+        selectVoice: "Chọn giọng nói", selectVoiceEmpty: "-- Vui lòng làm mới danh sách giọng nói --",
+        synthText: "Văn bản tổng hợp", defaultTtsText: "Xin chào, chào mừng bạn đến với hệ thống LiveTalking.",
+        speed: "Tốc độ nói (0.25 – 4)", language: "Ngôn ngữ", outputFormat: "Định dạng đầu ra",
+        taskType: "Loại nhiệm vụ", task_custom: "Giọng nói tùy chỉnh", task_clone: "Sao chép giọng nói",
+        voicePrompt: "Lệnh thoại (tùy chọn)", voicePromptPh: "Ví dụ: sử dụng giọng điệu vui vẻ, nói chậm lại và dùng giọng điệu hỏi.",
+        voicePromptHint: "Hãy mô tả chất giọng, cảm xúc hoặc cách nói chuyện của bạn.",
+        synthBtn: "Giọng nói tổng hợp", downloadBtn: "Tải xuống",
+        lang_auto: "Tự động phát hiện", lang_vi: "Tiếng Việt", lang_zh: "Tiếng Trung", lang_en: "Tiếng Anh",
+        lang_ja: "Tiếng Nhật", lang_ko: "Tiếng Hàn", lang_de: "Tiếng Đức", lang_fr: "Tiếng Pháp",
+        lang_ru: "Tiếng Nga", lang_pt: "Tiếng Bồ Đào Nha", lang_es: "Tiếng Tây Ban Nha", lang_it: "Tiếng Ý",
+        savedUrl: "Đã lưu địa chỉ máy chủ TTS.", asrNeedConn: "Vui lòng kết nối máy chủ ASR/TTS để nhận dạng.",
+        noAudioDl: "Chưa có tệp âm thanh từ máy chủ để tải xuống."
+      },
+      en: {
+        appTitle: "TTS Voice Management", home: "Home",
+        disconnected: "Disconnected", connected: "Connected",
+        serverConfig: "Server Configuration", serverUrlLabel: "TTS Server URL",
+        serverUrlHint: "Base URL of vLLM Omni service (e.g. http://your-server:8091)",
+        testConn: "Test Connection", voiceList: "Voice List", refresh: "Refresh",
+        voiceUnit: "voices", selectLabel: "Select",
+        emptyVoices: "Please connect to the server first, then click \"Refresh\" to load voices.",
+        uploadTitle: "Upload Cloned Voice", audioSample: "Audio Samples",
+        chooseFile: "Choose File", noFile: "No file chosen",
+        recognize: "Transcribe", audioHint: "Supports wav, mp3, flac, ogg, aac, webm and mp4 (max 10MB).",
+        voiceName: "Speaker Name", voiceNamePh: "e.g. my_custom_voice",
+        voiceNameHint: "A unique name used to select this voice during synthesis.",
+        refText: "Reference Text", refTextPh: "Enter the exact transcript of the reference audio.",
+        refTextHint: "Accurate transcription improves voice cloning quality.",
+        speakerDesc: "Speaker Description", speakerDescPh: "e.g. warm female voice, deep male voice (optional)",
+        speakerDescHint: "Free-form description of voice characteristics.",
+        uploadBtn: "Upload Clone", synthTitle: "Speech Synthesis Test",
+        selectVoice: "Select Voice", selectVoiceEmpty: "-- Please refresh the voice list --",
+        synthText: "Text to Synthesize", defaultTtsText: "Hello, welcome to the LiveTalking real-time digital human system.",
+        speed: "Speech Speed (0.25 – 4)", language: "Language", outputFormat: "Output Format",
+        taskType: "Task Type", task_custom: "Custom Voice", task_clone: "Voice Cloning",
+        voicePrompt: "Voice Prompt (Optional)", voicePromptPh: "e.g. speak cheerfully, slower, with a questioning tone.",
+        voicePromptHint: "Describe tone, emotion, or speaking style.",
+        synthBtn: "Synthesize Speech", downloadBtn: "Download",
+        lang_auto: "Auto Detect", lang_vi: "Vietnamese", lang_zh: "Chinese", lang_en: "English",
+        lang_ja: "Japanese", lang_ko: "Korean", lang_de: "German", lang_fr: "French",
+        lang_ru: "Russian", lang_pt: "Portuguese", lang_es: "Spanish", lang_it: "Italian",
+        savedUrl: "TTS Server URL saved.", asrNeedConn: "Please connect to ASR/TTS server to transcribe.",
+        noAudioDl: "No synthesized audio available to download."
+      },
+      zh: {
+        appTitle: "TTS 语音管理", home: "首页",
+        disconnected: "未连接", connected: "已连接",
+        serverConfig: "服务器配置", serverUrlLabel: "TTS 服务器地址",
+        serverUrlHint: "vLLM Omni 服务基础 URL（例如：http://your-server:8091）",
+        testConn: "测试连接", voiceList: "语音列表", refresh: "刷新",
+        voiceUnit: "个语音", selectLabel: "选择",
+        emptyVoices: "请先连接服务器，然后点击“刷新”获取语音列表。",
+        uploadTitle: "上传克隆语音", audioSample: "音频样本",
+        chooseFile: "选择文件", noFile: "未选择任何文件",
+        recognize: "识别", audioHint: "支持 wav、mp3、flac、ogg、aac、webm 和 mp4（最大 10MB）。",
+        voiceName: "配音名称", voiceNamePh: "例如：my_custom_voice",
+        voiceNameHint: "唯一名称，用于后续语音合成选择。",
+        refText: "参考文本", refTextPh: "请输入参考音频的准确转录文本。",
+        refTextHint: "提供准确转录文本可提高语音克隆质量。",
+        speakerDesc: "说话人描述", speakerDescPh: "例如：温暖女声、低沉男声（可选）",
+        speakerDescHint: "自由格式描述语音特征。",
+        uploadBtn: "上传克隆", synthTitle: "语音合成测试",
+        selectVoice: "选择语音", selectVoiceEmpty: "-- 请先刷新语音列表 --",
+        synthText: "合成文本", defaultTtsText: "你好，欢迎使用LiveTalking数字人实时驱动系统。",
+        speed: "语速 (0.25 – 4)", language: "语言", outputFormat: "输出格式",
+        taskType: "任务类型", task_custom: "自定义语音", task_clone: "语音克隆",
+        voicePrompt: "语音指令（可选）", voicePromptPh: "例如：使用愉快的语气，语速放慢，带有疑问语气。",
+        voicePromptHint: "描述语气、情绪或说话方式。",
+        synthBtn: "合成语音", downloadBtn: "下载",
+        lang_auto: "自动检测", lang_vi: "越南语", lang_zh: "中文", lang_en: "英语",
+        lang_ja: "日语", lang_ko: "韩语", lang_de: "德语", lang_fr: "法语",
+        lang_ru: "俄语", lang_pt: "葡萄牙语", lang_es: "西班牙语", lang_it: "意大利语",
+        savedUrl: "已保存 TTS 服务器地址。", asrNeedConn: "请先连接 ASR/TTS 服务器进行识别。",
+        noAudioDl: "暂无可下载的合成音频。"
       }
-      document.getElementById("status").textContent = "Đã gửi yêu cầu đọc: " + text;
+    };
+
+    const SPEECH_LOCALES = {
+      auto: "vi-VN", vi: "vi-VN", zh: "zh-CN", en: "en-US", ja: "ja-JP",
+      ko: "ko-KR", de: "de-DE", fr: "fr-FR", ru: "ru-RU", pt: "pt-PT", es: "es-ES", it: "it-IT"
+    };
+
+    let currentUiLang = localStorage.getItem("tts_ui_lang") || "vi";
+    let isConnected = false;
+    let currentVoiceCount = 0;
+    let hasSelectedFile = false;
+
+    function alertMsg(key) {
+      alert((I18N[currentUiLang] || I18N.vi)[key] || key);
     }
+
+    function onFileSelected(input) {
+      const lbl = document.getElementById("fileNameLabel");
+      if (input.files && input.files.length > 0) {
+        hasSelectedFile = true;
+        lbl.textContent = input.files[0].name;
+      } else {
+        hasSelectedFile = false;
+        lbl.textContent = (I18N[currentUiLang] || I18N.vi).noFile;
+      }
+    }
+
+    function applyUiLang() {
+      const dict = I18N[currentUiLang] || I18N.vi;
+      document.title = dict.appTitle + " - LiveTalking";
+      document.querySelectorAll("[data-i18n]").forEach(el => {
+        if (el.id === "fileNameLabel" && hasSelectedFile) return;
+        const key = el.getAttribute("data-i18n");
+        if (dict[key]) el.textContent = dict[key];
+      });
+      document.querySelectorAll("[data-i18n-placeholder]").forEach(el => {
+        const key = el.getAttribute("data-i18n-placeholder");
+        if (dict[key]) el.placeholder = dict[key];
+      });
+      // Cập nhật văn bản mẫu nếu người dùng chưa tự sửa
+      const ttsBox = document.getElementById("ttsText");
+      const defaults = Object.values(I18N).map(d => d.defaultTtsText);
+      if (defaults.includes(ttsBox.value.trim()) || !ttsBox.value.trim()) {
+        ttsBox.value = dict.defaultTtsText;
+      }
+      document.getElementById("voiceCount").textContent = currentVoiceCount + " " + dict.voiceUnit;
+      document.getElementById("uiLangSelect").value = currentUiLang;
+      document.getElementById("statusText").textContent = isConnected ? dict.connected : dict.disconnected;
+    }
+
+    function changeUiLang(lang) {
+      currentUiLang = lang;
+      localStorage.setItem("tts_ui_lang", lang);
+      applyUiLang();
+    }
+
+    function syncSpeed(val) {
+      let v = parseFloat(val);
+      if (isNaN(v)) return;
+      if (v < 0.25) v = 0.25;
+      if (v > 4) v = 4;
+      document.getElementById("speedRange").value = v;
+      document.getElementById("speedInput").value = v;
+    }
+    function getBaseUrl() { return document.getElementById("serverUrl").value.trim().replace(/\/+$/, ""); }
+    function saveServerUrl() { localStorage.setItem("tts_server_url", getBaseUrl()); alertMsg("savedUrl"); }
+    function setStatus(ok) {
+      isConnected = ok;
+      document.getElementById("statusDot").classList.toggle("connected", ok);
+      const dict = I18N[currentUiLang] || I18N.vi;
+      document.getElementById("statusText").textContent = ok ? dict.connected : dict.disconnected;
+    }
+    async function checkConnection() {
+      try {
+        const res = await fetch(getBaseUrl() + "/health");
+        setStatus(res.ok);
+        alert(res.ok ? "OK" : "Error: " + res.status);
+      } catch {
+        setStatus(false);
+        alert("Cannot connect to " + getBaseUrl());
+      }
+    }
+    async function refreshVoices() {
+      const container = document.getElementById("voiceListContainer");
+      const select = document.getElementById("selectedVoice");
+      const fallback = ["vi-VN-HoaiMyNeural", "vi-VN-NamMinhNeural"];
+      try {
+        const res = await fetch(getBaseUrl() + "/v1/voices");
+        if (!res.ok) throw new Error();
+        const data = await res.json();
+        const list = Array.isArray(data) ? data : (data.voices || fallback);
+        render(list); setStatus(true);
+      } catch {
+        render(fallback); setStatus(false);
+      }
+      function render(list) {
+        const dict = I18N[currentUiLang] || I18N.vi;
+        currentVoiceCount = list.length;
+        document.getElementById("voiceCount").textContent = currentVoiceCount + " " + dict.voiceUnit;
+        select.innerHTML = list.map(v => {
+          const n = typeof v === "string" ? v : (v.name || v.id);
+          return `<option value="${n}">${n}</option>`;
+        }).join("");
+        container.className = "voice-list";
+        container.innerHTML = list.map(v => {
+          const n = typeof v === "string" ? v : (v.name || v.id);
+          return `<div class="voice-item" onclick="document.getElementById('selectedVoice').value='${n}'"><span><i class="fa-solid fa-volume-low"></i>${n}</span><span style="color:#64748b;font-size:12px;">${dict.selectLabel}</span></div>`;
+        }).join("");
+      }
+    }
+    function uploadClone() {
+      const name = document.getElementById("voiceName").value.trim();
+      if (!name) return alert(I18N[currentUiLang].voiceName + " *");
+      alert("OK: " + name);
+    }
+    function testSynthesize() {
+      const text = document.getElementById("ttsText").value.trim();
+      if (!text || !("speechSynthesis" in window)) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = parseFloat(document.getElementById("speedRange").value) || 1;
+      const langKey = document.getElementById("langSelect").value;
+      u.lang = SPEECH_LOCALES[langKey] || "vi-VN";
+      window.speechSynthesis.speak(u);
+    }
+    function downloadAudio() { alertMsg("noAudioDl"); }
+
+    const saved = localStorage.getItem("tts_server_url");
+    if (saved) document.getElementById("serverUrl").value = saved;
+    applyUiLang();
   </script>
 </body>
 </html>

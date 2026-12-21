@@ -1,11 +1,12 @@
+import asyncio
 import os
 import uuid
-from typing import Dict, Any, Optional
+from typing import Any, Dict, Optional
 
 from config import CONFIG
 from server.rtc_manager import rtc_manager
 from server.session_manager import session_manager
-from streamout.webrtc import AvatarVideoTrack, AvatarAudioTrack, HAS_WEBRTC_MEDIA
+from streamout.webrtc import AvatarAudioTrack, AvatarVideoTrack, HAS_WEBRTC_MEDIA
 from utils.logger import get_logger
 
 logger = get_logger("WebRTC")
@@ -38,13 +39,15 @@ async def handle_offer(
     voice: str = "vi-VN-HoaiMyNeural",
     session_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Tạo phiên WebRTC, gắn track video/audio (nếu có aiortc) và trả về answer kèm sessionid."""
     aid = (avatar_id or CONFIG.get("avatar", {}).get("name") or "phuongloan").strip()
     sid = (session_id or uuid.uuid4().hex[:8]).strip()
     video_path = _resolve_avatar_video(aid)
 
     pc = None
+    video_track = None
+    audio_track = None
     answer_sdp = sdp
+    answer_type = "answer"
 
     if HAS_AIORTC and HAS_WEBRTC_MEDIA:
         pc = RTCPeerConnection()
@@ -56,6 +59,13 @@ async def handle_offer(
         @pc.on("connectionstatechange")
         async def on_connectionstatechange():
             if pc.connectionState in ("failed", "closed"):
+                for tr in (video_track, audio_track):
+                    if tr is not None and hasattr(tr, "stop"):
+                        try:
+                            tr.stop()
+                        except Exception:
+                            pass
+                session_manager.remove(sid)
                 await rtc_manager.remove(sid)
 
         offer = RTCSessionDescription(sdp=sdp, type=sdp_type)
@@ -63,6 +73,7 @@ async def handle_offer(
         answer = await pc.createAnswer()
         await pc.setLocalDescription(answer)
         answer_sdp = pc.localDescription.sdp
+        answer_type = pc.localDescription.type
 
     rtc_manager.create_session(
         session_id=sid,
@@ -77,12 +88,15 @@ async def handle_offer(
         model=model,
         voice=voice,
         transport="webrtc",
+        pc=pc,
+        video_track=video_track,
+        audio_track=audio_track,
     )
 
     logger.info(f"WebRTC offer ready: sid={sid}, avatar={aid}, video={video_path}, aiortc={HAS_AIORTC}")
     return {
         "sdp": answer_sdp,
-        "type": "answer",
+        "type": answer_type,
         "sessionid": sid,
         "session_id": sid,
         "avatar_id": aid,
@@ -90,6 +104,9 @@ async def handle_offer(
 
 
 async def cleanup_pcs():
-    """Đóng toàn bộ kết nối WebRTC khi dừng server."""
+    pcs = list(session_manager.all_pcs())
+    if pcs:
+        await asyncio.gather(*(pc.close() for pc in pcs), return_exceptions=True)
+    session_manager.clear()
     await rtc_manager.close_all()
     logger.info("Đã dọn dẹp toàn bộ phiên WebRTC.")

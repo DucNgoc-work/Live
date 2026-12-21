@@ -196,7 +196,35 @@
     .action-left, .action-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .switch-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; margin: 0; }
     .inline-form { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; }
-  </style>
+  
+/* === TĂNG CỠ CHỮ & LÀM GỌN ĐẸP GIAO DIỆN === */
+:root {
+  --bg: #f4f6fb;
+  --card: #ffffff;
+  --border: #e5e9f2;
+  --text: #1e293b;
+  --muted: #64748b;
+  --primary: #3b5bdb;
+  --primary-hover: #2f4ac4;
+}
+body { font-size: 16px; line-height: 1.55; color: var(--text); background: var(--bg); }
+header, .header, nav { font-size: 16px; padding: 14px 28px; }
+.container { max-width: 1400px; margin: 28px auto 48px; padding: 0 28px; }
+.quick-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; max-width: 980px; margin: 0 auto 28px; }
+.quick-card { padding: 20px 18px; border-radius: 14px; border: 1px solid var(--border); box-shadow: 0 4px 14px rgba(15,23,42,0.04); transition: transform .15s, box-shadow .15s; }
+.quick-card:hover { transform: translateY(-2px); box-shadow: 0 8px 22px rgba(59,91,219,0.12); }
+.quick-card h3, .quick-card .title, .quick-card a { font-size: 17px; font-weight: 600; }
+.quick-card p, .quick-card .desc { font-size: 14px; color: var(--muted); }
+.card, .panel, .section { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 22px 24px; box-shadow: 0 4px 16px rgba(15,23,42,0.04); }
+.card h2, .card h3, .card-title { font-size: 18px; font-weight: 600; margin-bottom: 14px; }
+label { font-size: 14.5px; font-weight: 500; margin-bottom: 6px; display: inline-block; }
+input[type="text"], input[type="number"], input[type="file"], select, textarea { font-size: 15.5px; padding: 10px 13px; border-radius: 10px; border: 1px solid #cbd5e1; line-height: 1.45; box-sizing: border-box; }
+textarea { min-height: 100px; }
+button, .btn { font-size: 15px; font-weight: 500; padding: 10px 18px; border-radius: 10px; cursor: pointer; }
+video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px; background: #0f172a; }
+.status-badge { font-size: 14px; padding: 6px 14px; border-radius: 999px; }
+
+</style>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -485,5 +513,243 @@
       else addSubtitle("Endpoint /set_audiotype chưa được kích hoạt trên server.");
     }
   </script>
+
+
+
+
+
+
+<!-- I18N_MAIN_START -->
+<style>
+  #mainHeaderRightGroup {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 12px !important;
+    margin-left: auto !important;
+    flex-shrink: 0 !important;
+  }
+  #mainUiLangSelect {
+    width: auto !important;
+    min-width: 116px !important;
+    max-width: 140px !important;
+    flex: 0 0 auto !important;
+    background: rgba(255, 255, 255, 0.16) !important;
+    color: #fff !important;
+    border: 1px solid rgba(255, 255, 255, 0.35) !important;
+    padding: 6px 12px !important;
+    border-radius: 20px !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+    cursor: pointer !important;
+    outline: none !important;
+  }
+  #mainUiLangSelect option { color: #1e293b !important; background: #fff !important; }
+  #mainHeaderRightGroup > *:not(#mainUiLangSelect) { white-space: nowrap !important; flex-shrink: 0 !important; }
+  .custom-file-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 6px 10px;
+    background: #fff;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .custom-file-btn {
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #1e293b;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .custom-file-btn:hover { background: #e2e8f0; }
+  .custom-file-name {
+    font-size: 13px;
+    color: #475569;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+</style>
+<script>
+(function() {
+  // Chuỗi dài đặt trước chuỗi ngắn để tránh dịch sót/lỗi ghép từ
+  const DICT = [
+    ["Đã kết nối WebRTC với Avatar:", "WebRTC connected with Avatar:", "已连接 WebRTC 角色:"],
+    ["Không có tệp nào được chọn", "No file chosen", "未选择任何文件"],
+    ["Hiển thị phụ đề thời gian thực sau khi kết nối...", "Real-time subtitles will appear here after connecting...", "连接后将在此实时显示字幕..."],
+    ["Điều khiển bằng âm thanh (POST /humanaudio)", "Audio Control (POST /humanaudio)", "音频驱动 (POST /humanaudio)"],
+    ["Điều khiển bằng văn bản (POST /human)", "Text Control (POST /human)", "文本驱动 (POST /human)"],
+    ["Điều khiển quay video (POST /record)", "Video Recording (POST /record)", "录像控制 (POST /record)"],
+    ["Biên đạo động tác (POST /set_audiotype)", "Motion Control (POST /set_audiotype)", "动作编排 (POST /set_audiotype)"],
+    ["Danh sách giọng · Nhân bản · Tổng hợp", "Voice List · Cloning · Synthesis", "语音列表 · 克隆 · 合成"],
+    ["Xin chào, chào mừng bạn sử dụng LiveTalking", "Hello, welcome to LiveTalking", "你好，欢迎使用 LiveTalking"],
+    ["Văn bản tham chiếu (tùy chọn)", "Reference text (optional)", "参考文本（可选）"],
+    ["Văn bản âm thanh tham chiếu", "Reference Audio Text", "参考音频文本"],
+    ["Giám sát phiên và cấu hình", "Session Monitor & Config", "会话监控与配置"],
+    ["Tải xuống video đã quay", "Download Recorded Video", "下载录像"],
+    ["TTS Quản lý giọng nói", "TTS Voice Management", "TTS 语音管理"],
+    ["Chuyển đổi trạng thái", "Switch State", "切换状态"],
+    ["Phụ đề (DataChannel)", "Subtitles (DataChannel)", "字幕 (DataChannel)"],
+    ["Âm thanh tham chiếu", "Reference Audio", "参考音频"],
+    ["Audiotype Chỉ mục", "Audiotype Index", "Audiotype 索引"],
+    ["Tạo · Sửa · Dựng", "Create · Edit · Build", "创建 · 编辑 · 构建"],
+    ["Quản lý nhân vật", "Avatar Management", "数字人管理"],
+    ["WebRTC Kết nối", "WebRTC Connection", "WebRTC 连接"],
+    ["Tải lên và phát", "Upload & Play", "上传并播放"],
+    ["Bắt đầu kết nối", "Start Connection", "开始连接"],
+    ["Trang quản trị", "Admin Dashboard", "管理后台"],
+    ["Chat Trò chuyện", "Chat (LLM)", "Chat 对话"],
+    ["Bắt đầu quay", "Start Recording", "开始录像"],
+    ["Ngắt kết nối", "Disconnect", "断开连接"],
+    ["Chưa kết nối", "Disconnected", "未连接"],
+    ["Echo Đọc lại", "Echo (Repeat)", "Echo 复述"],
+    ["Đã kết nối", "Connected", "已连接"],
+    ["Nhập văn bản", "Enter Text", "输入文本"],
+    ["Dừng quay", "Stop Recording", "停止录像"],
+    ["Chọn tệp", "Choose File", "选择文件"],
+    ["Ngắt lời", "Interrupt", "打断"],
+    ["Avatar ID", "Avatar ID", "角色 ID"],
+    ["Session:", "Session:", "会话:"],
+    ["Gửi", "Send", "发送"]
+  ];
+
+  const LANG_IDX = { vi: 0, en: 1, zh: 2 };
+  let isTranslating = false;
+
+  function translateText(str, targetLang) {
+    if (!str) return str;
+    const toIdx = LANG_IDX[targetLang] ?? 0;
+    const pairs = [];
+    for (const row of DICT) {
+      for (let i = 0; i < row.length; i++) {
+        if (i !== toIdx) pairs.push([row[i], row[toIdx]]);
+      }
+    }
+    pairs.sort((a, b) => b[0].length - a[0].length);
+    let out = str;
+    for (const [from, to] of pairs) {
+      if (out.includes(from)) {
+        out = out.split(from).join(to);
+        break;
+      }
+    }
+    return out;
+  }
+
+  function applyLang(lang) {
+    if (isTranslating) return;
+    isTranslating = true;
+    try {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+      let node;
+      while ((node = walker.nextNode())) {
+        const p = node.parentElement;
+        if (!p || ["SCRIPT", "STYLE"].includes(p.tagName) || p.closest("#mainUiLangSelect")) continue;
+        if (p.classList.contains("custom-file-name") && p.dataset.hasFile === "1") continue;
+        const txt = node.nodeValue;
+        if (txt && txt.trim()) {
+          const next = translateText(txt, lang);
+          if (next !== txt) node.nodeValue = next;
+        }
+      }
+      document.querySelectorAll("input, textarea").forEach(el => {
+        if (el.placeholder) el.placeholder = translateText(el.placeholder, lang);
+        if (el.tagName === "TEXTAREA" && el.value) {
+          const next = translateText(el.value, lang);
+          if (next !== el.value) el.value = next;
+        }
+      });
+      const sel = document.getElementById("mainUiLangSelect");
+      if (sel) sel.value = lang;
+      localStorage.setItem("main_ui_lang", lang);
+      localStorage.setItem("tts_ui_lang", lang);
+    } finally {
+      isTranslating = false;
+    }
+  }
+
+  function wrapFileInputs() {
+    document.querySelectorAll('input[type="file"]').forEach(input => {
+      if (input.dataset.wrapped) return;
+      input.dataset.wrapped = "1";
+      input.style.display = "none";
+      const wrap = document.createElement("div");
+      wrap.className = "custom-file-wrap";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "custom-file-btn";
+      btn.textContent = "Chọn tệp";
+      btn.onclick = () => input.click();
+      const lbl = document.createElement("span");
+      lbl.className = "custom-file-name";
+      lbl.textContent = "Không có tệp nào được chọn";
+      lbl.dataset.hasFile = "0";
+      input.addEventListener("change", () => {
+        if (input.files && input.files.length > 0) {
+          lbl.dataset.hasFile = "1";
+          lbl.textContent = input.files[0].name;
+        } else {
+          lbl.dataset.hasFile = "0";
+          const cur = localStorage.getItem("main_ui_lang") || "vi";
+          lbl.textContent = translateText("Không có tệp nào được chọn", cur);
+        }
+      });
+      input.parentNode.insertBefore(wrap, input);
+      wrap.appendChild(btn);
+      wrap.appendChild(lbl);
+      wrap.appendChild(input);
+    });
+  }
+
+  function findLangBtn() {
+    const els = document.querySelectorAll("header a, header button, nav a, nav button, a, button");
+    for (const el of els) {
+      const t = (el.textContent || "").trim();
+      if (["English", "Tiếng Việt", "中文"].includes(t)) return el;
+    }
+    return null;
+  }
+
+  window.addEventListener("DOMContentLoaded", () => {
+    wrapFileInputs();
+    const btn = findLangBtn();
+    const saved = localStorage.getItem("main_ui_lang") || localStorage.getItem("tts_ui_lang") || "vi";
+    if (btn && !document.getElementById("mainUiLangSelect")) {
+      const parent = btn.parentElement;
+      const sel = document.createElement("select");
+      sel.id = "mainUiLangSelect";
+      sel.innerHTML = '<option value="vi">🌐 Tiếng Việt</option><option value="en">🌐 English</option><option value="zh">🌐 中文</option>';
+      sel.value = saved;
+      sel.addEventListener("change", (e) => applyLang(e.target.value));
+      const statusEl = btn.nextElementSibling;
+      if (parent && statusEl) {
+        const group = document.createElement("div");
+        group.id = "mainHeaderRightGroup";
+        btn.remove();
+        group.appendChild(sel);
+        group.appendChild(statusEl);
+        parent.appendChild(group);
+      } else {
+        btn.replaceWith(sel);
+      }
+    }
+    if (saved !== "vi") applyLang(saved);
+
+    const observer = new MutationObserver(() => {
+      const cur = localStorage.getItem("main_ui_lang") || "vi";
+      if (cur !== "vi" && !isTranslating) applyLang(cur);
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+})();
+</script>
+<!-- I18N_MAIN_END -->
+
 </body>
 </html>
