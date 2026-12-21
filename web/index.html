@@ -326,8 +326,10 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
           </div>
           <button class="btn btn-primary btn-sm" onclick="connectAvatar()">▶ Bắt đầu kết nối</button>
           <div class="video-box">
-            <video id="avatarVideo" autoplay playsinline controls></video>
+            <video id="avatarVideo" autoplay playsinline muted controls></video>
+            <img id="avatarFallback" style="display:none;width:100%;height:100%;object-fit:contain;background:#000;" alt="Live Avatar" />
           </div>
+          <audio id="ttsAudio" controls autoplay style="width:100%;margin-top:10px;"></audio>
         </section>
 
         <section class="card">
@@ -420,15 +422,38 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
 
       try {
         pc = new RTCPeerConnection();
-        pc.ontrack = (evt) => {
-          const video = document.getElementById("avatarVideo");
-          if (evt.streams && evt.streams[0]) video.srcObject = evt.streams[0];
+        const remoteStream = new MediaStream();
+        const video = document.getElementById("avatarVideo");
+        video.srcObject = remoteStream;
+
+        pc.oniceconnectionstatechange = () => {
+          addSubtitle("ICE state: " + pc.iceConnectionState);
         };
+        pc.onconnectionstatechange = () => {
+          addSubtitle("WebRTC state: " + pc.connectionState);
+        };
+        pc.ontrack = (evt) => {
+          addSubtitle("Nhận track: " + evt.track.kind);
+          remoteStream.addTrack(evt.track);
+          video.play().catch(() => {});
+        };
+
         pc.addTransceiver("video", { direction: "recvonly" });
         pc.addTransceiver("audio", { direction: "recvonly" });
 
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
+
+        await new Promise((resolve) => {
+          if (pc.iceGatheringState === "complete") return resolve();
+          const timer = setTimeout(resolve, 1500);
+          pc.addEventListener("icegatheringstatechange", () => {
+            if (pc.iceGatheringState === "complete") {
+              clearTimeout(timer);
+              resolve();
+            }
+          });
+        });
 
         const res = await fetch("/offer", {
           method: "POST",
@@ -446,6 +471,18 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         await pc.setRemoteDescription(new RTCSessionDescription({ sdp: answer.sdp, type: answer.type }));
         setStatus(true, "Đã kết nối (" + avatarId + ")");
         addSubtitle("Đã kết nối WebRTC với Avatar: " + avatarId + " (Session: " + sessionId + ")");
+        const videoEl = document.getElementById("avatarVideo");
+        const fallbackImg = document.getElementById("avatarFallback");
+        videoEl.style.display = "block";
+        fallbackImg.style.display = "none";
+        setTimeout(() => {
+          if (pc && pc.connectionState !== "connected") {
+            videoEl.style.display = "none";
+            fallbackImg.src = "/video_feed?avatar_id=" + encodeURIComponent(avatarId) + "&t=" + Date.now();
+            fallbackImg.style.display = "block";
+            addSubtitle("WebRTC bị chặn UDP trên máy -> tự động chuyển sang Live Stream (/video_feed).");
+          }
+        }, 3000);
       } catch (err) {
         setStatus(false, "Chưa kết nối");
         addSubtitle("Lỗi kết nối: " + err.message);
@@ -453,20 +490,39 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     }
 
     async function sendTalk() {
-      if (!sessionId) return alert("Hãy bấm 'Bắt đầu kết nối' trước!");
       const text = document.getElementById("inputText").value.trim();
       const mode = document.getElementById("talkMode").value;
       const interrupt = document.getElementById("interruptSwitch").checked;
+      const voice = document.getElementById("refAudio").value.trim() || "vi-VN-HoaiMyNeural";
       if (!text) return;
 
-      if (interrupt) await interruptTalk(true);
-      const res = await fetch("/human", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionid: sessionId, text, type: mode, interrupt })
-      });
-      const data = await res.json();
-      addSubtitle((mode === "chat" ? "AI: " : "TTS: ") + (data.reply || JSON.stringify(data)));
+      let replyText = text;
+      if (sessionId) {
+        try {
+          if (interrupt) await interruptTalk(true);
+          const res = await fetch("/human", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sessionid: sessionId, text, type: mode, interrupt })
+          });
+          const data = await res.json();
+          if (data.reply) replyText = data.reply;
+        } catch (err) {
+          addSubtitle("Lỗi /human: " + err.message);
+        }
+      }
+
+      addSubtitle((mode === "chat" ? "AI: " : "TTS: ") + replyText);
+
+      // Phát trực tiếp giọng đọc EdgeTTS ra loa qua thẻ <audio>
+      const audioEl = document.getElementById("ttsAudio");
+      const url = "/api/tts_play?text=" + encodeURIComponent(replyText) + "&voice=" + encodeURIComponent(voice) + "&t=" + Date.now();
+      if (audioEl) {
+        audioEl.src = url;
+        audioEl.play().catch((e) => addSubtitle("Bấm nút Play trên thanh âm thanh để nghe (" + e.message + ")"));
+      } else {
+        new Audio(url).play().catch(() => {});
+      }
     }
 
     async function interruptTalk(silent = false) {

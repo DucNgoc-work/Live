@@ -168,8 +168,72 @@ async def virtualcam_stop(request):
     return web.json_response(virtualcam_streamer.stop())
 
 
+
+import asyncio
+import glob
+import os
+import cv2
+import edge_tts
+
+async def video_feed(request):
+    avatar_id = (request.query.get("avatar_id") or "ngoclinh").strip()
+    frames_dir = os.path.join("data", "avatars", avatar_id, "frames")
+    img_paths = sorted(glob.glob(os.path.join(frames_dir, "*.jpg")))
+    if not img_paths:
+        frames_dir = os.path.join("data", "avatars", "phuongloan", "frames")
+        img_paths = sorted(glob.glob(os.path.join(frames_dir, "*.jpg")))
+    if not img_paths:
+        return web.Response(status=404, text="Không tìm thấy khung hình avatar.")
+
+    frames = []
+    for path in img_paths:
+        with open(path, "rb") as f:
+            frames.append(f.read())
+
+    resp = web.StreamResponse(
+        status=200,
+        headers={
+            "Content-Type": "multipart/x-mixed-replace; boundary=frame",
+            "Cache-Control": "no-cache",
+        },
+    )
+    await resp.prepare(request)
+
+    idx, step = 0, 1
+    try:
+        while True:
+            jpg = frames[idx]
+            await resp.write(
+                b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
+            )
+            if len(frames) > 1:
+                idx += step
+                if idx >= len(frames) - 1:
+                    idx, step = len(frames) - 1, -1
+                elif idx <= 0:
+                    idx, step = 0, 1
+            await asyncio.sleep(0.04)  # ~25fps
+    except (asyncio.CancelledError, ConnectionResetError):
+        pass
+    return resp
+
+
+async def api_tts_play(request):
+    text = (request.query.get("text") or "").strip()
+    voice = (request.query.get("voice") or "vi-VN-HoaiMyNeural").strip()
+    if not text:
+        return web.Response(status=400, text="Thiếu nội dung text")
+    communicate = edge_tts.Communicate(text, voice)
+    audio = bytearray()
+    async for chunk in communicate.stream():
+        if chunk["type"] == "audio":
+            audio.extend(chunk["data"])
+    return web.Response(body=bytes(audio), content_type="audio/mpeg")
+
 def setup_routes(app: web.Application):
     app.router.add_get("/", index)
+    app.router.add_get("/video_feed", video_feed)
+    app.router.add_get("/api/tts_play", api_tts_play)
     app.router.add_get('/index-en.html', lambda req: web.FileResponse('web/index-en.html'))
     app.router.add_get('/en', lambda req: web.FileResponse('web/index-en.html'))
     app.router.add_get("/dashboard", dashboard_page)

@@ -13,7 +13,8 @@ logger = get_logger("WebRTC")
 try:
     from aiortc import RTCPeerConnection, RTCSessionDescription
     HAS_AIORTC = True
-except Exception:
+except Exception as exc:
+    logger.error(f"Không nạp được aiortc: {exc}")
     HAS_AIORTC = False
     RTCPeerConnection = RTCSessionDescription = None
 
@@ -22,7 +23,7 @@ def _resolve_avatar_video(avatar_id: str) -> str:
     candidates = [
         os.path.join("data", "avatars", avatar_id, "source.mp4"),
         os.path.join("data", "avatars", "phuongloan", "source.mp4"),
-        os.path.join("data", "avatars", "mai", "source.mp4"),
+        os.path.join("data", "avatars", "ngoclinh", "source.mp4"),
         CONFIG.get("avatar", {}).get("video_path", ""),
     ]
     for path in candidates:
@@ -39,7 +40,7 @@ async def handle_offer(
     voice: str = "vi-VN-HoaiMyNeural",
     session_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    aid = (avatar_id or CONFIG.get("avatar", {}).get("name") or "phuongloan").strip()
+    aid = (avatar_id or CONFIG.get("avatar", {}).get("avatar_id") or "ngoclinh").strip()
     sid = (session_id or uuid.uuid4().hex[:8]).strip()
     video_path = _resolve_avatar_video(aid)
 
@@ -52,17 +53,20 @@ async def handle_offer(
         pc = RTCPeerConnection()
         audio_track = AvatarAudioTrack()
         video_track = AvatarVideoTrack(video_path, audio_track=audio_track)
-        pc.addTrack(video_track)
-        pc.addTrack(audio_track)
 
         @pc.on("connectionstatechange")
         async def on_connectionstatechange():
+            logger.info(f"[{sid}] Trạng thái WebRTC: {pc.connectionState}")
             if pc.connectionState in ("failed", "closed"):
                 await rtc_manager.remove(sid)
                 session_manager.remove(sid)
 
+        # BẮT BUỘC setRemoteDescription trước addTrack để khớp transceiver recvonly của trình duyệt
         offer = RTCSessionDescription(sdp=sdp, type=sdp_type)
         await pc.setRemoteDescription(offer)
+        pc.addTrack(video_track)
+        pc.addTrack(audio_track)
+
         answer = await pc.createAnswer()
         await pc.setLocalDescription(answer)
         answer_sdp = pc.localDescription.sdp
