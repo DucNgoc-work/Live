@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>LiveTalking - RTC Push API</title>
+  <style>
+    body { font-family: "Segoe UI", sans-serif; background: #eef2f9; margin: 0; padding: 24px; color: #1e293b; }
+    .card { max-width: 720px; margin: auto; background: #fff; padding: 20px; border-radius: 12px; box-shadow: 0 4px 14px rgba(15,23,42,.08); }
+    textarea, input { width: 100%; padding: 10px; margin: 6px 0 12px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; }
+    button { padding: 10px 16px; border: 0; border-radius: 8px; background: #4353d8; color: #fff; cursor: pointer; margin-right: 8px; }
+    pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>RTC Push API (Điều khiển đọc văn bản)</h2>
+    <label>Session ID</label>
+    <input id="sid" placeholder="Để trống nếu dùng phiên mặc định" />
+    <label>Nội dung cần đọc (POST /human)</label>
+    <textarea id="text" rows="4">Xin chào, đây là kiểm thử RTC Push API.</textarea>
+    <button id="btnSend">Gửi đọc (Echo)</button>
+    <button id="btnStop" style="background:#dc2626">Ngắt lời</button>
+    <pre id="out">Sẵn sàng.</pre>
+  </div>
+  <script>
+    const out = document.getElementById("out");
+    document.getElementById("btnSend").onclick = async () => {
+      const res = await fetch("/human", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: document.getElementById("text").value, type: "echo", interrupt: false, sessionid: document.getElementById("sid").value }),
+      });
+      out.textContent = await res.text();
+    };
+    document.getElementById("btnStop").onclick = async () => {
+      const res = await fetch("/interrupt_talk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionid: document.getElementById("sid").value }),
+      });
+      out.textContent = await res.text();
+    };
+  </script>
+</body>
+</html>

@@ -12,3 +12,6 @@ data/admin.db
 *.bak*
 data/avatars/*/frames/
 data/avatars/*/*.mp4
+Live-copy/
+*.bak
+*.bak_*

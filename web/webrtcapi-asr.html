@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>LiveTalking - WebRTC + Micro ASR</title>
+  <style>
+    body { font-family: "Segoe UI", sans-serif; background: #eef2f9; margin: 0; padding: 24px; color: #1e293b; }
+    .wrap { max-width: 900px; margin: auto; display: grid; grid-template-columns: 1.2fr 1fr; gap: 18px; }
+    .card { background: #fff; padding: 18px; border-radius: 12px; box-shadow: 0 4px 14px rgba(15,23,42,.08); }
+    video { width: 100%; background: #000; border-radius: 10px; }
+    button { padding: 9px 14px; border: 0; border-radius: 8px; background: #4353d8; color: #fff; cursor: pointer; margin: 6px 6px 0 0; }
+    #log { margin-top: 12px; height: 200px; overflow: auto; background: #0f172a; color: #e2e8f0; padding: 10px; border-radius: 8px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h3>Video WebRTC</h3>
+      <video id="video" autoplay playsinline controls></video>
+      <div>
+        <button onclick="window.startWebRTC && window.startWebRTC('phuongloan', 'video')">Kết nối WebRTC</button>
+        <button style="background:#64748b" onclick="window.stopWebRTC && window.stopWebRTC()">Ngắt</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Nói trực tiếp qua Micro (ASR)</h3>
+      <button id="btnRec">Bắt đầu nói</button>
+      <button id="btnStopRec" style="background:#dc2626">Dừng nói</button>
+      <div id="log">Nhấn "Bắt đầu nói" để truyền âm thanh tới /ws/asr.</div>
+    </div>
+  </div>
+  <script src="/client.js"></script>
+  <script src="/asr/pcm.js"></script>
+  <script src="/asr/wav.js"></script>
+  <script src="/asr/wsconnecter.js"></script>
+  <script src="/asr/main.js"></script>
+  <script>
+    const logEl = document.getElementById("log");
+    function writeLog(s) {
+      const d = document.createElement("div");
+      d.textContent = s;
+      logEl.appendChild(d);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+    document.getElementById("btnRec").onclick = () => {
+      window.startASRRecording(async (raw) => {
+        writeLog("ASR: " + raw);
+        try {
+          const obj = JSON.parse(raw);
+          if (obj.text) {
+            await fetch("/human", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ text: obj.text, type: "chat", interrupt: true }),
+            });
+          }
+        } catch {}
+      }, (code) => writeLog("Trạng thái WS ASR: " + code));
+    };
+    document.getElementById("btnStopRec").onclick = () => {
+      window.stopASRRecording();
+      writeLog("Đã dừng thu âm.");
+    };
+  </script>
+</body>
+</html>

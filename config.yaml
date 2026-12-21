@@ -3,12 +3,47 @@ project:
   author: "Lê Đức Ngọc"
   github: "https://github.com/DucNgoc-work"
   email: "leducngoc.work@gmail.com"
+
 server:
   host: "0.0.0.0"
   port: 8030
+  max_sessions: 4
+  cors_origins: "*"
+
 avatar:
   name: "phuongloan"
+  default_id: "phuongloan"
   video_path: "data/avatars/phuongloan/source.mp4"
+  model: "wav2lip"
+  data_dir: "data/avatars"
+  models_dir: "models"
+  fps: 25
+  img_size: 96
+  batch_size: 16
+  device: "cpu"
+
 tts:
   engine: "edge"
   voice: "vi-VN-HoaiMyNeural"
+  fallback_voices:
+    - "vi-VN-NamMinhNeural"
+  sample_rate: 16000
+  rate: "+0%"
+  pitch: "+0Hz"
+  volume: "+0%"
+  max_retries: 3
+
+webrtc:
+  ice_servers:
+    - urls:
+        - "stun:stun.l.google.com:19302"
+        - "stun:stun1.l.google.com:19302"
+  audio_sample_rate: 48000
+  video_fps: 25
+  ice_gather_timeout: 3.0
+
+llm:
+  enabled: false
+  base_url: "https://api.openai.com/v1"
+  model: "gpt-4o-mini"
+  system_prompt: "Bạn là trợ lý ảo thân thiện, trả lời ngắn gọn bằng tiếng Việt."

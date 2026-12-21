@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>LiveTalking - RTMP Chat</title>
+  <style>
+    body { font-family: "Segoe UI", sans-serif; background: #eef2f9; margin: 0; padding: 24px; }
+    .card { max-width: 680px; margin: auto; background: #fff; padding: 20px; border-radius: 12px; }
+    input, textarea { width: 100%; padding: 10px; margin: 6px 0 12px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; }
+    button { padding: 10px 16px; border: 0; border-radius: 8px; background: #4353d8; color: #fff; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>RTMP Chat Control</h2>
+    <label>Tin nhắn gửi nhân vật đang phát RTMP</label>
+    <textarea id="text" rows="3" placeholder="Nhập nội dung trò chuyện..."></textarea>
+    <button id="btn">Gửi qua /human</button>
+    <pre id="out"></pre>
+  </div>
+  <script>
+    document.getElementById("btn").onclick = async () => {
+      const res = await fetch("/human", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: document.getElementById("text").value, type: "chat" }),
+      });
+      document.getElementById("out").textContent = await res.text();
+    };
+  </script>
+</body>
+</html>

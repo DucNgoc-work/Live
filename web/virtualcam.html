@@ -1,80 +1,116 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="vi">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Camera ảo & RTMP - LiveTalking</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LiveTalking - Điều khiển OBS Virtual Camera</title>
   <style>
-    body { font-family: system-ui, sans-serif; background: #f4f6fb; color: #1e293b; margin: 0; padding: 24px; }
-    .card { max-width: 720px; margin: 0 auto; background: #fff; border-radius: 12px; padding: 24px; box-shadow: 0 2px 10px rgba(0,0,0,.06); }
-    a { color: #2563eb; text-decoration: none; font-weight: 600; }
-    input { width: 100%; padding: 10px; margin: 8px 0 16px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; }
-    button { background: #2563eb; color: #fff; border: 0; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-weight: 600; margin-right: 8px; }
+    :root { --bg: #eef2f9; --card: #fff; --border: #e2e8f0; --text: #1e293b; --muted: #64748b; --primary: #4353d8; --danger: #dc2626; --ok: #16a34a; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
+    header { background: linear-gradient(90deg, #3b5bdb, #4c51bf); color: #fff; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; }
+    header a { color: rgba(255,255,255,0.9); text-decoration: none; font-size: 14px; margin-left: 16px; }
+    .wrap { max-width: 960px; margin: 24px auto; padding: 0 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; box-shadow: 0 4px 16px rgba(15,23,42,0.06); }
+    h2 { margin: 0 0 14px; font-size: 16px; }
+    label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+    input, select { width: 100%; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; }
+    .row { display: flex; gap: 10px; }
+    .btn { margin-top: 14px; padding: 10px 16px; border: 0; border-radius: 8px; color: #fff; background: var(--primary); cursor: pointer; font-weight: 600; }
+    .btn.stop { background: var(--danger); }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #e2e8f0; }
+    .badge.on { background: #dcfce7; color: var(--ok); }
+    pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; font-size: 12px; overflow: auto; min-height: 160px; }
+    @media (max-width: 768px) { .wrap { grid-template-columns: 1fr; } }
   </style>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<style id="inter-font-sync">
-  :root {
-    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  }
-  html, body, button, input, select, textarea {
-    font-family: var(--font-sans) !important;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    text-rendering: optimizeLegibility;
-  }
-  body {
-    font-size: 14px;
-    font-weight: 400;
-    line-height: 1.45;
-    color: #0f172a;
-  }
-  h1, h2, h3, .card-title, .nav-title, .topbar-title {
-    font-weight: 600 !important;
-    letter-spacing: -0.015em;
-    color: #0f172a;
-  }
-  label, .field-label, .nav-sub {
-    font-size: 12px;
-    font-weight: 500;
-    letter-spacing: 0;
-  }
-  button {
-    font-size: 13px;
-    font-weight: 600 !important;
-    letter-spacing: -0.005em;
-  }
-  input, select, textarea {
-    font-size: 13.5px;
-    font-weight: 400;
-  }
-  #sidLabel, #sessionIdText, .sid, .mono-num, video::-webkit-media-text-track-display {
-    font-variant-numeric: tabular-nums;
-  }
-</style>
 </head>
 <body>
-  <div class="card">
-    <a href="/">← Quay lại trang chính</a>
-    <h2>Điều khiển Camera ảo & RTMP</h2>
-    <label>RTMP URL</label>
-    <input id="rtmp" placeholder="rtmp://localhost/live/stream" />
-    <button onclick="sendRTMP('/api/rtmp/start')">▶ Bật RTMP</button>
-    <button onclick="sendRTMP('/api/rtmp/stop')">■ Dừng RTMP</button>
-    <p id="status"></p>
-  </div>
+  <header>
+    <strong>LiveTalking · OBS Virtual Camera</strong>
+    <nav>
+      <a href="/">Trang chính</a>
+      <a href="/avatars.html">Nhân vật</a>
+      <a href="/admin.html">Quản trị</a>
+    </nav>
+  </header>
+
+  <main class="wrap">
+    <section class="card">
+      <h2>Cấu hình Camera Ảo (OBS Studio)</h2>
+      <label for="avatarId">Mã nhân vật (Avatar ID)</label>
+      <input id="avatarId" value="phuongloan" />
+
+      <div class="row">
+        <div style="flex:1">
+          <label for="resolution">Độ phân giải</label>
+          <select id="resolution">
+            <option value="1280x720" selected>1280 x 720 (HD)</option>
+            <option value="1920x1080">1920 x 1080 (Full HD)</option>
+            <option value="640x480">640 x 480 (Nhẹ CPU)</option>
+          </select>
+        </div>
+        <div style="flex:1">
+          <label for="fps">FPS</label>
+          <input id="fps" type="number" value="25" min="10" max="60" />
+        </div>
+      </div>
+
+      <label for="backend">Thiết bị đầu ra</label>
+      <select id="backend">
+        <option value="obs" selected>OBS Virtual Camera</option>
+        <option value="unitycapture">Unity Video Capture</option>
+      </select>
+
+      <div class="row">
+        <button class="btn" id="btnStart">Bật Virtual Camera</button>
+        <button class="btn stop" id="btnStop">Dừng</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Trạng thái luồng <span id="statusBadge" class="badge">Chưa chạy</span></h2>
+      <pre id="statusBox">Nhấn "Bật Virtual Camera" sau đó chọn nguồn "OBS Virtual Camera" trong Zoom / Meet / Teams.</pre>
+    </section>
+  </main>
+
   <script>
-    async function sendRTMP(url) {
-      const rtmp_url = document.getElementById("rtmp").value.trim();
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: rtmp_url })
-      });
-      const data = await res.json();
-      document.getElementById("status").textContent = JSON.stringify(data);
+    const statusBox = document.getElementById("statusBox");
+    const statusBadge = document.getElementById("statusBadge");
+
+    function renderStatus(data) {
+      statusBox.textContent = JSON.stringify(data, null, 2);
+      const on = Boolean(data && data.running);
+      statusBadge.textContent = on ? "Đang phát OBS" : "Chưa chạy";
+      statusBadge.className = "badge" + (on ? " on" : "");
     }
+
+    async function callApi(url, method = "GET", body = null) {
+      const opts = { method, headers: { "Content-Type": "application/json" } };
+      if (body) opts.body = JSON.stringify(body);
+      const res = await fetch(url, opts);
+      const text = await res.text();
+      try { return JSON.parse(text); } catch { return { status: res.status, message: text }; }
+    }
+
+    document.getElementById("btnStart").onclick = async () => {
+      const [width, height] = document.getElementById("resolution").value.split("x").map(Number);
+      const payload = {
+        avatar_id: document.getElementById("avatarId").value.trim() || "phuongloan",
+        width,
+        height,
+        fps: Number(document.getElementById("fps").value) || 25,
+        backend: document.getElementById("backend").value,
+      };
+      renderStatus(await callApi("/api/virtualcam/start", "POST", payload));
+    };
+
+    document.getElementById("btnStop").onclick = async () => {
+      renderStatus(await callApi("/api/virtualcam/stop", "POST", {}));
+    };
+
+    (async () => {
+      try { renderStatus(await callApi("/api/virtualcam/status")); } catch {}
+    })();
   </script>
 </body>
 </html>

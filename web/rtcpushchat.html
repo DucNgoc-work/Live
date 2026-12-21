@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>LiveTalking - RTC Push Chat</title>
+  <style>
+    body { font-family: "Segoe UI", sans-serif; background: #eef2f9; margin: 0; padding: 24px; }
+    .card { max-width: 720px; margin: auto; background: #fff; padding: 20px; border-radius: 12px; box-shadow: 0 4px 14px rgba(15,23,42,.08); }
+    #history { height: 260px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin-bottom: 12px; background: #f8fafc; }
+    .row { display: flex; gap: 8px; }
+    input { flex: 1; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; }
+    button { padding: 10px 18px; border: 0; border-radius: 8px; background: #4353d8; color: #fff; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>RTC Push Chat (Hỏi đáp LLM + Avatar)</h2>
+    <div id="history"></div>
+    <div class="row">
+      <input id="msg" placeholder="Nhập câu hỏi..." />
+      <button id="send">Gửi</button>
+    </div>
+  </div>
+  <script>
+    const history = document.getElementById("history");
+    const msg = document.getElementById("msg");
+    function add(who, text) {
+      const p = document.createElement("p");
+      p.textContent = `${who}: ${text}`;
+      history.appendChild(p);
+      history.scrollTop = history.scrollHeight;
+    }
+    document.getElementById("send").onclick = async () => {
+      const text = msg.value.trim();
+      if (!text) return;
+      msg.value = "";
+      add("Bạn", text);
+      const res = await fetch("/human", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, type: "chat", interrupt: true }),
+      });
+      add("Hệ thống", await res.text());
+    };
+  </script>
+</body>
+</html>
