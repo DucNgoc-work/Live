@@ -1,3 +1,4 @@
+from server.avatar_preview import register_avatar_preview_routes
 import uuid
 from aiohttp import web
 from config import CONFIG
@@ -231,6 +232,7 @@ async def api_tts_play(request):
     return web.Response(body=bytes(audio), content_type="audio/mpeg")
 
 def setup_routes(app: web.Application):
+    register_avatar_preview_routes(app)
     app.router.add_get("/", index)
     app.router.add_get("/video_feed", video_feed)
     app.router.add_get("/api/tts_play", api_tts_play)

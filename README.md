@@ -64,3 +64,40 @@ cat << 'EOF' > web/avatar.html
   </div>
 </body>
 </html>
+
+## Cấu trúc dự án
+
+```text
+Live/
+├── server/                        # Signaling, quản lý phiên, ASR WS và preview nhân vật
+│   ├── routes.py                  # Đăng ký HTTP/WebRTC routes và singletons đầu ra
+│   ├── webrtc.py                  # Xử lý SDP offer/answer và vòng đời kết nối RTC
+│   ├── avatar_preview.py          # API /api/avatar_previews, ảnh xem trước và JS picker
+│   └── asr_server.py              # WebSocket ASR (/ws/asr), VAD năng lượng và Whisper
+├── streamout/                     # Các bộ xuất luồng video/âm thanh
+│   ├── webrtc.py                  # Audio/Video tracks cho aiortc
+│   ├── rtmp.py                    # Đẩy luồng FLV/H.264 tới máy chủ RTMP qua FFmpeg
+│   └── virtualcam.py              # Xuất khung hình sang OBS Virtual Camera (pyvirtualcam)
+├── avatars/                       # Engine lip-sync và trích xuất đặc trưng âm thanh
+│   ├── audio_features/            # Trích xuất đặc trưng (hubert.py, whisper.py)
+│   ├── musetalk/                  # Pipeline MuseTalk (genavatar.py, models/, utils/)
+│   └── ultralight/                # Nhánh nhân vật nhẹ cho suy luận nhanh
+├── tts/                           # Các nhà cung cấp tổng hợp giọng nói (Edge, Azure, ...)
+├── web/                           # Giao diện trình duyệt và bảng điều khiển
+│   ├── index.html                 # Trang chính WebRTC, điều khiển văn bản/âm thanh
+│   ├── virtualcam.html            # Điều khiển OBS Virtual Camera
+│   ├── avatar-picker.js           # Menu chọn Avatar ID kèm ảnh & xem trước trực tiếp
+│   ├── reconnect-toggle.js        # Nút ngắt và kết nối lại phiên WebRTC tại chỗ
+│   ├── whep.js                    # Client phát luồng theo chuẩn WHEP
+│   ├── avatars.html               # Danh sách và quản lý nhân vật
+│   └── webrtcapi-asr.html         # Kết hợp WebRTC với thu âm micro qua ASR
+├── data/                          # Dữ liệu nhân vật (mai, minhthu, ngoclinh, phuongloan, thu)
+├── docs/                          # Tài liệu hướng dẫn (virtualcam_guide.md, ...)
+├── tests/                         # Kiểm thử đơn vị (test_asr_server.py)
+├── app.py                         # Điểm khởi chạy ứng dụng aiohttp
+├── config.py                      # Nạp và chuẩn hóa cấu hình
+├── config.yaml                    # Tham số vận hành mặc định
+├── requirements.txt               # Danh sách phụ thuộc Python
+├── README.md                      # Tài liệu chính (tiếng Việt)
+└── README-EN.md                   # Tài liệu tiếng Anh
+```

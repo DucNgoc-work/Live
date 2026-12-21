@@ -174,3 +174,6 @@ class VirtualCamOutput:
 
 
 VirtualCamStreamer = VirtualCamOutput
+
+
+virtualcam_streamer = VirtualCamOutput()

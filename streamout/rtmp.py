@@ -152,3 +152,6 @@ class RTMPOutput:
 
 
 RTMPStreamer = RTMPOutput
+
+
+rtmp_streamer = RTMPOutput()

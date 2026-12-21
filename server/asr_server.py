@@ -135,3 +135,7 @@ def create_asr_app() -> web.Application:
 
 if __name__ == "__main__":
     web.run_app(create_asr_app(), host="127.0.0.1", port=8031)
+
+
+def setup_asr_routes(app: web.Application) -> None:
+    register_asr_routes(app)
