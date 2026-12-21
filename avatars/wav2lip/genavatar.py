@@ -12,9 +12,11 @@ def generate_avatar(video_path: str, avatar_id: str = "mai"):
     if not cap.isOpened():
         raise FileNotFoundError(f"Không mở được video tại: {video_path}")
 
-    cascade = cv2.CascadeClassifier(
-        cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-    )
+    cascade = None
+    if hasattr(cv2, "CascadeClassifier") and hasattr(cv2, "data"):
+        xml_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        if os.path.exists(xml_path):
+            cascade = cv2.CascadeClassifier(xml_path)
 
     coords = []
     last_box = None
@@ -26,11 +28,17 @@ def generate_avatar(video_path: str, avatar_id: str = "mai"):
             break
         cv2.imwrite(os.path.join(frames_dir, f"{idx:05d}.jpg"), frame)
 
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        faces = cascade.detectMultiScale(gray, 1.2, 5, minSize=(80, 80))
-        if len(faces) > 0:
-            x, y, w, h = max(faces, key=lambda b: b[2] * b[3])
-            last_box = [int(x), int(y), int(w), int(h)]
+        if cascade is not None:
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            faces = cascade.detectMultiScale(gray, 1.2, 5, minSize=(80, 80))
+            if len(faces) > 0:
+                x, y, w, h = max(faces, key=lambda b: b[2] * b[3])
+                last_box = [int(x), int(y), int(w), int(h)]
+
+        if last_box is None:
+            fh, fw = frame.shape[:2]
+            last_box = [int(fw * 0.25), int(fh * 0.15), int(fw * 0.5), int(fh * 0.55)]
+
         coords.append(last_box)
         idx += 1
 
