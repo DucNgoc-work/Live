@@ -15,3 +15,8 @@ data/avatars/*/*.mp4
 Live-copy/
 *.bak
 *.bak_*
+
+# Local backups, logs & model weights
+_backup_custom/
+debug_sync.txt
+*.pth

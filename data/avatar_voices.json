@@ -1,0 +1,37 @@
+{
+  "chinh": {
+    "vi": "vi-VN-NamMinhNeural",
+    "en": "en-US-GuyNeural",
+    "zh": "zh-CN-YunxiNeural"
+  },
+  "cong": {
+    "vi": "vi-VN-NamMinhNeural",
+    "en": "en-US-GuyNeural",
+    "zh": "zh-CN-YunxiNeural"
+  },
+  "mai": {
+    "vi": "vi-VN-HoaiMyNeural",
+    "en": "en-US-JennyNeural",
+    "zh": "zh-CN-XiaoxiaoNeural"
+  },
+  "minhthu": {
+    "vi": "vi-VN-HoaiMyNeural",
+    "en": "en-US-JennyNeural",
+    "zh": "zh-CN-XiaoxiaoNeural"
+  },
+  "ngoclinh": {
+    "vi": "vi-VN-HoaiMyNeural",
+    "en": "en-US-JennyNeural",
+    "zh": "zh-CN-XiaoxiaoNeural"
+  },
+  "phuongloan": {
+    "vi": "vi-VN-HoaiMyNeural",
+    "en": "en-US-JennyNeural",
+    "zh": "zh-CN-XiaoxiaoNeural"
+  },
+  "thu": {
+    "vi": "vi-VN-HoaiMyNeural",
+    "en": "en-US-JennyNeural",
+    "zh": "zh-CN-XiaoxiaoNeural"
+  }
+}

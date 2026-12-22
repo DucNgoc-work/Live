@@ -23,8 +23,8 @@ avatar:
   device: "cpu"
 
 tts:
-  engine: "edge"
-  voice: "vi-VN-HoaiMyNeural"
+  engine: "xtts"
+  voice: "data/avatars/phuongloan/ref.wav"
   fallback_voices:
     - "vi-VN-NamMinhNeural"
   sample_rate: 16000

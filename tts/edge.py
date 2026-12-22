@@ -29,11 +29,15 @@ class EdgeTTS(BaseTTS):
             return b""
         if HAS_EDGE_TTS:
             try:
-                communicate = edge_tts.Communicate(text=text, voice=self.voice)
+                from auto_tts_lang import split_text_by_lang, VOICE_MAP
+                segments = split_text_by_lang(text)
                 buf = bytearray()
-                async for chunk in communicate.stream():
-                    if chunk.get("type") == "audio":
-                        buf.extend(chunk.get("data", b""))
+                for lang, seg in segments:
+                    voice = VOICE_MAP.get(lang, self.voice)
+                    communicate = edge_tts.Communicate(text=seg, voice=voice)
+                    async for chunk in communicate.stream():
+                        if chunk.get("type") == "audio":
+                            buf.extend(chunk.get("data", b""))
                 if buf:
                     return bytes(buf)
             except Exception as exc:

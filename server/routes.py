@@ -224,6 +224,8 @@ async def api_tts_play(request):
     voice = (request.query.get("voice") or "vi-VN-HoaiMyNeural").strip()
     if not text:
         return web.Response(status=400, text="Thiếu nội dung text")
+    from auto_tts_lang import get_voice_for_text
+    voice = get_voice_for_text(text, request.query.get('lang', 'auto'))
     communicate = edge_tts.Communicate(text, voice)
     audio = bytearray()
     async for chunk in communicate.stream():

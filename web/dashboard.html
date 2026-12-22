@@ -219,7 +219,7 @@
           <tr><td class="label">Mô hình nhân vật số</td><td class="val">wav2lip</td></tr>
           <tr><td class="label">Vai diễn mặc định ID</td><td class="val">ngoclinh</td></tr>
           <tr><td class="label">TTS Động cơ</td><td class="val">edgetts</td></tr>
-          <tr><td class="label">Giọng tham chiếu</td><td class="val">vi-VN-HoaiMyNeural</td></tr>
+          <tr><td class="label">Giọng tham chiếu</td><td class="val">Tự động (vi / en / zh)</td></tr>
           <tr><td class="label">Giao thức truyền phát</td><td class="val">webrtc</td></tr>
           <tr><td class="label">Cổng lắng nghe</td><td class="val">8030</td></tr>
           <tr><td class="label">Lô suy luận (Batch)</td><td class="val">2</td></tr>
@@ -242,7 +242,7 @@
             </div>
             <div class="session-meta">
               <div>Vai diễn ID: <b>ngoclinh</b></div>
-              <div>Giọng tham chiếu: <b>vi-VN-HoaiMyNeural</b></div>
+              <div>Giọng tham chiếu: <b>Tự động (vi / en / zh)</b></div>
               <div>Mô hình lõi: <b>wav2lip</b></div>
               <div>Biên đạo động tác: <b>Không có</b></div>
             </div>
@@ -387,6 +387,1317 @@
 })();
 </script>
 <!-- I18N_ADMIN_END -->
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<!-- DASHBOARD_SYNC_AVATARS_START -->
+<style>
+  [data-ds-hidden="1"],
+  #dsAvatarListRow,
+  #dashAvatarSection {
+    display: none !important;
+  }
+
+  .ds-svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .ds-svg-sm {
+    width: 12.5px;
+    height: 12.5px;
+  }
+
+  /* Icon & pill trong Cấu hình toàn cục */
+  .ds-cfg-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .ds-cfg-icon {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: #eff6ff;
+    color: #2563eb;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .ds-val-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 11px;
+    border-radius: 999px;
+    background: #f1f5f9;
+    color: #0f172a;
+    font-size: 12.5px;
+    font-weight: 600;
+    border: 1px solid #e2e8f0;
+    white-space: nowrap;
+  }
+  .ds-val-pill.warn {
+    background: #fef2f2;
+    color: #b91c1c;
+    border-color: #fecaca;
+  }
+  .ds-select {
+    appearance: none;
+    -webkit-appearance: none;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    padding: 6px 34px 6px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #0f172a;
+    background-color: #fff;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    cursor: pointer;
+    min-width: 148px;
+    outline: none;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .ds-select:hover,
+  .ds-select:focus {
+    border-color: #2563eb;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  }
+
+  /* Khu vực Phiên đang hoạt động */
+  #dsAllAvatarSessions {
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+  }
+
+  /* Thẻ nhân vật đang chạy */
+  .ds-active-card {
+    border: 1.5px solid #bfdbfe;
+    border-radius: 14px;
+    padding: 15px 18px;
+    background: linear-gradient(135deg, #f8fbff 0%, #eff6ff 100%);
+    box-shadow: 0 2px 10px rgba(37, 99, 235, 0.06);
+    box-sizing: border-box;
+    width: 100%;
+  }
+  .ds-active-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .ds-active-identity {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .ds-avatar-badge {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .ds-avatar-badge.hero {
+    width: 36px;
+    height: 36px;
+    font-size: 13px;
+    background: #2563eb;
+    color: #fff;
+    box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28);
+  }
+  .ds-sid-label {
+    font-size: 15px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+  .ds-live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: #dcfce7;
+    color: #15803d;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .ds-live-pill::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #16a34a;
+  }
+  .ds-active-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .ds-active-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; padding-top: 12px; border-top: 1px solid #dbeafe; font-size: 12.5px; color: #475569; }
+  .ds-meta-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; line-height: 1.4; }
+  .ds-meta-ico {
+    color: #3b82f6;
+    display: inline-flex;
+  }
+  .ds-active-grid b {
+    color: #0f172a;
+    font-weight: 600;
+  }
+
+  /* Thanh tiêu đề Nhân vật sẵn sàng */
+  .ds-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .ds-section-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #1e293b;
+  }
+
+  /* Lưới 2 cột thẻ nhân vật sẵn sàng gọn gàng */
+  .ds-standby-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 12px;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .ds-standby-card {
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 12px 13px;
+    background: #fff;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    box-sizing: border-box;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+  }
+  .ds-standby-card:hover {
+    border-color: #93c5fd;
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.08);
+    transform: translateY(-1px);
+  }
+  .ds-standby-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .ds-standby-name {
+    font-size: 14px;
+    font-weight: 700;
+    color: #0f172a;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ds-standby-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #dcfce7;
+    color: #15803d;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .ds-standby-status::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #16a34a;
+  }
+  .ds-standby-bottom {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .ds-tag-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .ds-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #f1f5f9;
+    color: #475569;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .ds-card-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+  .ds-empty-box {
+    grid-column: 1 / -1;
+    border: 1.5px dashed #cbd5e1;
+    border-radius: 12px;
+    padding: 20px;
+    text-align: center;
+    color: #64748b;
+    font-size: 13px;
+    background: #f8fafc;
+  }
+
+  /* Nút bấm */
+  .ds-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    border: 1px solid #cbd5e1;
+    background: #fff;
+    color: #1e293b;
+    border-radius: 9px;
+    padding: 5px 11px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+  }
+  .ds-btn:hover {
+    background: #f8fafc;
+    border-color: #94a3b8;
+  }
+  .ds-btn-compact {
+    padding: 4px 8px;
+    font-size: 11.5px;
+    border-radius: 8px;
+  }
+  .ds-btn.primary {
+    background: #2563eb;
+    color: #fff;
+    border-color: #2563eb;
+  }
+  .ds-btn.primary:hover {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+  }
+  .ds-btn.danger {
+    background: #dc2626;
+    color: #fff;
+    border-color: #dc2626;
+  }
+  .ds-btn.danger:hover {
+    background: #b91c1c;
+    border-color: #b91c1c;
+  }
+  .ds-btn.muted {
+    background: #fef2f2;
+    color: #dc2626;
+    border-color: #fecaca;
+  }
+  .ds-icon-btn {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: 8px;
+    border: 1px solid #fee2e2;
+    background: #fff5f5;
+    color: #ef4444;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .ds-icon-btn:hover {
+    background: #fee2e2;
+    color: #dc2626;
+    border-color: #fca5a5;
+  }
+
+  /* Modal Thêm / Xóa */
+  #dsModalBackdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.45);
+    backdrop-filter: blur(3px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    z-index: 9999;
+    font-family: inherit;
+  }
+  #dsModalBackdrop.open {
+    display: flex;
+  }
+  .ds-modal {
+    width: 100%;
+    max-width: 430px;
+    background: #fff;
+    border-radius: 16px;
+    box-shadow: 0 20px 45px rgba(15, 23, 42, 0.22);
+    border: 1px solid #e2e8f0;
+    overflow: hidden;
+  }
+  .ds-modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 20px;
+    border-bottom: 1px solid #f1f5f9;
+  }
+  .ds-modal-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 15.5px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+  .ds-modal-badge {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .ds-modal-badge.blue { background: #eff6ff; color: #2563eb; }
+  .ds-modal-badge.red { background: #fef2f2; color: #dc2626; }
+  .ds-modal-close {
+    border: none;
+    background: transparent;
+    color: #64748b;
+    cursor: pointer;
+    padding: 4px;
+    border-radius: 8px;
+    display: inline-flex;
+  }
+  .ds-modal-close:hover { background: #f1f5f9; color: #0f172a; }
+  .ds-modal-body {
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+  }
+  .ds-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .ds-field label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #334155;
+  }
+  .ds-input {
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: 13.5px;
+    color: #0f172a;
+    outline: none;
+    width: 100%;
+    box-sizing: border-box;
+    font-family: inherit;
+  }
+  .ds-input:focus {
+    border-color: #2563eb;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  }
+  .ds-field-hint {
+    font-size: 11.5px;
+    color: #64748b;
+  }
+  .ds-field-error {
+    font-size: 12px;
+    color: #dc2626;
+    font-weight: 600;
+    display: none;
+  }
+  .ds-modal-foot {
+    padding: 14px 20px;
+    background: #f8fafc;
+    border-top: 1px solid #f1f5f9;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .ds-modal-foot-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+  }
+  .ds-sub-link {
+    font-size: 12px;
+    color: #2563eb;
+    text-decoration: none;
+    font-weight: 600;
+  }
+  .ds-sub-link:hover { text-decoration: underline; }
+  .ds-check-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: #475569;
+    cursor: pointer;
+  }
+
+  /* Toast */
+  #dsToast {
+    position: fixed;
+    right: 22px;
+    bottom: 22px;
+    z-index: 10000;
+    background: #0f172a;
+    color: #fff;
+    border-radius: 12px;
+    padding: 11px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.25);
+    display: none;
+    align-items: center;
+    gap: 12px;
+    font-family: inherit;
+  }
+  #dsToast.show { display: inline-flex; }
+  .ds-toast-undo {
+    border: none;
+    background: #3b82f6;
+    color: #fff;
+    border-radius: 7px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .ds-toast-undo:hover { background: #2563eb; }
+
+  @media (max-width: 720px) {
+    .ds-active-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+
+<script>
+(function () {
+  const FALLBACK_AVATARS = ["chinh", "cong", "mai", "minhthu", "ngoclinh", "phuongloan", "thu"];
+  const STORAGE_ACTIVE = "lt_dashboard_active_avatar";
+  const STORAGE_CUSTOM = "lt_dashboard_custom_avatars";
+  const STORAGE_DELETED = "lt_dashboard_deleted_avatars";
+
+  const HEADING_RE = /Phiên đang hoạt động|Active Sessions/i;
+  const GLOBAL_RE = /Cấu hình toàn cục|Global Config/i;
+  const SID_RE = /SID:\s*\d+/i;
+
+  const ICONS = {
+    cpu: '<svg class="ds-svg" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>',
+    user: '<svg class="ds-svg" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+    users: '<svg class="ds-svg" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+    mic: '<svg class="ds-svg" viewBox="0 0 24 24"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>',
+    globe: '<svg class="ds-svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>',
+    radio: '<svg class="ds-svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>',
+    server: '<svg class="ds-svg" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>',
+    layers: '<svg class="ds-svg" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
+    film: '<svg class="ds-svg" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>',
+    link: '<svg class="ds-svg" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+    sparkles: '<svg class="ds-svg" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>',
+    play: '<svg class="ds-svg ds-svg-sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+    external: '<svg class="ds-svg ds-svg-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
+    volX: '<svg class="ds-svg ds-svg-sm" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>',
+    vol2: '<svg class="ds-svg ds-svg-sm" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>',
+    plus: '<svg class="ds-svg ds-svg-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>',
+    trash: '<svg class="ds-svg ds-svg-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>',
+    close: '<svg class="ds-svg" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'
+  };
+
+  const CFG_ICON_RULES = [
+    { key: "MÔ HÌNH NHÂN VẬT SỐ", icon: "cpu" },
+    { key: "VAI DIỄN MẶC ĐỊNH", icon: "user" },
+    { key: "TTS ĐỘNG CƠ", icon: "mic" },
+    { key: "GIỌNG THAM CHIẾU", icon: "globe" },
+    { key: "GIAO THỨC TRUYỀN PHÁT", icon: "radio" },
+    { key: "CỔNG LẮNG NGHE", icon: "server" },
+    { key: "LÔ SUY LUẬN", icon: "layers" },
+    { key: "TỐC ĐỘ KHUNG HÌNH", icon: "film" },
+    { key: "ĐỊA CHỈ ĐẨY LUỒNG", icon: "link" }
+  ];
+
+  const MONOGRAM_MAP = {
+    ngoclinh: "NL",
+    phuongloan: "PL",
+    minhthu: "MT",
+    chinh: "CH",
+    cong: "CO",
+    mai: "MA",
+    thu: "TH"
+  };
+
+  const PASTEL_PALETTE = [
+    { bg: "#dbeafe", fg: "#1d4ed8" },
+    { bg: "#ccfbf1", fg: "#0f766e" },
+    { bg: "#ffe4e6", fg: "#be123c" },
+    { bg: "#fef3c7", fg: "#b45309" },
+    { bg: "#dcfce7", fg: "#15803d" },
+    { bg: "#f3e8ff", fg: "#7e22ce" },
+    { bg: "#e0e7ff", fg: "#4338ca" }
+  ];
+
+  let state = {
+    serverAvatars: [],
+    avatars: [],
+    activeId: localStorage.getItem(STORAGE_ACTIVE) || "ngoclinh",
+    sid: 0,
+    muted: false
+  };
+
+  let observer = null;
+  let rerenderTimer = null;
+  let toastTimer = null;
+
+  function readJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function writeJson(key, val) {
+    try {
+      localStorage.setItem(key, JSON.stringify(val));
+    } catch (_) {}
+  }
+
+  function esc(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function normalizeAvatar(item) {
+    if (typeof item === "string") {
+      return { id: item, model: "wav2lip", voice: "Tự động (VI / EN / ZH)", voiceShort: "VI / EN / ZH" };
+    }
+    const rawVoice = (item.voice || item.ref_voice || "").trim();
+    const shortVoice = !rawVoice || /tự động/i.test(rawVoice)
+      ? "VI / EN / ZH"
+      : (rawVoice.split(/[\\/]/).pop() || rawVoice).slice(0, 16);
+    return {
+      id: String(item.id || item.name || item.avatar_id || "").trim(),
+      model: String(item.model || "wav2lip").trim(),
+      voice: rawVoice || "Tự động (VI / EN / ZH)",
+      voiceShort: shortVoice
+    };
+  }
+
+  function mergeAvatars(serverList) {
+    const customList = readJson(STORAGE_CUSTOM, []);
+    const deletedSet = new Set(readJson(STORAGE_DELETED, []));
+    const map = new Map();
+
+    serverList.forEach((a) => {
+      const n = normalizeAvatar(a);
+      if (n.id && !deletedSet.has(n.id)) map.set(n.id, n);
+    });
+    customList.forEach((a) => {
+      const n = normalizeAvatar(a);
+      if (n.id && !deletedSet.has(n.id)) map.set(n.id, n);
+    });
+
+    const merged = Array.from(map.values());
+    return merged.length > 0 ? merged : [normalizeAvatar("ngoclinh")];
+  }
+
+  function getHeroInitials(id) {
+    const key = String(id || "").toLowerCase();
+    return MONOGRAM_MAP[key] || key.slice(0, 2).toUpperCase() || "AV";
+  }
+
+  function getSingleInitial(id) {
+    return String(id || "A").trim().charAt(0).toUpperCase();
+  }
+
+  function getColorForId(id) {
+    let hash = 0;
+    const s = String(id || "");
+    for (let i = 0; i < s.length; i++) hash = (hash * 31 + s.charCodeAt(i)) >>> 0;
+    return PASTEL_PALETTE[hash % PASTEL_PALETTE.length];
+  }
+
+  function getAvatarObj(id) {
+    return state.avatars.find((a) => a.id === id) || state.avatars[0] || normalizeAvatar("ngoclinh");
+  }
+
+  async function fetchAvatars() {
+    for (const url of ["/avatars", "/api/avatars"]) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) continue;
+        const data = await res.json();
+        const arr = Array.isArray(data) ? data : (data.avatars || data.data || []);
+        if (arr.length > 0) return arr.map(normalizeAvatar).filter((x) => x.id);
+      } catch (_) {}
+    }
+    return FALLBACK_AVATARS.map(normalizeAvatar);
+  }
+
+  async function fetchActiveSession() {
+    for (const url of ["/admin/sessions", "/api/sessions", "/sessions"]) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) continue;
+        const data = await res.json();
+        const arr = Array.isArray(data) ? data : (data.sessions || data.data || []);
+        if (arr.length > 0) return arr[0];
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function removeLegacyBottomLists() {
+    document.querySelectorAll("#dsAvatarListRow, #dashAvatarSection").forEach((el) => el.remove());
+  }
+
+  function syncRoomLinks() {
+    const roomUrl = "/?avatar=" + encodeURIComponent(state.activeId);
+    document.querySelectorAll("a[href]").forEach((a) => {
+      if (a.closest("#dsModalBackdrop")) return;
+      const href = (a.getAttribute("href") || "").trim();
+      const text = (a.textContent || "").trim();
+      if (/^(\/|\/index\.html|index\.html)(\?avatar=[^#]*)?$/.test(href) || /Phòng điều khiển/i.test(text)) {
+        a.setAttribute("href", roomUrl);
+      }
+    });
+  }
+
+  function ensureOverlays() {
+    if (!document.getElementById("dsModalBackdrop")) {
+      const backdrop = document.createElement("div");
+      backdrop.id = "dsModalBackdrop";
+      backdrop.addEventListener("click", (e) => {
+        if (e.target === backdrop) closeModal();
+      });
+      document.body.appendChild(backdrop);
+    }
+    if (!document.getElementById("dsToast")) {
+      const toast = document.createElement("div");
+      toast.id = "dsToast";
+      document.body.appendChild(toast);
+    }
+  }
+
+  function showToast(msg, undoCallback) {
+    ensureOverlays();
+    const toast = document.getElementById("dsToast");
+    clearTimeout(toastTimer);
+    toast.innerHTML = `<span>${esc(msg)}</span>${undoCallback ? '<button type="button" class="ds-toast-undo" id="dsUndoBtn">Hoàn tác</button>' : ""}`;
+    toast.classList.add("show");
+    if (undoCallback) {
+      const btn = toast.querySelector("#dsUndoBtn");
+      if (btn) {
+        btn.addEventListener("click", () => {
+          toast.classList.remove("show");
+          undoCallback();
+        });
+      }
+    }
+    toastTimer = setTimeout(() => toast.classList.remove("show"), 6000);
+  }
+
+  function closeModal() {
+    const backdrop = document.getElementById("dsModalBackdrop");
+    if (backdrop) {
+      backdrop.classList.remove("open");
+      backdrop.innerHTML = "";
+    }
+  }
+
+  function openAddModal() {
+    ensureOverlays();
+    const backdrop = document.getElementById("dsModalBackdrop");
+    backdrop.innerHTML = `
+      <div class="ds-modal" role="dialog" aria-modal="true">
+        <div class="ds-modal-head">
+          <div class="ds-modal-title">
+            <span class="ds-modal-badge blue">${ICONS.plus}</span>
+            <span>Thêm nhân vật mới</span>
+          </div>
+          <button type="button" class="ds-modal-close" id="dsCloseModalBtn">${ICONS.close}</button>
+        </div>
+        <form id="dsAddAvatarForm">
+          <div class="ds-modal-body">
+            <div class="ds-field">
+              <label for="dsNewId">ID nhân vật *</label>
+              <input id="dsNewId" class="ds-input" type="text" placeholder="Ví dụ: linhchi, anhtuan..." autocomplete="off" required />
+              <div class="ds-field-hint">Chỉ dùng chữ không dấu, số, gạch dưới (_) hoặc gạch nối (-).</div>
+              <div class="ds-field-error" id="dsNewIdErr"></div>
+            </div>
+            <div class="ds-field">
+              <label for="dsNewModel">Mô hình nhép môi</label>
+              <select id="dsNewModel" class="ds-input">
+                <option value="wav2lip" selected>wav2lip (Nhẹ, ổn định trên CPU)</option>
+                <option value="ultralight">ultralight (Siêu nhẹ)</option>
+                <option value="musetalk">musetalk (Chất lượng cao)</option>
+              </select>
+            </div>
+            <div class="ds-field">
+              <label for="dsNewVoice">Giọng tham chiếu</label>
+              <input id="dsNewVoice" class="ds-input" type="text" value="Tự động (VI / EN / ZH)" />
+            </div>
+          </div>
+          <div class="ds-modal-foot">
+            <a class="ds-sub-link" href="/avatars.html">Tải video dựng mới →</a>
+            <div class="ds-modal-foot-right">
+              <button type="button" class="ds-btn" id="dsCancelAddBtn">Hủy</button>
+              <button type="submit" class="ds-btn primary">${ICONS.plus} Lưu nhân vật</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    `;
+    backdrop.classList.add("open");
+
+    const idInput = backdrop.querySelector("#dsNewId");
+    const errEl = backdrop.querySelector("#dsNewIdErr");
+    if (idInput) idInput.focus();
+
+    backdrop.querySelector("#dsCloseModalBtn").addEventListener("click", closeModal);
+    backdrop.querySelector("#dsCancelAddBtn").addEventListener("click", closeModal);
+
+    backdrop.querySelector("#dsAddAvatarForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const rawId = (idInput.value || "").trim().toLowerCase().replace(/\s+/g, "_");
+      if (!/^[a-z0-9_-]{2,32}$/.test(rawId)) {
+        errEl.textContent = "ID cần từ 2–32 ký tự (chữ thường không dấu, số, _ hoặc -).";
+        errEl.style.display = "block";
+        return;
+      }
+      if (state.avatars.some((a) => a.id.toLowerCase() === rawId)) {
+        errEl.textContent = `Nhân vật "${rawId}" đã tồn tại trên bảng điều khiển.`;
+        errEl.style.display = "block";
+        return;
+      }
+
+      const newObj = normalizeAvatar({
+        id: rawId,
+        model: backdrop.querySelector("#dsNewModel").value,
+        voice: backdrop.querySelector("#dsNewVoice").value
+      });
+
+      const custom = readJson(STORAGE_CUSTOM, []).filter((x) => x.id !== newObj.id);
+      custom.push(newObj);
+      writeJson(STORAGE_CUSTOM, custom);
+
+      const deleted = readJson(STORAGE_DELETED, []).filter((x) => x !== newObj.id);
+      writeJson(STORAGE_DELETED, deleted);
+
+      state.avatars = mergeAvatars(state.serverAvatars);
+      closeModal();
+      runSafely(() => {
+        renderGlobalConfig();
+        renderSessionsPanel();
+        syncRoomLinks();
+      });
+      showToast(`Đã thêm nhân vật "${newObj.id}"`);
+    });
+  }
+
+  function openDeleteModal(avatarId) {
+    ensureOverlays();
+    const target = getAvatarObj(avatarId);
+    const backdrop = document.getElementById("dsModalBackdrop");
+    backdrop.innerHTML = `
+      <div class="ds-modal" role="dialog" aria-modal="true">
+        <div class="ds-modal-head">
+          <div class="ds-modal-title">
+            <span class="ds-modal-badge red">${ICONS.trash}</span>
+            <span>Xóa nhân vật</span>
+          </div>
+          <button type="button" class="ds-modal-close" id="dsCloseModalBtn">${ICONS.close}</button>
+        </div>
+        <div class="ds-modal-body">
+          <div style="font-size:13.5px;color:#334155;line-height:1.55;">
+            Bạn có chắc muốn xóa nhân vật <b>${esc(target.id)}</b> khỏi bảng điều khiển?
+          </div>
+          <label class="ds-check-row">
+            <input type="checkbox" id="dsDeleteServerChk" checked />
+            <span>Gửi yêu cầu xóa tới máy chủ (nếu API hỗ trợ)</span>
+          </label>
+        </div>
+        <div class="ds-modal-foot">
+          <div class="ds-modal-foot-right">
+            <button type="button" class="ds-btn" id="dsCancelDelBtn">Hủy</button>
+            <button type="button" class="ds-btn danger" id="dsConfirmDelBtn">${ICONS.trash} Xóa nhân vật</button>
+          </div>
+        </div>
+      </div>
+    `;
+    backdrop.classList.add("open");
+
+    backdrop.querySelector("#dsCloseModalBtn").addEventListener("click", closeModal);
+    backdrop.querySelector("#dsCancelDelBtn").addEventListener("click", closeModal);
+    backdrop.querySelector("#dsConfirmDelBtn").addEventListener("click", async () => {
+      const alsoServer = backdrop.querySelector("#dsDeleteServerChk").checked;
+      if (alsoServer) {
+        for (const req of [
+          { url: `/avatars/${encodeURIComponent(target.id)}`, method: "DELETE" },
+          { url: `/api/avatars/${encodeURIComponent(target.id)}`, method: "DELETE" }
+        ]) {
+          try {
+            const r = await fetch(req.url, { method: req.method });
+            if (r.ok) break;
+          } catch (_) {}
+        }
+      }
+
+      const prevCustom = readJson(STORAGE_CUSTOM, []);
+      const prevDeleted = readJson(STORAGE_DELETED, []);
+      const prevActive = state.activeId;
+
+      writeJson(STORAGE_CUSTOM, prevCustom.filter((x) => x.id !== target.id));
+      if (!prevDeleted.includes(target.id)) {
+        writeJson(STORAGE_DELETED, [...prevDeleted, target.id]);
+      }
+
+      state.avatars = mergeAvatars(state.serverAvatars);
+      if (state.activeId === target.id) {
+        state.activeId = state.avatars[0]?.id || "ngoclinh";
+        localStorage.setItem(STORAGE_ACTIVE, state.activeId);
+      }
+
+      closeModal();
+      runSafely(() => {
+        renderGlobalConfig();
+        renderSessionsPanel();
+        syncRoomLinks();
+      });
+
+      showToast(`Đã xóa nhân vật "${target.id}"`, () => {
+        writeJson(STORAGE_CUSTOM, prevCustom);
+        writeJson(STORAGE_DELETED, prevDeleted);
+        state.avatars = mergeAvatars(state.serverAvatars);
+        state.activeId = prevActive;
+        localStorage.setItem(STORAGE_ACTIVE, state.activeId);
+        runSafely(() => {
+          renderGlobalConfig();
+          renderSessionsPanel();
+          syncRoomLinks();
+        });
+      });
+    });
+  }
+
+  function isWhiteCard(el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    const cs = window.getComputedStyle(el);
+    const m = (cs.backgroundColor || "").match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+    if (!m) return false;
+    const r = Number(m[1]), g = Number(m[2]), b = Number(m[3]);
+    const a = m[4] === undefined ? 1 : Number(m[4]);
+    const br = parseFloat(cs.borderRadius) || 0;
+    return a > 0.5 && r >= 245 && g >= 245 && b >= 245 && br >= 8;
+  }
+
+  function findSessionsCardAndHeader() {
+    const candidates = Array.from(document.querySelectorAll("h1, h2, h3, h4, div, span")).filter((el) => {
+      if (el.closest("#dsAllAvatarSessions, #dsModalBackdrop")) return false;
+      const txt = (el.textContent || "").trim();
+      return el.children.length <= 3 && HEADING_RE.test(txt) && !GLOBAL_RE.test(txt);
+    });
+    candidates.sort((a, b) => a.textContent.trim().length - b.textContent.trim().length);
+    const heading = candidates[0];
+    if (!heading) return null;
+
+    let card = null;
+    let cur = heading.parentElement;
+    while (cur && cur !== document.body) {
+      if (GLOBAL_RE.test(cur.textContent || "")) break;
+      if (isWhiteCard(cur) || cur.classList.contains("card")) card = cur;
+      cur = cur.parentElement;
+    }
+    if (!card) card = heading.parentElement;
+    if (!card) return null;
+
+    if (card.parentElement) {
+      const pcs = window.getComputedStyle(card.parentElement);
+      if (pcs.display === "grid" || pcs.display === "flex") {
+        card.parentElement.style.alignItems = "stretch";
+      }
+    }
+
+    let scope = card;
+    let headerBlock = Array.from(scope.children).find((ch) => ch === heading || ch.contains(heading));
+    while (headerBlock && headerBlock !== heading && SID_RE.test(headerBlock.textContent || "")) {
+      scope = headerBlock;
+      headerBlock = Array.from(scope.children).find((ch) => ch === heading || ch.contains(heading));
+    }
+    return { card: scope, headerBlock, heading };
+  }
+
+  let dsCfgIconsLocked = false;
+  function renderGlobalConfig() {
+    removeLegacyBottomLists();
+
+    // 1. Gắn icon và pill cho các dòng thông số (trừ ô giá trị của VAI DIỄN MẶC ĐỊNH ID)
+    const allEls = Array.from(document.querySelectorAll("div, td, span, th"));
+    allEls.forEach((el) => {
+      if (el.closest("#dsAllAvatarSessions, #dsModalBackdrop")) return;
+      if (el.dataset.dsStyled === "1") return;
+      if (el.children.length > 0) return;
+
+      const txt = (el.textContent || "").trim();
+      const upper = txt.toUpperCase();
+      const rule = CFG_ICON_RULES.find((r) => upper.includes(r.key));
+      if (!rule) return;
+
+      el.dataset.dsStyled = "1";
+      el.innerHTML = `<span class="ds-cfg-label"><span class="ds-cfg-icon">${ICONS[rule.icon]}</span><span>${esc(txt)}</span></span>`;
+
+      if (rule.key !== "VAI DIỄN MẶC ĐỊNH") {
+        let holder = el;
+        while (holder && !holder.nextElementSibling && holder.parentElement && !GLOBAL_RE.test(holder.parentElement.textContent || "")) {
+          holder = holder.parentElement;
+        }
+        const valEl = holder ? holder.nextElementSibling : null;
+        if (valEl && !valEl.querySelector(".ds-val-pill, select")) {
+          const raw = (valEl.textContent || "").trim();
+          if (raw && raw.length <= 45) {
+            const isUnset = /chưa thiết lập|none|not set/i.test(raw);
+            const displayVal = raw.replace(/\(vi \/ en \/ zh\)/i, "(VI / EN / ZH)");
+            valEl.innerHTML = `<span class="ds-val-pill ${isUnset ? "warn" : ""}">${esc(displayVal)}</span>`;
+          }
+        }
+      }
+    });
+
+    // 2. Chuyển giá trị VAI DIỄN MẶC ĐỊNH ID thành dropdown chọn linh hoạt
+    const labelCandidates = Array.from(document.querySelectorAll("div, td, span, th")).filter((el) => {
+      if (el.closest("#dsAllAvatarSessions, #dsModalBackdrop")) return false;
+      const txt = (el.textContent || "").trim();
+      if (!/VAI DIỄN MẶC ĐỊNH ID|Default Avatar/i.test(txt) || txt.length > 42) return false;
+      return el.dataset.dsStyled === "1" || el.children.length === 0;
+    });
+    const labelEl = labelCandidates[0];
+    if (!labelEl) return;
+
+    let target = labelEl;
+    while (
+      target &&
+      !target.nextElementSibling &&
+      target.parentElement &&
+      target.parentElement !== document.body &&
+      !GLOBAL_RE.test(target.parentElement.textContent || "")
+    ) {
+      target = target.parentElement;
+    }
+    const valueEl = target ? target.nextElementSibling : null;
+    if (!valueEl) return;
+
+    const existingSel = valueEl.querySelector("#dsDefaultAvatarSelect");
+    const idsSig = state.avatars.map((a) => a.id).join("|");
+    if (existingSel && existingSel.dataset.idsSig === idsSig) {
+      existingSel.value = state.activeId;
+      return;
+    }
+
+    valueEl.innerHTML = `
+      <select id="dsDefaultAvatarSelect" class="ds-select" data-ids-sig="${esc(idsSig)}" title="Chọn vai diễn mặc định">
+        ${state.avatars
+          .map((av) => `<option value="${esc(av.id)}" ${av.id === state.activeId ? "selected" : ""}>${esc(av.id)}</option>`)
+          .join("")}
+      </select>
+    `;
+    const sel = valueEl.querySelector("#dsDefaultAvatarSelect");
+    if (sel) {
+      sel.addEventListener("change", () => selectAvatar(sel.value));
+    }
+  }
+
+  function renderSessionsPanel() {
+    const found = findSessionsCardAndHeader();
+    if (!found) return;
+    const { card, headerBlock, heading } = found;
+
+    const badgeScope = headerBlock || heading;
+    const badge = Array.from(badgeScope.querySelectorAll("span, div")).find(
+      (sp) => sp.children.length === 0 && /^\d+$/.test((sp.textContent || "").trim())
+    );
+    if (badge) badge.textContent = String(state.avatars.length);
+
+    Array.from(card.children).forEach((child) => {
+      if (child !== headerBlock && child.id !== "dsAllAvatarSessions") {
+        child.setAttribute("data-ds-hidden", "1");
+      }
+    });
+
+    let container = document.getElementById("dsAllAvatarSessions");
+    if (!container) {
+      container = document.createElement("div");
+      container.id = "dsAllAvatarSessions";
+    }
+    if (headerBlock) {
+      if (container.parentElement !== card || headerBlock.nextElementSibling !== container) {
+        headerBlock.insertAdjacentElement("afterend", container);
+      }
+    } else if (container.parentElement !== card) {
+      card.appendChild(container);
+    }
+
+    const activeAv = getAvatarObj(state.activeId);
+    const standbyAvatars = state.avatars.filter((av) => av.id !== activeAv.id);
+    const roomUrl = "/?avatar=" + encodeURIComponent(activeAv.id);
+
+    container.innerHTML = `
+      <div class="ds-active-card">
+        <div class="ds-active-top">
+          <div class="ds-active-identity">
+            <span class="ds-avatar-badge hero">${esc(getHeroInitials(activeAv.id))}</span>
+            <span class="ds-sid-label">SID: ${esc(state.sid)}</span>
+            <span class="ds-live-pill">Đang hoạt động</span>
+          </div>
+          <div class="ds-active-actions">
+            <a class="ds-btn primary" id="dsOpenRoomBtn" href="${roomUrl}">${ICONS.external} Mở phòng</a>
+            <button type="button" class="ds-btn ${state.muted ? "muted" : ""}" id="dsMuteBtn">
+              ${state.muted ? `${ICONS.vol2} Bật tiếng` : `${ICONS.volX} Tắt tiếng`}
+            </button>
+          </div>
+        </div>
+        <div class="ds-active-grid">
+          <div class="ds-meta-row"><span class="ds-meta-ico">${ICONS.user}</span>Vai diễn ID: <b>${esc(activeAv.id)}</b></div>
+          <div class="ds-meta-row"><span class="ds-meta-ico">${ICONS.mic}</span>Giọng nói: <b>${esc(activeAv.voice)}</b></div>
+          <div class="ds-meta-row"><span class="ds-meta-ico">${ICONS.cpu}</span>Mô hình lõi: <b>${esc(activeAv.model)}</b></div>
+          <div class="ds-meta-row"><span class="ds-meta-ico">${ICONS.sparkles}</span>Biên đạo động tác: <b>Không có</b></div>
+        </div>
+      </div>
+
+      <div class="ds-section-head">
+        <div class="ds-section-title">
+          <span style="color:#2563eb;display:inline-flex;">${ICONS.users}</span>
+          <span>Nhân vật sẵn sàng (${standbyAvatars.length})</span>
+        </div>
+        <button type="button" class="ds-btn primary" id="dsAddAvatarBtn">${ICONS.plus} Thêm nhân vật</button>
+      </div>
+
+      <div class="ds-standby-grid">
+        ${
+          standbyAvatars.length === 0
+            ? `<div class="ds-empty-box">Chưa có nhân vật sẵn sàng khác — bấm <b>+ Thêm nhân vật</b> để bổ sung.</div>`
+            : standbyAvatars
+                .map((av) => {
+                  const col = getColorForId(av.id);
+                  return `
+                    <div class="ds-standby-card">
+                      <div class="ds-standby-top">
+                        <span class="ds-avatar-badge" style="background:${col.bg};color:${col.fg};">
+                          ${esc(getSingleInitial(av.id))}
+                        </span>
+                        <span class="ds-standby-name" title="${esc(av.id)}">${esc(av.id)}</span>
+                        <span class="ds-standby-status">Sẵn sàng</span>
+                      </div>
+                      <div class="ds-standby-bottom">
+                        <div class="ds-tag-row">
+                          <span class="ds-tag">${ICONS.cpu} ${esc(av.model)}</span>
+                          <span class="ds-tag">${ICONS.globe} ${esc(av.voiceShort)}</span>
+                        </div>
+                        <div class="ds-card-actions">
+                          <button type="button" class="ds-btn ds-btn-compact ds-use-avatar-btn" data-avatar="${esc(av.id)}">${ICONS.play} Dùng ngay</button>
+                          <button type="button" class="ds-icon-btn ds-del-avatar-btn" data-avatar="${esc(av.id)}" title="Xóa nhân vật ${esc(av.id)}">${ICONS.trash}</button>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")
+        }
+      </div>
+    `;
+
+    const addBtn = container.querySelector("#dsAddAvatarBtn");
+    if (addBtn) addBtn.addEventListener("click", openAddModal);
+
+    const openBtn = container.querySelector("#dsOpenRoomBtn");
+    if (openBtn) {
+      openBtn.addEventListener("click", () => {
+        localStorage.setItem(STORAGE_ACTIVE, activeAv.id);
+      });
+    }
+
+    container.querySelectorAll(".ds-use-avatar-btn").forEach((btn) => {
+      btn.addEventListener("click", () => selectAvatar(btn.getAttribute("data-avatar")));
+    });
+
+    container.querySelectorAll(".ds-del-avatar-btn").forEach((btn) => {
+      btn.addEventListener("click", () => openDeleteModal(btn.getAttribute("data-avatar")));
+    });
+
+    const muteBtn = container.querySelector("#dsMuteBtn");
+    if (muteBtn) {
+      muteBtn.addEventListener("click", async () => {
+        state.muted = !state.muted;
+        renderSessionsPanel();
+        if (state.muted) {
+          try {
+            await fetch("/interrupt_talk", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ sessionid: state.sid })
+            });
+          } catch (_) {}
+        }
+      });
+    }
+  }
+
+  function runSafely(fn) {
+    if (observer) observer.disconnect();
+    try {
+      fn();
+    } finally {
+      if (observer) {
+        observer.observe(document.body, { childList: true, subtree: true });
+      }
+    }
+  }
+
+  function selectAvatar(avatarId) {
+    if (!avatarId || !state.avatars.some((av) => av.id === avatarId)) return;
+    state.activeId = avatarId;
+    localStorage.setItem(STORAGE_ACTIVE, avatarId);
+    runSafely(() => {
+      renderGlobalConfig();
+      renderSessionsPanel();
+      syncRoomLinks();
+    });
+    showToast(`Đã chọn vai diễn mặc định: ${avatarId}`);
+  }
+
+  async function init() {
+    ensureOverlays();
+    removeLegacyBottomLists();
+    const [serverAvatars, activeSession] = await Promise.all([fetchAvatars(), fetchActiveSession()]);
+    state.serverAvatars = serverAvatars;
+    state.avatars = mergeAvatars(serverAvatars);
+
+    if (activeSession) {
+      state.sid = activeSession.sessionid ?? activeSession.sid ?? 0;
+      const serverAvatar = activeSession.avatar_id || activeSession.avatar || activeSession.avatarid;
+      if (!localStorage.getItem(STORAGE_ACTIVE) && serverAvatar && state.avatars.some((av) => av.id === serverAvatar)) {
+        state.activeId = serverAvatar;
+      }
+    }
+    if (!state.avatars.some((av) => av.id === state.activeId)) {
+      state.activeId = state.avatars[0]?.id || "ngoclinh";
+    }
+
+    runSafely(() => {
+      renderGlobalConfig();
+      renderSessionsPanel();
+      syncRoomLinks();
+    });
+  }
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeModal();
+  });
+
+  window.addEventListener("DOMContentLoaded", () => {
+    observer = new MutationObserver((mutations) => {
+      const hasExternal = mutations.some((m) => {
+        if (m.target && m.target.closest && m.target.closest("#dsAllAvatarSessions, #dsModalBackdrop, #dsToast")) {
+          return false;
+        }
+        return Array.from(m.addedNodes || []).some(
+          (n) =>
+            n.nodeType === 1 &&
+            !["dsAllAvatarSessions", "dsModalBackdrop", "dsToast"].includes(n.id) &&
+            !n.getAttribute("data-ds-hidden")
+        );
+      });
+      if (hasExternal) {
+        clearTimeout(rerenderTimer);
+        rerenderTimer = setTimeout(() => {
+          runSafely(() => {
+            renderGlobalConfig();
+            renderSessionsPanel();
+            syncRoomLinks();
+          });
+        }, 100);
+      }
+    });
+
+    setTimeout(init, 200);
+    document.addEventListener("click", (e) => {
+      const btn = e.target.closest("button");
+      if (btn && /Làm mới dữ liệu|Refresh/i.test(btn.textContent || "")) {
+        setTimeout(init, 350);
+      }
+    });
+  });
+})();
+</script>
+<!-- DASHBOARD_SYNC_AVATARS_END -->
 
 </body>
 </html>

@@ -128,3 +128,16 @@ class Wav2Lip(nn.Module):
             x = torch.split(x, B, dim=0)
             return torch.stack(x, dim=2)
         return x
+
+
+def load_wav2lip_checkpoint(checkpoint_path, device="cpu"):
+    import torch
+
+    model = Wav2Lip()
+    checkpoint = torch.load(checkpoint_path, map_location=device)
+    state_dict = checkpoint.get("state_dict", checkpoint) if isinstance(checkpoint, dict) else checkpoint
+    new_state_dict = {k.replace("module.", ""): v for k, v in state_dict.items()}
+    model.load_state_dict(new_state_dict, strict=False)
+    model = model.to(device)
+    model.eval()
+    return model
