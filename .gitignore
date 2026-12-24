@@ -20,3 +20,13 @@ Live-copy/
 _backup_custom/
 debug_sync.txt
 *.pth
+
+# Local runtime & backups
+venv/
+__pycache__/
+*.py[cod]
+*.bak
+test_tts.mp3
+.env
+data/admin.db
+models/*.pth

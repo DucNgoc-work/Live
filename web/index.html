@@ -412,6 +412,7 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
 
   <script>
     let pc = null;
+    let isConnecting = false;
     let sessionId = null;
 
     function setStatus(online, text) {
@@ -431,6 +432,8 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     }
 
     async function connectAvatar() {
+      if (isConnecting) return;
+      isConnecting = true;
       const avatarId = document.getElementById("avatarId").value.trim() || "chinh";
       const avatarModel = (document.getElementById("avatarModel") && document.getElementById("avatarModel").value) || "wav2lip";
       setStatus(false, "Đang kết nối...");
@@ -485,7 +488,12 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         if (!res.ok) throw new Error(answer.error || "Kết nối thất bại");
 
         sessionId = answer.sessionid || answer.session_id || answer.sid;
+        if (!pc || pc.signalingState !== "have-local-offer") {
+          isConnecting = false;
+          return;
+        }
         await pc.setRemoteDescription(new RTCSessionDescription({ sdp: answer.sdp, type: answer.type }));
+        isConnecting = false;
         setStatus(true, "Đã kết nối (" + avatarId + ")");
         addSubtitle("Đã kết nối WebRTC với Avatar: " + avatarId + " (Session: " + sessionId + ")");
         const videoEl = document.getElementById("avatarVideo");
@@ -493,14 +501,21 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         videoEl.style.display = "block";
         fallbackImg.style.display = "none";
         setTimeout(() => {
-          if (pc && pc.connectionState !== "connected") {
+          const isWebRtcOk = pc && (
+            pc.connectionState === "connected" ||
+            pc.iceConnectionState === "connected" ||
+            pc.iceConnectionState === "completed" ||
+            videoEl.readyState >= 2
+          );
+          if (pc && !isWebRtcOk) {
             videoEl.style.display = "none";
             fallbackImg.src = "/video_feed?sessionid=" + encodeURIComponent(sessionId || "") + "&avatar_id=" + encodeURIComponent(avatarId) + "&model=" + encodeURIComponent(avatarModel) + "&t=" + Date.now();
             fallbackImg.style.display = "block";
             addSubtitle("WebRTC bị chặn UDP trên máy -> tự động chuyển sang Live Stream (/video_feed).");
           }
-        }, 3000);
+        }, 8000);
       } catch (err) {
+        isConnecting = false;
         setStatus(false, "Chưa kết nối");
         addSubtitle("Lỗi kết nối: " + err.message);
       }
