@@ -22,8 +22,8 @@ except Exception as exc:
 def _resolve_avatar_video(avatar_id: str) -> str:
     candidates = [
         os.path.join("data", "avatars", avatar_id, "source.mp4"),
+        os.path.join("data", "avatars", "chinh", "source.mp4"),
         os.path.join("data", "avatars", "phuongloan", "source.mp4"),
-        os.path.join("data", "avatars", "ngoclinh", "source.mp4"),
         CONFIG.get("avatar", {}).get("video_path", ""),
     ]
     for path in candidates:
@@ -36,23 +36,22 @@ async def handle_offer(
     sdp: str,
     sdp_type: str,
     avatar_id: Optional[str] = None,
-    model: str = "wav2lip",
+    model: Optional[str] = None,
     voice: str = "vi-VN-HoaiMyNeural",
     session_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    aid = (avatar_id or CONFIG.get("avatar", {}).get("avatar_id") or "ngoclinh").strip()
+    aid = (avatar_id or CONFIG.get("avatar", {}).get("avatar_id") or "chinh").strip()
+    mdl = (model or CONFIG.get("avatar", {}).get("model") or "wav2lip").strip().lower()
     sid = (session_id or uuid.uuid4().hex[:8]).strip()
     video_path = _resolve_avatar_video(aid)
 
     pc = None
-    video_track = None
-    audio_track = None
+    audio_track = AvatarAudioTrack()
+    video_track = AvatarVideoTrack(video_path, audio_track=audio_track, avatar_id=aid, model=mdl)
     answer_sdp = sdp
 
     if HAS_AIORTC and HAS_WEBRTC_MEDIA:
         pc = RTCPeerConnection()
-        audio_track = AvatarAudioTrack()
-        video_track = AvatarVideoTrack(video_path, audio_track=audio_track)
 
         @pc.on("connectionstatechange")
         async def on_connectionstatechange():
@@ -61,7 +60,6 @@ async def handle_offer(
                 await rtc_manager.remove(sid)
                 session_manager.remove(sid)
 
-        # BẮT BUỘC setRemoteDescription trước addTrack để khớp transceiver recvonly của trình duyệt
         offer = RTCSessionDescription(sdp=sdp, type=sdp_type)
         await pc.setRemoteDescription(offer)
         pc.addTrack(video_track)
@@ -71,11 +69,11 @@ async def handle_offer(
         await pc.setLocalDescription(answer)
         answer_sdp = pc.localDescription.sdp
 
-    rtc_manager.create_session(session_id=sid, avatar_id=aid, model=model, voice=voice, pc=pc)
+    rtc_manager.create_session(session_id=sid, avatar_id=aid, model=mdl, voice=voice, pc=pc)
     session_manager.register(
         sid=sid,
         avatar_id=aid,
-        model=model,
+        model=mdl,
         voice=voice,
         transport="webrtc",
         pc=pc,
@@ -83,13 +81,14 @@ async def handle_offer(
         audio_track=audio_track,
     )
 
-    logger.info(f"WebRTC ready: sid={sid}, avatar={aid}, video={video_path}, aiortc={HAS_AIORTC}")
+    logger.info(f"WebRTC ready: sid={sid}, avatar={aid}, model={mdl}, aiortc={HAS_AIORTC}")
     return {
         "sdp": answer_sdp,
         "type": "answer",
         "sessionid": sid,
         "session_id": sid,
         "avatar_id": aid,
+        "model": mdl,
     }
 
 
