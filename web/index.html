@@ -522,6 +522,11 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     }
 
     async function sendTalk() {
+      const vEl = document.getElementById("avatarVideo");
+      if (vEl && pc && (pc.connectionState === "connected" || pc.iceConnectionState === "connected")) {
+        vEl.muted = false;
+        vEl.play().catch(() => {});
+      }
       const text = document.getElementById("inputText").value.trim();
       const mode = document.getElementById("talkMode").value;
       const interrupt = document.getElementById("interruptSwitch").checked;
@@ -551,7 +556,9 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
           window.playLiveTts(replyText, voice);
         } else {
           const audioEl = document.getElementById("ttsAudio");
-          const url = "/api/tts_play?text=" + encodeURIComponent(replyText) + "&voice=" + encodeURIComponent(voice) + "&t=" + Date.now();
+          const isWebRtcConnected = pc && (pc.connectionState === "connected" || pc.iceConnectionState === "connected") && (!document.getElementById("avatarFallback") || document.getElementById("avatarFallback").style.display === "none");
+      if (isWebRtcConnected) return;
+      const url = "/api/tts_play?sessionid=" + encodeURIComponent(sessionId || "") + "&text=" + encodeURIComponent(replyText) + "&voice=" + encodeURIComponent(voice) + "&t=" + Date.now();
           if (audioEl) { audioEl.src = url; audioEl.play().catch(() => {}); }
         }
     }

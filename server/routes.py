@@ -1,3 +1,6 @@
+
+_PENDING_AUDIO = {}
+
 from server.avatar_preview import register_avatar_preview_routes
 import uuid
 from aiohttp import web
@@ -100,6 +103,7 @@ async def human(request):
     pcm = await tts_engine.synthesize_pcm(reply)
     audio_track = session.get("audio_track")
     if audio_track is not None and hasattr(audio_track, "put_pcm") and len(pcm):
+        audio_track.clear()
         audio_track.put_pcm(pcm)
 
     hist = session.setdefault("history", [])
