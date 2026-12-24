@@ -277,76 +277,282 @@
   </div>
 
   <script>
-    function openModal() {
-      document.getElementById("createModal").classList.add("open");
-    }
-    function closeModal() {
-      document.getElementById("createModal").classList.remove("open");
+function openModal() {
+  document.getElementById("createModal").classList.add("open");
+}
+
+function closeModal() {
+  document.getElementById("createModal").classList.remove("open");
+}
+
+// Chống chèn HTML khi hiển thị dữ liệu từ API.
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, function (char) {
+    return {
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
+    }[char];
+  });
+}
+
+let avatarPollingTimer = null;
+let avatarLoading = false;
+
+async function loadAvatars() {
+  if (avatarLoading) return;
+  avatarLoading = true;
+
+  const box = document.getElementById("avatarContainer");
+
+  try {
+    const avatarRes = await fetch("/api/avatars");
+
+    if (!avatarRes.ok) {
+      throw new Error("Không thể tải danh sách avatar.");
     }
 
-    async function loadAvatars() {
-      const box = document.getElementById("avatarContainer");
-      try {
-        const res = await fetch("/api/avatars");
-        const data = await res.json();
-        const list = Array.isArray(data) ? data : (data.avatars || []);
-        if (!list.length) {
-          box.className = "empty-state";
-          box.innerHTML = `
-            <div class="empty-icon">📥</div>
-            <div class="empty-title">Chưa có nhân vật nào</div>
-            <div class="empty-sub">Nhấp “Tạo nhân vật mới” ở góc trên bên phải để tải video lên và bắt đầu tạo.</div>
-          `;
-          return;
-        }
-        box.className = "avatar-grid";
-        box.innerHTML = list.map(item => {
-          const id = typeof item === "string" ? item : (item.avatar_id || item.id || "unknown");
-          const model = item.model || "wav2lip";
-          const frames = item.frames ?? "-";
-          return `
-            <div class="avatar-item">
-              <h4>${id}</h4>
-              <div class="avatar-meta">
-                <div>Mô hình: <b>${model}</b></div>
-                <div>Khung hình: <b>${frames}</b></div>
-              </div>
-              <a class="btn btn-primary" style="padding:6px 12px; font-size:12px; text-decoration:none;" href="/?avatar_id=${encodeURIComponent(id)}">Dùng ngay</a>
-            </div>
-          `;
-        }).join("");
-      } catch (e) {
-        box.className = "empty-state";
-        box.innerHTML = `<div class="empty-title">Không tải được danh sách nhân vật</div><div class="empty-sub">${e.message}</div>`;
+    const data = await avatarRes.json();
+    const list = Array.isArray(data) ? data : (data.avatars || []);
+
+    // API tác vụ bổ sung trạng thái Build.
+    let tasks = [];
+
+    try {
+      const taskRes = await fetch("/api/tasks");
+      if (taskRes.ok) {
+        const taskData = await taskRes.json();
+        tasks = taskData.tasks || [];
       }
+    } catch (e) {
+      console.warn("Không tải được trạng thái tác vụ:", e);
     }
 
-    async function submitCreate() {
-      const avatarId = document.getElementById("aId").value.trim();
-      const file = document.getElementById("aFile").files[0];
-      if (!avatarId) return alert("Vui lòng nhập Avatar ID!");
-      if (!file) return alert("Vui lòng chọn tệp video!");
+    const taskMap = {};
 
-      const fd = new FormData();
-      fd.append("avatar_id", avatarId);
-      fd.append("name", document.getElementById("aName").value.trim() || avatarId);
-      fd.append("model", document.getElementById("aModel").value);
-      fd.append("img_size", document.getElementById("aSize").value);
-      fd.append("description", document.getElementById("aDesc").value.trim());
-      fd.append("file", file);
-
-      try {
-        const res = await fetch("/api/avatars/upload", { method: "POST", body: fd });
-        const data = await res.json();
-        alert(data.message || data.status || "Đã gửi tạo nhân vật!");
-        closeModal();
-        loadAvatars();
-      } catch (e) {
-        alert("Lỗi tải lên: " + e.message);
+    tasks.forEach(task => {
+      if (String(task.task_type || "").startsWith("build_avatar:")) {
+        const id = task.task_type.substring("build_avatar:".length);
+        if (!taskMap[id]) taskMap[id] = task;
       }
+    });
+
+    if (!list.length) {
+      box.className = "empty-state";
+      box.innerHTML = `
+        <div class="empty-icon">📥</div>
+        <div class="empty-title">Chưa có nhân vật nào</div>
+        <div class="empty-sub">
+          Nhấp “Tạo nhân vật mới” để tải video lên.
+        </div>
+      `;
+      return;
     }
 
+    box.className = "avatar-grid";
+
+    let hasRunningTask = false;
+
+    box.innerHTML = list.map(item => {
+      const id = typeof item === "string"
+        ? item
+        : (item.avatar_id || item.id || "unknown");
+
+      const model = item.model || "wav2lip";
+      const frames = Number(item.frames || 0);
+      const hasVideo = !!item.has_video;
+      const building = !!item.building;
+
+      const task = taskMap[id];
+      const running = building || (task && task.status === "running");
+
+      if (running) hasRunningTask = true;
+
+      let statusHtml = "";
+
+      if (running) {
+        statusHtml = `
+          <div style="color:#2563eb;font-weight:600;margin:8px 0;">
+            ⏳ Đang tạo dữ liệu...
+          </div>
+        `;
+      } else if (task && task.status === "failed") {
+        statusHtml = `
+          <div style="color:#dc2626;margin:8px 0;word-break:break-word;">
+            ❌ Build thất bại: ${escapeHtml(task.message || "Lỗi không xác định")}
+          </div>
+        `;
+      } else if (frames > 0) {
+        statusHtml = `
+          <div style="color:#15803d;margin:8px 0;">
+            ✓ Đã tạo dữ liệu thành công
+          </div>
+        `;
+      } else if (hasVideo) {
+        statusHtml = `
+          <div style="color:#d97706;margin:8px 0;">
+            ⚠ Chưa tạo dữ liệu khung hình
+          </div>
+        `;
+      }
+
+      let buildButton = "";
+
+      if (model.toLowerCase() === "wav2lip" && hasVideo) {
+        buildButton = `
+          <button
+            class="btn btn-primary"
+            style="padding:6px 12px;font-size:12px;"
+            onclick="buildAvatar('${escapeHtml(id)}')"
+            ${running ? "disabled" : ""}
+          >
+            ${running ? "Đang xử lý..." : (frames > 0 ? "Tạo lại dữ liệu" : "Tạo dữ liệu (Build)")}
+          </button>
+        `;
+      }
+
+      return `
+        <div class="avatar-item">
+          <h4>${escapeHtml(id)}</h4>
+
+          <div class="avatar-meta">
+            <div>Tên: <b>${escapeHtml(item.name || id)}</b></div>
+            <div>Mô hình: <b>${escapeHtml(model)}</b></div>
+            <div>Khung hình: <b>${frames}</b></div>
+            <div>Video nguồn: <b>${hasVideo ? "Có" : "Không"}</b></div>
+          </div>
+
+          ${statusHtml}
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+            ${buildButton}
+
+            <a
+              class="btn btn-outline"
+              style="padding:6px 12px;font-size:12px;text-decoration:none;"
+              href="/?avatar_id=${encodeURIComponent(id)}"
+            >
+              Dùng ngay
+            </a>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    // Tự kiểm tra lại khi còn tác vụ đang chạy.
+    if (hasRunningTask) {
+      startAvatarPolling();
+    } else {
+      stopAvatarPolling();
+    }
+
+  } catch (e) {
+    box.className = "empty-state";
+    box.innerHTML = `
+      <div class="empty-title">Không tải được danh sách nhân vật</div>
+      <div class="empty-sub">${escapeHtml(e.message)}</div>
+    `;
+  } finally {
+    avatarLoading = false;
+  }
+}
+
+function startAvatarPolling() {
+  if (avatarPollingTimer) return;
+
+  avatarPollingTimer = setInterval(() => {
     loadAvatars();
+  }, 2000);
+}
+
+function stopAvatarPolling() {
+  if (avatarPollingTimer) {
+    clearInterval(avatarPollingTimer);
+    avatarPollingTimer = null;
+  }
+}
+
+async function buildAvatar(avatarId) {
+  if (!confirm(
+    `Bạn muốn tạo dữ liệu khung hình cho avatar "${avatarId}"?`
+  )) {
+    return;
+  }
+
+  try {
+    const res = await fetch("/api/avatars/build", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        avatar_id: avatarId
+      })
+    });
+
+    const data = await res.json();
+
+    if (!res.ok) {
+      throw new Error(data.error || "Không thể bắt đầu Build.");
+    }
+
+    alert(data.message || "Đã bắt đầu tạo dữ liệu.");
+
+    await loadAvatars();
+    startAvatarPolling();
+
+  } catch (e) {
+    alert("Lỗi Build avatar: " + e.message);
+  }
+}
+
+async function submitCreate() {
+  const avatarId = document.getElementById("aId").value.trim();
+  const file = document.getElementById("aFile").files[0];
+
+  if (!avatarId) return alert("Vui lòng nhập Avatar ID!");
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(avatarId)) {
+    return alert("Avatar ID chỉ được chứa chữ, số, dấu gạch ngang và gạch dưới.");
+  }
+  if (!file) return alert("Vui lòng chọn tệp video!");
+
+  const fd = new FormData();
+
+  fd.append("avatar_id", avatarId);
+  fd.append(
+    "name",
+    document.getElementById("aName").value.trim() || avatarId
+  );
+  fd.append("model", document.getElementById("aModel").value);
+  fd.append("img_size", document.getElementById("aSize").value);
+  fd.append("description", document.getElementById("aDesc").value.trim());
+  fd.append("file", file);
+
+  try {
+    const res = await fetch("/api/avatars/upload", {
+      method: "POST",
+      body: fd
+    });
+
+    const data = await res.json();
+
+    if (!res.ok) {
+      throw new Error(data.error || "Không thể tải video lên.");
+    }
+
+    alert(data.message || "Đã tải video thành công!");
+
+    closeModal();
+    await loadAvatars();
+
+  } catch (e) {
+    alert("Lỗi tải lên: " + e.message);
+  }
+}
+
+loadAvatars();
   </script>
 
 

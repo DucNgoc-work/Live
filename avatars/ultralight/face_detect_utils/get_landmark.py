@@ -1,5 +1,5 @@
 import argparse
-from os import wait3
+# from os import wait3
 
 import numpy as np
 import cv2
@@ -75,8 +75,8 @@ class Landmark:
         self.mean_face = np.asarray(mean_face.split(' '), dtype=np.float32)
         self.det_net = SCRFD('./models/scrfd_2.5g_kps.onnx', confThreshold=0.1, nmsThreshold=0.5)
 
-        checkpoint = torch.load('./models/checkpoint_epoch_335.pth.tar')
-        self.pfld_backbone = PFLDInference().cuda()
+        checkpoint = torch.load('./models/checkpoint_epoch_335.pth.tar', map_location='cpu')
+        self.pfld_backbone = PFLDInference()
         self.pfld_backbone.load_state_dict(checkpoint['pfld_backbone'])
         self.pfld_backbone.eval()
 
@@ -97,11 +97,11 @@ class Landmark:
         input = np.asarray(input, dtype=np.float32) / 255.0
         input = input.transpose(2,0,1)
         input = torch.from_numpy(input)[None]
-        input = input.cuda()
+        input = input
         # print(input)
         # asd
 
-        # input = transform(input).unsqueeze(0).cuda()
+        # input = transform(input).unsqueeze(0)
         landmarks = self.pfld_backbone(input)
         pre_landmark = landmarks[0]
         pre_landmark = pre_landmark.cpu().detach().numpy()

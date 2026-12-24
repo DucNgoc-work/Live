@@ -30,3 +30,10 @@ test_tts.mp3
 .env
 data/admin.db
 models/*.pth
+
+# Ultralight avatar data
+data/avatars/*/full_imgs/
+data/avatars/*/face_imgs/
+data/avatars/*/*.pkl
+*.pth.tar
+*.onnx

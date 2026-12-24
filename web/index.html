@@ -224,7 +224,35 @@ button, .btn { font-size: 15px; font-weight: 500; padding: 10px 18px; border-rad
 video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px; background: #0f172a; }
 .status-badge { font-size: 14px; padding: 6px 14px; border-radius: 999px; }
 
-</style>
+
+    /* Fix overlay Tam nghi giua video */
+    .video-box { position: relative !important; }
+    #livePausedOverlay {
+      display: none;
+      position: absolute !important;
+      inset: 0 !important;
+      background: rgba(15, 23, 42, 0.72) !important;
+      backdrop-filter: blur(3px);
+      z-index: 9999 !important;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 10px;
+      text-align: center;
+      color: #fff;
+    }
+    #livePausedOverlay .pause-pill {
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      padding: 12px 26px;
+      border-radius: 999px;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+
+  </style>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -334,6 +362,10 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
             <button class="btn btn-primary btn-sm" onclick="connectAvatar()">▶ Bắt đầu kết nối</button>
           </div>
           <div class="video-box">
+            <div id="livePausedOverlay">
+              <div class="pause-pill">⏸ TẠM NGHỈ</div>
+              <div style="font-size:12px;opacity:0.85;">Bấm "Kết nối lại" để tiếp tục phát Live</div>
+            </div>
             <video id="avatarVideo" autoplay playsinline muted controls></video>
             <img id="avatarFallback" style="display:none;width:100%;height:100%;object-fit:contain;background:#000;" alt="Live Avatar" />
           </div>
@@ -436,6 +468,8 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       isConnecting = true;
       const avatarId = document.getElementById("avatarId").value.trim() || "chinh";
       const avatarModel = (document.getElementById("avatarModel") && document.getElementById("avatarModel").value) || "wav2lip";
+      const _ov = document.getElementById("livePausedOverlay");
+      if (_ov) _ov.style.display = "none";
       setStatus(false, "Đang kết nối...");
       if (pc) { pc.close(); pc = null; }
 
@@ -927,7 +961,9 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     if (!avatars.length) return;
 
     const input = findAvatarInput(avatars.map((a) => a.id));
-    const video = document.getElementById("video") || document.querySelector("video");
+    const video = document.getElementById("avatarVideo") ||
+                  document.getElementById("video") ||
+                  document.querySelector("video");
     if (!input || !video) {
       console.warn("[AvatarPicker] Không tìm thấy ô Avatar ID hoặc thẻ video.");
       return;
@@ -1030,6 +1066,10 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
           input.value = av.id;
           input.dispatchEvent(new Event("input", { bubbles: true }));
           input.dispatchEvent(new Event("change", { bubbles: true }));
+          input.dispatchEvent(new CustomEvent("avatar-user-selection", {
+            bubbles: true,
+            detail: { avatarId: av.id }
+          }));
           showPreview(av.id);
           renderMenu();
           menu.classList.remove("open");
@@ -1037,6 +1077,11 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         menu.appendChild(row);
       });
     }
+
+    // Cập nhật ảnh xem trước khi người dùng nhập mã avatar
+    input.addEventListener("input", () => {
+      showPreview(input.value);
+    });
 
     input.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -1312,6 +1357,8 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
   };
 
   const checkIsLive = () => {
+    const ovStart = document.getElementById("livePausedOverlay");
+    if (ovStart) ovStart.style.display = "none";
     const { video, feedImg } = getMediaElements();
     const pcConnected = Array.from(activePCs).some(pc => ["connected", "connecting"].includes(pc.connectionState));
     const videoPlaying = video && !video.paused && !video.ended && (video.srcObject || video.currentSrc);
@@ -1360,6 +1407,18 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     if (stopBtn && !stopBtn.disabled) stopBtn.click();
     activePCs.forEach(pc => { try { pc.close(); } catch (_) {} });
     activePCs.clear();
+    try {
+      if (typeof pc !== "undefined" && pc) { pc.close(); pc = null; }
+      if (typeof isConnecting !== "undefined") isConnecting = false;
+      if (typeof sessionId !== "undefined") sessionId = null;
+      if (typeof setStatus === "function") setStatus(false, "Đã tạm ngưng");
+      const v = document.getElementById("avatarVideo");
+      if (v) { v.pause(); v.srcObject = null; }
+      const fb = document.getElementById("avatarFallback");
+      if (fb) { fb.src = ""; fb.style.display = "none"; }
+      const ov = document.getElementById("livePausedOverlay");
+      if (ov) ov.style.display = "flex";
+    } catch (_) {}
     const { video, audio, feedImg } = getMediaElements();
     [video, audio].forEach(m => {
       if (!m) return;
@@ -1723,12 +1782,45 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
   let clickedCardOnce = false;
   let userOverrode = false;
 
-  // Khi người dùng chủ động đổi nhân vật ngay trong phòng, cập nhật lại localStorage
+  // Ghi nhận avatar do người dùng chủ động nhập hoặc lựa chọn trong phòng
+  function rememberUserAvatar(value) {
+    const avatar = (value || "").trim();
+    if (!avatar) return;
+
+    userOverrode = true;
+    try { localStorage.setItem(STORAGE_ACTIVE, avatar); } catch (_) {}
+  }
+
+  // Người dùng nhập trực tiếp vào ô Avatar ID
+  document.addEventListener("input", (e) => {
+    const el = e.target;
+    if (el && el.id === "avatarId" && e.isTrusted) {
+      rememberUserAvatar(el.value);
+    }
+  }, true);
+
+  // Người dùng thay đổi avatar bằng các điều khiển khác
   document.addEventListener("change", (e) => {
     const el = e.target;
-    if (el && el.tagName === "SELECT" && el.isTrusted && /avatar/i.test((el.id || "") + (el.name || ""))) {
-      userOverrode = true;
-      try { localStorage.setItem(STORAGE_ACTIVE, el.value); } catch (_) {}
+    if (!el || !e.isTrusted) return;
+
+    if (el.id === "avatarId") {
+      rememberUserAvatar(el.value);
+    }
+
+    if (el.tagName === "SELECT" &&
+        /avatar/i.test((el.id || "") + (el.name || ""))) {
+      rememberUserAvatar(el.value);
+    }
+  }, true);
+
+  // Avatar Picker phát sự kiện này khi người dùng chọn một avatar trong menu
+  document.addEventListener("avatar-user-selection", (e) => {
+    const el = e.target;
+    if (el && el.id === "avatarId") {
+      rememberUserAvatar(
+        (e.detail && e.detail.avatarId) || el.value
+      );
     }
   }, true);
 
@@ -1757,7 +1849,19 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     if (!target) return true;
     const targetLower = target.toLowerCase();
 
-    // 1. Tự chọn trong dropdown <select> nhân vật nếu có
+    // 1. Đồng bộ avatar từ Dashboard vào ô Avatar ID của phòng Live
+    const avatarInput = document.getElementById("avatarId");
+    if (avatarInput) {
+      if (avatarInput.value.trim() !== target) {
+        avatarInput.value = target;
+        avatarInput.dispatchEvent(new Event("input", { bubbles: true }));
+        avatarInput.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      appliedOnce = true;
+      return true;
+    }
+
+    // 2. Nếu không có ô Avatar ID thì tìm dropdown nhân vật
     const selects = Array.from(document.querySelectorAll("select"));
     for (const sel of selects) {
       const matchOpt = Array.from(sel.options).find(
@@ -2089,5 +2193,33 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
   else tryBind();
 })();
 </script>
+
+  <script id="pauseOverlayFix">
+    (function() {
+      const getOverlay = () => document.getElementById("livePausedOverlay");
+      const showPause = () => {
+        const ov = getOverlay();
+        if (ov) ov.style.display = "flex";
+        const v = document.getElementById("avatarVideo");
+        if (v) { try { v.pause(); } catch (_) {} }
+      };
+      const hidePause = () => {
+        const ov = getOverlay();
+        if (ov) ov.style.display = "none";
+      };
+
+      document.addEventListener("click", (e) => {
+        const btn = e.target.closest("button");
+        if (!btn) return;
+        const txt = (btn.innerText || btn.textContent || "").toLowerCase();
+        if (txt.includes("tắt live") || txt.includes("dừng") || txt.includes("ngắt kết nối")) {
+          showPause();
+        } else if (txt.includes("kết nối") || txt.includes("bật live")) {
+          hidePause();
+        }
+      }, true);
+    })();
+  </script>
+
 </body>
 </html>

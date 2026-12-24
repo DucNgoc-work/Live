@@ -1699,5 +1699,99 @@
 </script>
 <!-- DASHBOARD_SYNC_AVATARS_END -->
 
+
+
+
+
+
+
+
+<!-- DS_FINAL_LOCK_START -->
+<style id="ds_final_lock_css">
+  .ds-cfg-label {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    flex-wrap: nowrap !important;
+    white-space: nowrap !important;
+  }
+  .ds-cfg-icon {
+    width: 24px !important;
+    height: 24px !important;
+    flex: 0 0 24px !important;
+    border-radius: 7px !important;
+    background: #eff6ff !important;
+    color: #2563eb !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    transition: none !important;
+    animation: none !important;
+  }
+  .ds-cfg-label .ds-cfg-icon ~ .ds-cfg-icon,
+  .ds-cfg-label > svg.ds-svg {
+    display: none !important;
+  }
+  #dsAllAvatarSessions .ds-active-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px 12px !important;
+  }
+  #dsAllAvatarSessions .ds-meta-row {
+    overflow: visible !important;
+    text-overflow: clip !important;
+    white-space: normal !important;
+    font-size: 12px !important;
+    line-height: 1.35 !important;
+  }
+</style>
+
+<script id="ds_final_lock_js">
+(function () {
+  function cleanIconsAndBadge() {
+    document.querySelectorAll(".ds-cfg-label").forEach((lbl) => {
+      const icons = Array.from(lbl.querySelectorAll(".ds-cfg-icon"));
+      if (icons.length > 1) icons.slice(1).forEach((el) => el.remove());
+      const first = lbl.querySelector(".ds-cfg-icon");
+      Array.from(lbl.children).forEach((ch) => {
+        if (ch !== first && ch.tagName && ch.tagName.toLowerCase() === "svg") ch.remove();
+      });
+    });
+
+    const sec = document.getElementById("dsAllAvatarSessions");
+    if (!sec) return;
+    const total = (sec.querySelector(".ds-active-card") ? 1 : 0) + sec.querySelectorAll(".ds-standby-card").length;
+    if (!total) return;
+
+    const heading = Array.from(document.querySelectorAll("h1,h2,h3,h4,div,span")).find((el) => {
+      if (el.closest("#dsAllAvatarSessions,#dsModalBackdrop")) return false;
+      const t = (el.textContent || "").trim();
+      return el.children.length <= 3 && /Phiên đang hoạt động|Active Sessions/i.test(t) && !/Cấu hình toàn cục/i.test(t);
+    });
+    if (!heading) return;
+
+    const badge = Array.from(heading.querySelectorAll("span,div")).find(
+      (el) => el.children.length === 0 && /^\d+$/.test((el.textContent || "").trim())
+    );
+    if (badge && badge.textContent.trim() !== String(total)) {
+      badge.textContent = String(total);
+    }
+  }
+
+  document.addEventListener("click", (e) => {
+    if (e.target.closest(".ds-use-avatar-btn, .ds-del-avatar-btn, #dsAddAvatarBtn, #dsDefaultAvatarSelect")) {
+      requestAnimationFrame(cleanIconsAndBadge);
+      [60, 180, 400].forEach((ms) => setTimeout(cleanIconsAndBadge, ms));
+    }
+  }, true);
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => setTimeout(cleanIconsAndBadge, 150));
+  } else {
+    setTimeout(cleanIconsAndBadge, 150);
+  }
+})();
+</script>
+<!-- DS_FINAL_LOCK_END -->
+
 </body>
 </html>
