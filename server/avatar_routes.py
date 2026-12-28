@@ -11,15 +11,30 @@ from server.admin_db import (
 )
 from server.task_manager import task_manager
 from utils.async_utils import run_in_thread
+from utils.audio import extract_ref_wav_from_video
 from utils.logger import get_logger
-from avatars.wav2lip.genavatar import generate_avatar
+from avatars.wav2lip.genavatar import generate_avatar as generate_wav2lip_avatar
+from avatars.ultralight.genavatar import generate_avatar as generate_ultralight_avatar
 
 
 logger = get_logger("AvatarRoutes")
 AVATARS_DIR = "data/avatars"
+BUILDABLE_MODELS = {"wav2lip", "ultralight"}
+IMAGE_EXTS = (".jpg", ".jpeg", ".png")
 
 # Theo dõi avatar đang được xử lý để tránh chạy Build trùng.
 _BUILDING_AVATARS = set()
+
+
+def _count_images(folder: str) -> int:
+    if not os.path.isdir(folder):
+        return 0
+    return sum(
+        1
+        for filename in os.listdir(folder)
+        if filename.lower().endswith(IMAGE_EXTS)
+        and os.path.isfile(os.path.join(folder, filename))
+    )
 
 
 def _valid_avatar_id(avatar_id: str) -> bool:
@@ -46,30 +61,30 @@ async def handle_list_avatars(request: web.Request) -> web.Response:
         has_video = os.path.isfile(
             os.path.join(folder, "source.mp4")
         )
+        has_ref_audio = os.path.isfile(
+            os.path.join(folder, "ref.wav")
+        )
 
         frames_dir = os.path.join(folder, "frames")
-        frame_count = 0
-
-        if os.path.isdir(frames_dir):
-            frame_count = sum(
-                1
-                for filename in os.listdir(frames_dir)
-                if filename.lower().endswith((".jpg", ".jpeg"))
-                and os.path.isfile(os.path.join(frames_dir, filename))
-            )
+        frame_count = _count_images(frames_dir)
+        if frame_count == 0:
+            frame_count = _count_images(os.path.join(folder, "full_imgs"))
 
         meta = rows.get(name, {})
+        model_name = str(meta.get("model", "wav2lip") or "wav2lip").strip().lower()
 
         result.append({
             "avatar_id": name,
             "name": meta.get("name", name),
-            "model": meta.get("model", "wav2lip"),
-            "img_size": meta.get("img_size", 256),
+            "model": model_name,
+            "img_size": meta.get("img_size", 168 if model_name == "ultralight" else 256),
             "description": meta.get("description", ""),
             "has_video": has_video,
+            "has_ref_audio": has_ref_audio,
             "has_frames": frame_count > 0,
             "frames": frame_count,
             "building": name in _BUILDING_AVATARS,
+            "can_build": has_video and model_name in BUILDABLE_MODELS,
         })
 
     return web.json_response({"avatars": result})
@@ -111,13 +126,13 @@ async def handle_upload_avatar(request: web.Request) -> web.Response:
             name = (await part.text()).strip()
 
         elif part.name == "model":
-            model = (await part.text()).strip() or "wav2lip"
+            model = ((await part.text()).strip() or "wav2lip").lower()
 
         elif part.name == "img_size":
             try:
                 img_size = int((await part.text()).strip())
             except ValueError:
-                img_size = 256
+                img_size = 168 if model == "ultralight" else 256
 
         elif part.name == "description":
             description = (await part.text()).strip()
@@ -157,14 +172,22 @@ async def handle_upload_avatar(request: web.Request) -> web.Response:
         description=description,
     )
 
+    ref_wav_path = os.path.join(AVATARS_DIR, avatar_id, "ref.wav")
+    extracted_ref = await run_in_thread(
+        extract_ref_wav_from_video,
+        saved_path,
+        ref_wav_path,
+    )
+
     logger.info(
         f"Đã tạo nhân vật '{avatar_id}' "
-        f"(model={model}, img_size={img_size})"
+        f"(model={model}, img_size={img_size}, ref_wav={extracted_ref})"
     )
 
     return web.json_response({
         "message": f"Đã tải video cho nhân vật {avatar_id} thành công!",
         "avatar_id": avatar_id,
+        "has_ref_audio": extracted_ref,
     })
 
 
@@ -218,14 +241,15 @@ async def handle_build_avatar(request: web.Request) -> web.Response:
     }
 
     meta = rows.get(avatar_id, {})
-    model = str(meta.get("model", "wav2lip")).lower()
+    model = str(data.get("model") or meta.get("model") or "wav2lip").strip().lower()
+    img_size = int(meta.get("img_size") or (168 if model == "ultralight" else 256))
 
-    if model != "wav2lip":
+    if model not in BUILDABLE_MODELS:
         return web.json_response(
             {
                 "error": (
                     f"Avatar đang sử dụng model '{model}'. "
-                    "Chức năng Build hiện chỉ hỗ trợ Wav2Lip."
+                    "Chức năng Build hiện hỗ trợ Wav2Lip và Ultralight."
                 )
             },
             status=400,
@@ -240,17 +264,33 @@ async def handle_build_avatar(request: web.Request) -> web.Response:
     async def _build_job():
         try:
             logger.info(
-                f"Bắt đầu tạo dữ liệu avatar '{avatar_id}'"
+                f"Bắt đầu tạo dữ liệu avatar '{avatar_id}' (model={model})"
             )
 
-            result = await run_in_thread(
-                generate_avatar,
-                video_path,
-                avatar_id,
-            )
+            if model == "ultralight":
+                result = await run_in_thread(
+                    generate_ultralight_avatar,
+                    video_path,
+                    avatar_id,
+                    img_size,
+                )
+            else:
+                result = await run_in_thread(
+                    generate_wav2lip_avatar,
+                    video_path,
+                    avatar_id,
+                )
+
+            ref_wav_path = os.path.join(target_dir, "ref.wav")
+            if not os.path.isfile(ref_wav_path):
+                await run_in_thread(
+                    extract_ref_wav_from_video,
+                    video_path,
+                    ref_wav_path,
+                )
 
             logger.info(
-                f"Hoàn tất tạo avatar '{avatar_id}': "
+                f"Hoàn tất tạo avatar '{avatar_id}' ({model}): "
                 f"{result['frames']} frames"
             )
 
@@ -321,10 +361,40 @@ async def handle_delete_avatar(request: web.Request) -> web.Response:
     )
 
 
+async def handle_avatar_ref_audio(request: web.Request) -> web.Response:
+    """Trả về tệp giọng mẫu ref.wav của nhân vật (tự tách từ source.mp4 nếu chưa có)."""
+    avatar_id = request.match_info.get("avatar_id", "").strip()
+    if not _valid_avatar_id(avatar_id):
+        return web.json_response({"error": "Avatar ID không hợp lệ."}, status=400)
+
+    target_dir = os.path.join(AVATARS_DIR, avatar_id)
+    ref_wav_path = os.path.join(target_dir, "ref.wav")
+    video_path = os.path.join(target_dir, "source.mp4")
+
+    if not os.path.isfile(ref_wav_path) and os.path.isfile(video_path):
+        await run_in_thread(extract_ref_wav_from_video, video_path, ref_wav_path)
+
+    if not os.path.isfile(ref_wav_path):
+        return web.json_response(
+            {"error": f"Nhân vật '{avatar_id}' không có âm thanh gốc (ref.wav)."},
+            status=404,
+        )
+
+    return web.FileResponse(
+        ref_wav_path,
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
 def setup_avatar_routes(app: web.Application):
     app.router.add_get(
         "/api/avatars",
         handle_list_avatars,
+    )
+
+    app.router.add_get(
+        "/api/avatars/{avatar_id}/ref_audio",
+        handle_avatar_ref_audio,
     )
 
     app.router.add_post(

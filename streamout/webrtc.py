@@ -28,10 +28,11 @@ except Exception as exc:
             pass
 
 
-def _prepare_frame(frame: np.ndarray, max_w: int = 640) -> np.ndarray:
+def _prepare_frame(frame: np.ndarray, max_dim: int = 960) -> np.ndarray:
     h, w = frame.shape[:2]
-    if w > max_w:
-        scale = max_w / float(w)
+    longest = max(w, h)
+    if longest > max_dim:
+        scale = max_dim / float(longest)
         w = int(w * scale)
         h = int(h * scale)
     w = max(2, w - (w % 2))
@@ -55,6 +56,11 @@ class AvatarAudioTrack(MediaStreamTrack):
         self._start = None
         self.webrtc_active = False
         self._last_recv_ts = 0.0
+        self._clock_pcm: np.ndarray | None = None
+        self._clock_started_at: float = 0.0
+        self._clock_offset_sec: float = 0.0
+        self._clock_rate: float = 1.0
+        self._clock_playing: bool = False
 
     def _push_recent(self, chunk: np.ndarray):
         n = len(chunk)
@@ -64,32 +70,88 @@ class AvatarAudioTrack(MediaStreamTrack):
             self.recent_48k = np.concatenate([self.recent_48k[n:], chunk])
 
     def put_pcm(self, pcm_int16: np.ndarray):
-        for i in range(0, len(pcm_int16), self.samples_per_frame):
-            chunk = pcm_int16[i : i + self.samples_per_frame]
+        arr = np.asarray(pcm_int16, dtype=np.int16).reshape(-1)
+        for i in range(0, len(arr), self.samples_per_frame):
+            chunk = arr[i : i + self.samples_per_frame]
             if len(chunk) < self.samples_per_frame:
                 chunk = np.pad(chunk, (0, self.samples_per_frame - len(chunk)))
             self.queue.put_nowait(chunk)
 
-    def get_window_for_video(self, consume: bool = False) -> np.ndarray:
+    def start_clock_playback(self, pcm_int16: np.ndarray, offset_sec: float = 0.0, playback_rate: float = 1.0):
+        arr = np.asarray(pcm_int16, dtype=np.int16).reshape(-1)
+        self._clock_pcm = arr
+        self._clock_offset_sec = max(0.0, float(offset_sec))
+        self._clock_rate = max(0.25, min(3.0, float(playback_rate or 1.0)))
+        self._clock_started_at = time.perf_counter()
+        self._clock_playing = arr.size > 0
+
+    def sync_clock(self, offset_sec: float, playback_rate: float = 1.0):
+        if not self._clock_playing or self._clock_pcm is None:
+            return
+        now = time.perf_counter()
+        self._clock_rate = max(0.25, min(3.0, float(playback_rate or 1.0)))
+        predicted = self._clock_offset_sec + (now - self._clock_started_at) * self._clock_rate
+        if abs(predicted - float(offset_sec)) > 0.035:
+            self._clock_offset_sec = max(0.0, float(offset_sec))
+            self._clock_started_at = now
+
+    def stop_clock_playback(self):
+        self._clock_playing = False
+
+    @property
+    def is_clock_playing(self) -> bool:
+        if not self._clock_playing or self._clock_pcm is None:
+            return False
+        cur_sec = self._clock_offset_sec + (time.perf_counter() - self._clock_started_at) * self._clock_rate
+        dur_sec = self._clock_pcm.size / float(self.sample_rate)
+        if cur_sec >= dur_sec + 0.08:
+            self._clock_playing = False
+            return False
+        return True
+
+    def get_clock_window(self) -> tuple[np.ndarray, bool]:
+        if not self.is_clock_playing or self._clock_pcm is None:
+            return np.zeros(19200, dtype=np.int16), False
+
+        cur_sec = self._clock_offset_sec + (time.perf_counter() - self._clock_started_at) * self._clock_rate
+        end_idx = int((cur_sec + 0.13) * self.sample_rate)
+        start_idx = end_idx - 19200
+        pcm = self._clock_pcm
+        n = pcm.size
+
+        out = np.zeros(19200, dtype=np.int16)
+        src_start = max(0, start_idx)
+        src_end = min(n, end_idx)
+        if src_end > src_start:
+            dst_start = src_start - start_idx
+            dst_end = dst_start + (src_end - src_start)
+            out[dst_start:dst_end] = pcm[src_start:src_end]
+        return out, True
+
+    def get_window_for_video(self, consume: bool = False, n_chunks: int = 2) -> tuple[np.ndarray, bool]:
+        if self._clock_pcm is not None and self.is_clock_playing:
+            return self.get_clock_window()
+
         if consume and (time.time() - getattr(self, '_last_recv_ts', 0.0) > 0.5):
-            for _ in range(2):
+            steps = max(1, min(int(n_chunks), 8))
+            for _ in range(steps):
                 try:
                     c = self.queue.get_nowait()
                 except asyncio.QueueEmpty:
                     c = np.zeros(self.samples_per_frame, dtype=np.int16)
                 self.latest_chunk = c
                 self._push_recent(c)
-        # Nhìn trước ~100ms (5 gói 20ms) từ hàng đợi để bù độ trễ suy luận + mã hóa video WebRTC
         q_items = list(self.queue._queue)[:5]
         if q_items:
             ahead = np.concatenate(q_items)
             n = len(ahead)
             if n >= len(self.recent_48k):
-                return ahead[-len(self.recent_48k):].copy()
-            return np.concatenate([self.recent_48k[n:], ahead])
-        return self.recent_48k.copy()
+                return ahead[-len(self.recent_48k):].copy(), True
+            return np.concatenate([self.recent_48k[n:], ahead]), True
+        return self.recent_48k.copy(), False
 
     def clear(self):
+        self._clock_playing = False
         while not self.queue.empty():
             try:
                 self.queue.get_nowait()
@@ -142,9 +204,17 @@ class AvatarVideoTrack(VideoStreamTrack):
         self.avatar = create_avatar(model=model, avatar_id=avatar_id, video_path=video_path)
         self._sent_first = False
 
-    def next_synced_frame(self, consume_audio: bool = False) -> np.ndarray:
-        window = self.audio_track.get_window_for_video(consume=consume_audio) if self.audio_track is not None else None
-        frame = self.avatar.get_frame(window)
+    def next_synced_frame(self, consume_audio: bool = False, n_chunks: int = 2) -> np.ndarray:
+        if self.audio_track is not None:
+            window, active_speech = self.audio_track.get_window_for_video(
+                consume=consume_audio, n_chunks=n_chunks
+            )
+        else:
+            window, active_speech = None, False
+        try:
+            frame = self.avatar.get_frame(window, force_lip=active_speech)
+        except TypeError:
+            frame = self.avatar.get_frame(window)
         return _prepare_frame(frame)
 
     async def recv(self):

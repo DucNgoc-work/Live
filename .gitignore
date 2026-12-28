@@ -37,3 +37,9 @@ data/avatars/*/face_imgs/
 data/avatars/*/*.pkl
 *.pth.tar
 *.onnx
+
+# Backup & cache
+.backup_*/
+backup/
+data/tts_cache/
+.avatar-script*.js

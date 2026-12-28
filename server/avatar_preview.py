@@ -1,6 +1,7 @@
 from pathlib import Path
 import cv2
 from aiohttp import web
+from server.admin_db import list_avatars as db_list_avatars
 
 AVATARS_ROOT = Path("data/avatars")
 PICKER_JS = Path("web/avatar-picker.js")
@@ -15,16 +16,17 @@ def _safe_avatar_dir(avatar_id: str) -> Path:
 
 
 def _extract_preview_jpeg(avatar_dir: Path) -> bytes:
-    frames_dir = avatar_dir / "frames"
-    if frames_dir.is_dir():
-        for pattern in ("*.png", "*.jpg", "*.jpeg"):
-            files = sorted(frames_dir.glob(pattern))
-            if files:
-                img = cv2.imread(str(files[0]))
-                if img is not None:
-                    ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
-                    if ok:
-                        return buf.tobytes()
+    for sub in ("frames", "full_imgs"):
+        frames_dir = avatar_dir / sub
+        if frames_dir.is_dir():
+            for pattern in ("*.png", "*.jpg", "*.jpeg"):
+                files = sorted(frames_dir.glob(pattern))
+                if files:
+                    img = cv2.imread(str(files[0]))
+                    if img is not None:
+                        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+                        if ok:
+                            return buf.tobytes()
 
     video_path = avatar_dir / "source.mp4"
     if video_path.is_file():
@@ -40,15 +42,23 @@ def _extract_preview_jpeg(avatar_dir: Path) -> bytes:
 
 async def api_avatar_previews(request: web.Request) -> web.Response:
     items = []
+    meta_map = {}
+    try:
+        meta_map = {r["avatar_id"]: r for r in db_list_avatars()}
+    except Exception:
+        meta_map = {}
     if AVATARS_ROOT.is_dir():
         for d in sorted(AVATARS_ROOT.iterdir()):
             if not d.is_dir() or d.name.startswith("."):
                 continue
+            meta = meta_map.get(d.name, {})
+            model_name = str(meta.get("model") or "wav2lip").strip().lower()
             items.append({
                 "id": d.name,
-                "model": "wav2lip",
+                "name": meta.get("name") or d.name,
+                "model": model_name,
                 "thumb": f"/api/avatar_preview/{d.name}",
-                "has_media": (d / "frames").is_dir() or (d / "source.mp4").is_file(),
+                "has_media": (d / "frames").is_dir() or (d / "full_imgs").is_dir() or (d / "source.mp4").is_file(),
             })
     return web.json_response({"avatars": items})
 

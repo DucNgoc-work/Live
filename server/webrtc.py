@@ -3,6 +3,7 @@ import uuid
 from typing import Dict, Any, Optional
 
 from config import CONFIG
+from server.admin_db import list_avatars as db_list_avatars
 from server.rtc_manager import rtc_manager
 from server.session_manager import session_manager
 from streamout.webrtc import AvatarVideoTrack, AvatarAudioTrack, HAS_WEBRTC_MEDIA
@@ -32,6 +33,18 @@ def _resolve_avatar_video(avatar_id: str) -> str:
     return candidates[0]
 
 
+def _resolve_avatar_model(avatar_id: str, requested_model: Optional[str]) -> str:
+    if requested_model and requested_model.strip():
+        return requested_model.strip().lower()
+    try:
+        for row in db_list_avatars():
+            if row.get("avatar_id") == avatar_id and row.get("model"):
+                return str(row["model"]).strip().lower()
+    except Exception:
+        pass
+    return (CONFIG.get("avatar", {}).get("model") or "wav2lip").strip().lower()
+
+
 async def handle_offer(
     sdp: str,
     sdp_type: str,
@@ -41,7 +54,7 @@ async def handle_offer(
     session_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     aid = (avatar_id or CONFIG.get("avatar", {}).get("avatar_id") or "chinh").strip()
-    mdl = (model or CONFIG.get("avatar", {}).get("model") or "wav2lip").strip().lower()
+    mdl = _resolve_avatar_model(aid, model)
     sid = (session_id or uuid.uuid4().hex[:8]).strip()
     video_path = _resolve_avatar_video(aid)
 
@@ -57,8 +70,10 @@ async def handle_offer(
         async def on_connectionstatechange():
             logger.info(f"[{sid}] Trạng thái WebRTC: {pc.connectionState}")
             if pc.connectionState in ("failed", "closed"):
-                await rtc_manager.remove(sid)
-                session_manager.remove(sid)
+                await rtc_manager.remove(sid, remove_session=False)
+                sess = session_manager.get(sid)
+                if sess is not None:
+                    sess["pc"] = None
 
         offer = RTCSessionDescription(sdp=sdp, type=sdp_type)
         await pc.setRemoteDescription(offer)

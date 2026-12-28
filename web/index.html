@@ -360,11 +360,37 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
               <option value="musetalk">MuseTalk (Chất lượng cao · GPU)</option>
             </select>
             <button class="btn btn-primary btn-sm" onclick="connectAvatar()">▶ Bắt đầu kết nối</button>
+            <button class="btn btn-outline btn-sm" id="btnRatioToggle" onclick="togglePortraitMode()">📱 Khung dọc 9:16</button>
+            <button class="btn btn-outline btn-sm" id="btnShopOverlay" onclick="toggleShopOverlay()">🛍️ Lớp phủ</button>
+            <button class="btn btn-outline btn-sm" onclick="openObsFullscreen()">⛶ Toàn màn hình</button>
           </div>
-          <div class="video-box">
+          <div class="video-box" id="mainVideoBox">
             <div id="livePausedOverlay">
               <div class="pause-pill">⏸ TẠM NGHỈ</div>
               <div style="font-size:12px;opacity:0.85;">Bấm "Kết nối lại" để tiếp tục phát Live</div>
+            </div>
+            <div id="shopLiveOverlay" class="shop-live-overlay" style="display:none;">
+              <div class="shop-top-bar">
+                <div class="shop-brand-pill">
+                  <span class="shop-avatar-dot">AI</span>
+                  <div>
+                    <div id="ovShopName" class="shop-brand-name">LiveTalking Shop <span class="shop-verified">✓</span></div>
+                    <div class="shop-brand-view">● LIVE 24/7</div>
+                  </div>
+                </div>
+                <div class="shop-voucher-pill">
+                  <div class="shop-voucher-tag">MÃ GIẢM GIÁ</div>
+                  <div id="ovVoucher" class="shop-voucher-val">Giảm 10%</div>
+                </div>
+              </div>
+              <div class="shop-bottom-card">
+                <div id="ovProdBadge" class="shop-prod-badge">LIVE</div>
+                <div class="shop-prod-info">
+                  <div id="ovProdTitle" class="shop-prod-title">Livestream AI 24/7 - Bán hàng tự động</div>
+                  <div id="ovProdPrice" class="shop-prod-price">Freeship 0Đ</div>
+                </div>
+                <div class="shop-buy-btn">Mua ngay</div>
+              </div>
             </div>
             <video id="avatarVideo" autoplay playsinline muted controls></video>
             <img id="avatarFallback" style="display:none;width:100%;height:100%;object-fit:contain;background:#000;" alt="Live Avatar" />
@@ -488,6 +514,7 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         pc.ontrack = (evt) => {
           addSubtitle("Nhận track: " + evt.track.kind);
           remoteStream.addTrack(evt.track);
+          video.muted = true;
           video.play().catch(() => {});
         };
 
@@ -534,20 +561,44 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         const fallbackImg = document.getElementById("avatarFallback");
         videoEl.style.display = "block";
         fallbackImg.style.display = "none";
+
+        let switchedToFeed = false;
+        const switchToVideoFeed = (reason) => {
+          if (switchedToFeed) return;
+          switchedToFeed = true;
+          if (pc) {
+            try { pc.close(); } catch (_) {}
+            pc = null;
+          }
+          if (sessionId) {
+            fetch(`/api/session/${encodeURIComponent(sessionId)}/detach_webrtc`, { method: "POST" }).catch(() => {});
+          }
+          videoEl.style.display = "none";
+          fallbackImg.src = "/video_feed?sessionid=" + encodeURIComponent(sessionId || "") + "&avatar_id=" + encodeURIComponent(avatarId) + "&model=" + encodeURIComponent(avatarModel) + "&t=" + Date.now();
+          fallbackImg.style.display = "block";
+          document.querySelectorAll(".ap-preview-img, .ap-preview-badge").forEach((el) => {
+            el.style.display = "none";
+          });
+          addSubtitle(reason || "Tự động chuyển sang Live Stream (/video_feed) để chạy mượt trên máy.");
+        };
+
+        pc.addEventListener("iceconnectionstatechange", () => {
+          if (pc && (pc.iceConnectionState === "failed" || pc.iceConnectionState === "disconnected")) {
+            switchToVideoFeed("WebRTC ICE bị gián đoạn -> tự động chuyển sang Live Stream (/video_feed).");
+          }
+        });
+
         setTimeout(() => {
-          const isWebRtcOk = pc && (
+          const hasDecodedVideo = videoEl.videoWidth > 0 && videoEl.readyState >= 2 && !videoEl.paused;
+          const isWebRtcConnected = pc && (
             pc.connectionState === "connected" ||
             pc.iceConnectionState === "connected" ||
-            pc.iceConnectionState === "completed" ||
-            videoEl.readyState >= 2
+            pc.iceConnectionState === "completed"
           );
-          if (pc && !isWebRtcOk) {
-            videoEl.style.display = "none";
-            fallbackImg.src = "/video_feed?sessionid=" + encodeURIComponent(sessionId || "") + "&avatar_id=" + encodeURIComponent(avatarId) + "&model=" + encodeURIComponent(avatarModel) + "&t=" + Date.now();
-            fallbackImg.style.display = "block";
-            addSubtitle("WebRTC bị chặn UDP trên máy -> tự động chuyển sang Live Stream (/video_feed).");
+          if (!hasDecodedVideo || !isWebRtcConnected) {
+            switchToVideoFeed("WebRTC không giải mã được video -> tự động chuyển sang Live Stream (/video_feed).");
           }
-        }, 8000);
+        }, 2500);
       } catch (err) {
         isConnecting = false;
         setStatus(false, "Chưa kết nối");
@@ -565,36 +616,98 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       const mode = document.getElementById("talkMode").value;
       const interrupt = document.getElementById("interruptSwitch").checked;
       const voice = document.getElementById("refAudio").value.trim() || "vi-VN-HoaiMyNeural";
+      const avatarId = (document.getElementById("avatarId") && document.getElementById("avatarId").value.trim()) || "chinh";
       if (!text) return;
 
       let replyText = text;
+      let serverAudioUrl = "";
+      let usedEngine = "";
       if (sessionId) {
         try {
           if (interrupt) await interruptTalk(true);
           const res = await fetch("/human", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sessionid: sessionId, text, type: mode, interrupt })
+            body: JSON.stringify({ sessionid: sessionId, avatar_id: avatarId, voice, text, type: mode, interrupt, defer_play: true })
           });
           const data = await res.json();
-          if (data.reply) replyText = data.reply;
+          if (!res.ok) {
+            addSubtitle("Lỗi /human: " + (data.error || res.status));
+          } else {
+            if (data.reply) replyText = data.reply;
+            if (data.audio_url) serverAudioUrl = data.audio_url;
+            if (data.tts_engine) usedEngine = data.tts_engine;
+          }
         } catch (err) {
           addSubtitle("Lỗi /human: " + err.message);
         }
       }
 
-      addSubtitle((mode === "chat" ? "AI: " : "TTS: ") + replyText);
+      const tag = (mode === "chat" ? "AI" : "TTS") + (usedEngine ? ` [${usedEngine}]` : "");
+      addSubtitle(`${tag}: ${replyText}`);
 
-      // Phát trực tiếp giọng đọc EdgeTTS ra loa qua thẻ <audio> (POST + dự phòng trình duyệt)
-        if (window.playLiveTts) {
-          window.playLiveTts(replyText, voice);
-        } else {
-          const audioEl = document.getElementById("ttsAudio");
-          const isWebRtcConnected = pc && (pc.connectionState === "connected" || pc.iceConnectionState === "connected") && (!document.getElementById("avatarFallback") || document.getElementById("avatarFallback").style.display === "none");
-      if (isWebRtcConnected) return;
-      const url = "/api/tts_play?sessionid=" + encodeURIComponent(sessionId || "") + "&text=" + encodeURIComponent(replyText) + "&voice=" + encodeURIComponent(voice) + "&t=" + Date.now();
-          if (audioEl) { audioEl.src = url; audioEl.play().catch(() => {}); }
+      // Nếu /human đã tổng hợp âm thanh khớp với WebRTC, phát trực tiếp nguồn đó (tránh tổng hợp lại 2 lần)
+      if (serverAudioUrl) {
+        playDirectAudioUrl(serverAudioUrl);
+        return;
+      }
+
+      // Dự phòng khi chưa kết nối phiên WebRTC
+      if (window.playLiveTts) {
+        window.playLiveTts(replyText, voice);
+      } else {
+        const audioEl = document.getElementById("ttsAudio");
+        const isWebRtcConnected = pc && (pc.connectionState === "connected" || pc.iceConnectionState === "connected") && (!document.getElementById("avatarFallback") || document.getElementById("avatarFallback").style.display === "none");
+        if (isWebRtcConnected) return;
+        const url = "/api/tts_play?sessionid=" + encodeURIComponent(sessionId || "") + "&avatar_id=" + encodeURIComponent(avatarId) + "&text=" + encodeURIComponent(replyText) + "&voice=" + encodeURIComponent(voice) + "&t=" + Date.now();
+        if (audioEl) { audioEl.src = url; audioEl.play().catch(() => {}); }
+      }
+    }
+
+    function syncServerLipAudio(action, offsetSec = 0, playbackRate = 1.0) {
+      if (!sessionId) return;
+      fetch(`/api/session_audio/${encodeURIComponent(sessionId)}/sync`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          offset_sec: Number(offsetSec || 0),
+          playback_rate: Number(playbackRate || 1.0)
+        })
+      }).catch(() => {});
+    }
+
+    let _avatarVoicesCache = null;
+    async function syncVoiceForAvatar(avatarId) {
+      const id = (avatarId || "").trim();
+      const refInput = document.getElementById("refAudio");
+      if (!id || !refInput) return;
+      try {
+        if (!_avatarVoicesCache) {
+          const r = await fetch("/api/avatar_voices");
+          if (r.ok) {
+            const d = await r.json();
+            _avatarVoicesCache = d.voices || {};
+          }
         }
+        const vMap = _avatarVoicesCache && _avatarVoicesCache[id];
+        if (vMap && vMap.vi) {
+          refInput.value = vMap.vi;
+        }
+      } catch (_) {}
+    }
+
+    function playDirectAudioUrl(url) {
+      const audioEl = document.getElementById("ttsAudio");
+      const vEl = document.getElementById("avatarVideo");
+      if (!audioEl || !url) return;
+      if (vEl) vEl.muted = true;
+      audioEl.pause();
+      audioEl.srcObject = null;
+      audioEl.src = url;
+      audioEl.muted = false;
+      audioEl.load();
+      audioEl.play().catch(() => {});
     }
 
     async function interruptTalk(silent = false) {
@@ -611,12 +724,37 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       if (!sessionId) return alert("Hãy bấm 'Bắt đầu kết nối' trước!");
       const f = document.getElementById("audioFile").files[0];
       if (!f) return alert("Vui lòng chọn tệp âm thanh!");
+      const avatarId = (document.getElementById("avatarId") && document.getElementById("avatarId").value.trim()) || "chinh";
       const fd = new FormData();
       fd.append("sessionid", sessionId);
+      fd.append("avatar_id", avatarId);
+      fd.append("defer_play", "1");
       fd.append("file", f);
       const res = await fetch("/humanaudio", { method: "POST", body: fd });
-      if (res.ok) addSubtitle("Đã tải lên âm thanh: " + f.name);
-      else addSubtitle("Endpoint /humanaudio chưa được kích hoạt trên server.");
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        addSubtitle(`Đang phát âm thanh (${f.name}, ${data.duration_sec || 0}s) khớp khẩu hình...`);
+        if (data.audio_url) playDirectAudioUrl(data.audio_url);
+      } else {
+        addSubtitle("Lỗi /humanaudio: " + (data.error || res.status));
+      }
+    }
+
+    async function playAvatarRefAudio() {
+      if (!sessionId) return alert("Hãy bấm 'Bắt đầu kết nối' trước!");
+      const avatarId = (document.getElementById("avatarId") && document.getElementById("avatarId").value.trim()) || "chinh";
+      const res = await fetch("/humanaudio", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionid: sessionId, avatar_id: avatarId, use_ref: true, defer_play: true })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        addSubtitle(`Đang phát giọng gốc của '${avatarId}' (${data.duration_sec || 0}s) khớp khẩu hình...`);
+        if (data.audio_url) playDirectAudioUrl(data.audio_url);
+      } else {
+        addSubtitle("Không phát được giọng gốc: " + (data.error || res.status));
+      }
     }
 
     async function recordAction(type) {
@@ -1001,7 +1139,9 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     }
 
     function hasLiveVideo() {
-      return Boolean(video.srcObject && video.videoWidth > 0 && video.readyState >= 2);
+      const fb = document.getElementById("avatarFallback");
+      const fbActive = Boolean(fb && fb.style.display !== "none" && /video_feed/.test(fb.getAttribute("src") || ""));
+      return fbActive || Boolean(video.srcObject && video.videoWidth > 0 && video.readyState >= 2);
     }
 
     function showPreview(avatarId) {
@@ -1064,11 +1204,19 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         row.addEventListener("mousedown", (e) => {
           e.preventDefault();
           input.value = av.id;
+          const modelSel = document.getElementById("avatarModel");
+          if (modelSel && av.model) {
+            const targetModel = String(av.model).trim().toLowerCase();
+            if (Array.from(modelSel.options).some((o) => o.value === targetModel)) {
+              modelSel.value = targetModel;
+            }
+          }
           input.dispatchEvent(new Event("input", { bubbles: true }));
           input.dispatchEvent(new Event("change", { bubbles: true }));
+          if (typeof syncVoiceForAvatar === "function") syncVoiceForAvatar(av.id);
           input.dispatchEvent(new CustomEvent("avatar-user-selection", {
             bubbles: true,
-            detail: { avatarId: av.id }
+            detail: { avatarId: av.id, model: av.model }
           }));
           showPreview(av.id);
           renderMenu();
@@ -1335,7 +1483,8 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     [video, audio].forEach(m => {
       if (!m) return;
       const ttsActive = audio && !audio.paused && !audio.ended && Boolean(audio.currentSrc || audio.src);
-      try { m.volume = currentVolume; m.muted = (m === video && ttsActive) ? true : effectiveMuted; } catch (_) {}
+      const keepVideoMuted = (m === video) && (ttsActive || video.paused || Boolean(audio && (audio.currentSrc || audio.src)));
+      try { m.volume = currentVolume; m.muted = keepVideoMuted ? true : effectiveMuted; } catch (_) {}
     });
     if (els.mute) els.mute.innerHTML = effectiveMuted ? SVG_VOL_OFF : SVG_VOL_ON;
     if (els.volSlider) {
@@ -1809,6 +1958,7 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     }
 
     if (el.tagName === "SELECT" &&
+        el.id !== "avatarModel" &&
         /avatar/i.test((el.id || "") + (el.name || ""))) {
       rememberUserAvatar(el.value);
     }
@@ -1849,7 +1999,13 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     if (!target) return true;
     const targetLower = target.toLowerCase();
 
-    // 1. Đồng bộ avatar từ Dashboard vào ô Avatar ID của phòng Live
+    // 1. Đồng bộ avatar và model từ URL / Dashboard vào phòng Live
+    const urlModel = (new URLSearchParams(window.location.search).get("model") || "").trim().toLowerCase();
+    const modelSel = document.getElementById("avatarModel");
+    if (modelSel && urlModel && Array.from(modelSel.options).some((o) => o.value === urlModel)) {
+      modelSel.value = urlModel;
+    }
+
     const avatarInput = document.getElementById("avatarId");
     if (avatarInput) {
       if (avatarInput.value.trim() !== target) {
@@ -2036,7 +2192,13 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       const res = await fetch("/api/tts_play", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: cleanText, voice: useVoice, lang: "auto" }),
+        body: JSON.stringify({
+          text: cleanText,
+          voice: useVoice,
+          lang: "auto",
+          sessionid: (typeof sessionId !== "undefined" && sessionId) ? sessionId : "",
+          avatar_id: (document.getElementById("avatarId") && document.getElementById("avatarId").value.trim()) || ""
+        }),
         signal: ttsAbort.signal
       });
       const ct = (res.headers.get("content-type") || "").toLowerCase();
@@ -2125,7 +2287,11 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         const inputEl = document.getElementById("inputText");
         const fallbackTxt = (lastPayload && lastPayload.text) || (inputEl && inputEl.value.trim()) || "";
         if (fallbackTxt) {
-          window.playLiveTts(fallbackTxt);
+          if (typeof sessionId !== "undefined" && sessionId && typeof sendTalk === "function") {
+            sendTalk();
+          } else {
+            window.playLiveTts(fallbackTxt);
+          }
         } else {
           setStatus("paused", "Hãy nhập nội dung vào ô văn bản rồi bấm Play hoặc Gửi.");
         }
@@ -2170,13 +2336,56 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       });
     }
 
-    audioEl.addEventListener("play", () => {
+    let syncTickTimer = null;
+    const startSyncTick = () => {
+      if (syncTickTimer) clearInterval(syncTickTimer);
+      syncTickTimer = setInterval(() => {
+        if (!audioEl || audioEl.paused || audioEl.ended) {
+          clearInterval(syncTickTimer);
+          syncTickTimer = null;
+          return;
+        }
+        if (typeof syncServerLipAudio === "function") {
+          syncServerLipAudio("tick", audioEl.currentTime || 0, audioEl.playbackRate || 1.0);
+        }
+      }, 450);
+    };
+    const stopSyncTick = () => {
+      if (syncTickTimer) {
+        clearInterval(syncTickTimer);
+        syncTickTimer = null;
+      }
+    };
+
+    audioEl.addEventListener("playing", () => {
       const videoEl = getVideo();
       if (videoEl) videoEl.muted = true;
+      if (typeof syncServerLipAudio === "function") {
+        syncServerLipAudio("play", audioEl.currentTime || 0, audioEl.playbackRate || 1.0);
+      }
+      startSyncTick();
       setStatus("playing", "Âm thanh đã liên kết với thanh điều khiển phía trên");
     });
+    audioEl.addEventListener("ratechange", () => {
+      if (!audioEl.paused && !audioEl.ended && typeof syncServerLipAudio === "function") {
+        syncServerLipAudio("tick", audioEl.currentTime || 0, audioEl.playbackRate || 1.0);
+      }
+    });
     audioEl.addEventListener("pause", () => {
+      stopSyncTick();
+      if (typeof syncServerLipAudio === "function") {
+        syncServerLipAudio("pause", audioEl.currentTime || 0, audioEl.playbackRate || 1.0);
+      }
       if (!audioEl.ended) setStatus("paused", "Đã tạm dừng. Bấm nút Play để nghe tiếp.");
+    });
+    audioEl.addEventListener("ended", () => {
+      stopSyncTick();
+      if (typeof syncServerLipAudio === "function") {
+        syncServerLipAudio("ended", 0, 1.0);
+      }
+      if (typeof window._onLiveScriptAudioEnded === "function") {
+        window._onLiveScriptAudioEnded();
+      }
     });
     audioEl.addEventListener("ended", () => setStatus("paused", "Đã phát xong. Bấm nút Play để nghe lại."));
     return true;
@@ -2220,6 +2429,82 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       }, true);
     })();
   </script>
+
+<style id="live-stage-controls-style">
+  .video-box.portrait-9-16 {
+    aspect-ratio: 9 / 16 !important;
+    max-width: 375px !important;
+    margin: 12px auto !important;
+    border-radius: 16px !important;
+    box-shadow: 0 12px 30px rgba(15, 23, 42, 0.2);
+  }
+  .video-box.portrait-9-16 video,
+  .video-box.portrait-9-16 #avatarFallback {
+    object-fit: cover !important;
+  }
+  .video-box:fullscreen {
+    max-width: none !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    border-radius: 0 !important;
+    background: #000 !important;
+  }
+  .shop-live-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 12px;
+    background: linear-gradient(180deg, rgba(0,0,0,0.32) 0%, transparent 30%, transparent 68%, rgba(0,0,0,0.52) 100%);
+  }
+  .shop-top-bar { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .shop-brand-pill { display: inline-flex; align-items: center; gap: 7px; background: rgba(15, 23, 42, 0.68); color: #fff; padding: 4px 10px 4px 5px; border-radius: 999px; }
+  .shop-avatar-dot { width: 26px; height: 26px; border-radius: 50%; background: linear-gradient(135deg, #ee4d2d, #ff7337); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800; }
+  .shop-brand-name { font-size: 12px; font-weight: 700; line-height: 1.2; }
+  .shop-verified { display: inline-flex; align-items: center; justify-content: center; width: 13px; height: 13px; border-radius: 50%; background: #ee4d2d; color: #fff; font-size: 9px; margin-left: 2px; }
+  .shop-brand-view { font-size: 10px; color: #fda4af; font-weight: 600; }
+  .shop-voucher-pill { background: linear-gradient(135deg, #fef08a, #fde047); color: #991b1b; padding: 4px 9px; border-radius: 9px; text-align: center; box-shadow: 0 3px 10px rgba(0,0,0,0.2); }
+  .shop-voucher-tag { font-size: 8.5px; font-weight: 800; }
+  .shop-voucher-val { font-size: 11px; font-weight: 800; }
+  .shop-bottom-card { display: flex; align-items: center; gap: 8px; background: rgba(255, 255, 255, 0.95); border-radius: 12px; padding: 7px 10px; box-shadow: 0 6px 18px rgba(0,0,0,0.22); }
+  .shop-prod-badge { background: #ee4d2d; color: #fff; font-size: 9.5px; font-weight: 800; padding: 5px 7px; border-radius: 7px; flex-shrink: 0; }
+  .shop-prod-info { flex: 1; min-width: 0; }
+  .shop-prod-title { font-size: 11.5px; font-weight: 700; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .shop-prod-price { font-size: 11px; font-weight: 800; color: #ee4d2d; }
+  .shop-buy-btn { background: linear-gradient(135deg, #ee4d2d, #ff5722); color: #fff; font-size: 10.5px; font-weight: 700; padding: 6px 10px; border-radius: 8px; flex-shrink: 0; }
+</style>
+<script id="live-stage-controls-script">
+  function togglePortraitMode() {
+    const box = document.getElementById("mainVideoBox");
+    const btn = document.getElementById("btnRatioToggle");
+    if (!box) return;
+    const isPortrait = box.classList.toggle("portrait-9-16");
+    if (btn) btn.textContent = isPortrait ? "🖥️ Khung ngang 16:9" : "📱 Khung dọc 9:16";
+    window.dispatchEvent(new Event("resize"));
+  }
+
+  function toggleShopOverlay() {
+    const ov = document.getElementById("shopLiveOverlay");
+    const btn = document.getElementById("btnShopOverlay");
+    if (!ov) return;
+    const show = ov.style.display === "none";
+    ov.style.display = show ? "flex" : "none";
+    if (btn) btn.textContent = show ? "🛍️ Ẩn lớp phủ" : "🛍️ Lớp phủ";
+  }
+
+  function openObsFullscreen() {
+    const box = document.getElementById("mainVideoBox");
+    if (!box) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else if (box.requestFullscreen) {
+      box.requestFullscreen().catch(() => {});
+    }
+  }
+</script>
 
 </body>
 </html>

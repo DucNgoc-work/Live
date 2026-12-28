@@ -212,7 +212,8 @@
     const effectiveMuted = isMuted || currentVolume === 0;
     [video, audio].forEach(m => {
       if (!m) return;
-      try { m.volume = currentVolume; m.muted = effectiveMuted; } catch (_) {}
+      const keepVideoMuted = (m === video) && (video.paused || Boolean(audio && (audio.currentSrc || audio.src)));
+      try { m.volume = currentVolume; m.muted = keepVideoMuted ? true : effectiveMuted; } catch (_) {}
     });
     if (els.mute) els.mute.innerHTML = effectiveMuted ? SVG_VOL_OFF : SVG_VOL_ON;
     if (els.volSlider) {

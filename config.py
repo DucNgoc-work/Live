@@ -1,6 +1,12 @@
 import os
 import yaml
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except Exception:
+    pass
+
 CONFIG_PATH = os.getenv("CONFIG_PATH", "config.yaml")
 
 def load_config(path: str = CONFIG_PATH) -> dict:

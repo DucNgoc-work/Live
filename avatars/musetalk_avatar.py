@@ -22,8 +22,26 @@ class MuseTalkAvatar(BaseAvatar):
         self.load_model()
 
     def load_model(self):
-        unet_cfg = os.path.join("models", "musetalk", "musetalk.json")
-        unet_bin = os.path.join("models", "musetalk", "pytorch_model.bin")
+        unet_candidates = [
+            (
+                os.path.join("models", "musetalk", "musetalkV15", "musetalk.json"),
+                os.path.join("models", "musetalk", "musetalkV15", "unet.pth"),
+            ),
+            (
+                os.path.join("models", "musetalk", "musetalk", "musetalk.json"),
+                os.path.join("models", "musetalk", "musetalk", "pytorch_model.bin"),
+            ),
+            (
+                os.path.join("models", "musetalk", "musetalk.json"),
+                os.path.join("models", "musetalk", "pytorch_model.bin"),
+            ),
+        ]
+        unet_cfg, unet_bin = unet_candidates[0]
+        for cfg_p, bin_p in unet_candidates:
+            if os.path.isfile(cfg_p) and os.path.isfile(bin_p):
+                unet_cfg, unet_bin = cfg_p, bin_p
+                break
+
         vae_dir = os.path.join("models", "sd-vae-ft-mse")
         whisper_pt = os.path.join("models", "whisper", "whisper_tiny.pt")
         if not os.path.exists(whisper_pt):

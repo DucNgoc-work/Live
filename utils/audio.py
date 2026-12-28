@@ -1,3 +1,4 @@
+import io
 import os
 import wave
 import numpy as np
@@ -18,15 +19,31 @@ def load_wav_pcm16(path: str) -> tuple[np.ndarray, int]:
 
 
 def save_wav_pcm16(path: str, audio: np.ndarray, sample_rate: int = 16000):
-    """Lưu mảng float32 [-1, 1] thành file WAV PCM 16-bit mono."""
+    """Lưu mảng float32 [-1, 1] hoặc int16 thành file WAV PCM 16-bit mono."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    clipped = np.clip(audio, -1.0, 1.0)
-    pcm16 = (clipped * 32767.0).astype(np.int16)
+    arr = np.asarray(audio).reshape(-1)
+    if arr.dtype == np.int16:
+        pcm16 = arr
+    else:
+        clipped = np.clip(arr.astype(np.float32), -1.0, 1.0)
+        pcm16 = (clipped * 32767.0).astype(np.int16)
     with wave.open(path, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sample_rate)
         wf.writeframes(pcm16.tobytes())
+
+
+def pcm16_to_wav_bytes(pcm: np.ndarray, sample_rate: int = 48000) -> bytes:
+    """Đóng gói mảng int16 mono thành bytes chuẩn WAV."""
+    arr = np.asarray(pcm, dtype=np.int16).reshape(-1)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(int(sample_rate))
+        wf.writeframes(arr.tobytes())
+    return buf.getvalue()
 
 
 def normalize_audio(audio: np.ndarray, target_peak: float = 0.95) -> np.ndarray:
@@ -37,34 +54,136 @@ def normalize_audio(audio: np.ndarray, target_peak: float = 0.95) -> np.ndarray:
     return audio * (target_peak / peak)
 
 
+def _resample_int16(samples: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
+    if samples.size == 0 or src_rate == dst_rate or src_rate <= 0:
+        return samples.astype(np.int16, copy=False)
+    n_out = max(1, int(round(samples.size * float(dst_rate) / float(src_rate))))
+    x_old = np.linspace(0.0, 1.0, num=samples.size, endpoint=False)
+    x_new = np.linspace(0.0, 1.0, num=n_out, endpoint=False)
+    out = np.interp(x_new, x_old, samples.astype(np.float32))
+    return np.clip(out, -32768.0, 32767.0).astype(np.int16)
+
+
+def decode_bytes_to_pcm16(data: bytes, target_rate: int = 48000) -> np.ndarray:
+    """Giải mã mọi định dạng âm thanh/video (wav, mp3, m4a, ogg, mp4...) sang PCM int16 mono ở target_rate."""
+    if not data:
+        return np.zeros(0, dtype=np.int16)
+
+    # 1. Ưu tiên PyAV (đã cài sẵn cùng aiortc, hỗ trợ đa định dạng không cần ffmpeg.exe)
+    try:
+        import av  # type: ignore
+
+        container = av.open(io.BytesIO(data))
+        if container.streams.audio:
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=int(target_rate))
+            chunks = []
+            for frame in container.decode(audio=0):
+                for rframe in resampler.resample(frame):
+                    chunks.append(rframe.to_ndarray().reshape(-1).astype(np.int16))
+            for rframe in resampler.resample(None):
+                chunks.append(rframe.to_ndarray().reshape(-1).astype(np.int16))
+            container.close()
+            if chunks:
+                return np.concatenate(chunks)
+        else:
+            container.close()
+    except Exception:
+        pass
+
+    # 2. Dự phòng WAV chuẩn
+    try:
+        with wave.open(io.BytesIO(data), "rb") as wf:
+            src_rate = wf.getframerate()
+            n_channels = wf.getnchannels()
+            raw = wf.readframes(wf.getnframes())
+        arr = np.frombuffer(raw, dtype=np.int16)
+        if n_channels > 1:
+            arr = arr.reshape(-1, n_channels).mean(axis=1).astype(np.int16)
+        return _resample_int16(arr, src_rate, target_rate)
+    except Exception:
+        pass
+
+    # 3. Dự phòng cuối: FFmpeg CLI
+    try:
+        import subprocess
+
+        cmd = [
+            "ffmpeg", "-v", "error", "-i", "pipe:0",
+            "-f", "s16le", "-ac", "1", "-ar", str(int(target_rate)), "-"
+        ]
+        proc = subprocess.run(cmd, input=data, capture_output=True, check=True)
+        return np.frombuffer(proc.stdout, dtype=np.int16).copy()
+    except Exception:
+        return np.zeros(0, dtype=np.int16)
+
+
+def extract_ref_wav_from_video(
+    video_path: str,
+    out_wav_path: str,
+    sample_rate: int = 24000,
+    max_sec: float = 10.0,
+) -> bool:
+    """Tách đoạn âm thanh gốc (tối đa max_sec giây) từ video source.mp4 thành ref.wav chuẩn mono."""
+    if not video_path or not os.path.isfile(video_path):
+        return False
+
+    try:
+        import av  # type: ignore
+
+        container = av.open(video_path)
+        if not container.streams.audio:
+            container.close()
+            return False
+
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=int(sample_rate))
+        max_samples = int(sample_rate * max_sec) if max_sec and max_sec > 0 else 0
+        chunks = []
+        total = 0
+
+        for frame in container.decode(audio=0):
+            for rframe in resampler.resample(frame):
+                arr = rframe.to_ndarray().reshape(-1).astype(np.int16)
+                chunks.append(arr)
+                total += arr.size
+                if max_samples and total >= max_samples:
+                    break
+            if max_samples and total >= max_samples:
+                break
+
+        container.close()
+        if not chunks:
+            return False
+
+        pcm = np.concatenate(chunks)
+        if max_samples and pcm.size > max_samples:
+            pcm = pcm[:max_samples]
+        if pcm.size < int(sample_rate * 0.2):
+            return False
+
+        audio_f32 = normalize_audio(pcm.astype(np.float32) / 32768.0, target_peak=0.92)
+        tmp_path = out_wav_path + ".tmp.wav"
+        save_wav_pcm16(tmp_path, audio_f32, sample_rate=int(sample_rate))
+        os.replace(tmp_path, out_wav_path)
+        return True
+    except Exception:
+        tmp_path = out_wav_path + ".tmp.wav"
+        if os.path.isfile(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+        return False
+
+
 def decode_audio_to_pcm(data: bytes | str, sample_rate: int = 16000) -> np.ndarray:
-    """Chuyển dữ liệu âm thanh (đường dẫn file WAV/MP3 hoặc bytes PCM) sang mảng float32 mono."""
+    """Chuyển dữ liệu âm thanh (đường dẫn file WAV/MP3 hoặc bytes) sang mảng float32 mono."""
     if isinstance(data, str):
-        if os.path.exists(data) and data.lower().endswith(".wav"):
-            audio, _ = load_wav_pcm16(data)
-            return audio
-        try:
-            import subprocess
-            cmd = [
-                "ffmpeg", "-v", "error", "-i", data,
-                "-f", "s16le", "-ac", "1", "-ar", str(sample_rate), "-"
-            ]
-            raw = subprocess.check_output(cmd)
-            return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-        except Exception:
+        if not os.path.isfile(data):
             return np.zeros(0, dtype=np.float32)
+        with open(data, "rb") as f:
+            raw_bytes = f.read()
+        return decode_bytes_to_pcm16(raw_bytes, target_rate=sample_rate).astype(np.float32) / 32768.0
 
     if not data:
         return np.zeros(0, dtype=np.float32)
-
-    try:
-        import subprocess
-        cmd = [
-            "ffmpeg", "-v", "error", "-i", "pipe:0",
-            "-f", "s16le", "-ac", "1", "-ar", str(sample_rate), "-"
-        ]
-        proc = subprocess.run(cmd, input=data, capture_output=True, check=True)
-        return np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) / 32768.0
-    except Exception:
-        trimmed = data[: len(data) - (len(data) % 2)]
-        return np.frombuffer(trimmed, dtype=np.int16).astype(np.float32) / 32768.0
+    return decode_bytes_to_pcm16(data, target_rate=sample_rate).astype(np.float32) / 32768.0

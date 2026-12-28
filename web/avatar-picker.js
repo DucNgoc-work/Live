@@ -99,7 +99,9 @@
     }
 
     function hasActiveWebRTC() {
-      return Boolean(video.srcObject && video.srcObject.active);
+      const fb = document.getElementById("avatarFallback");
+      const fbActive = Boolean(fb && fb.style.display !== "none" && /video_feed/.test(fb.getAttribute("src") || ""));
+      return fbActive || Boolean(video.srcObject && video.srcObject.active);
     }
 
     function showPreview(avatarId) {
@@ -148,6 +150,13 @@
         row.addEventListener("mousedown", (e) => {
           e.preventDefault();
           input.value = av.id;
+          const modelSel = document.getElementById("avatarModel");
+          if (modelSel && av.model) {
+            const targetModel = String(av.model).trim().toLowerCase();
+            if (Array.from(modelSel.options).some((o) => o.value === targetModel)) {
+              modelSel.value = targetModel;
+            }
+          }
           input.dispatchEvent(new Event("input", { bubbles: true }));
           input.dispatchEvent(new Event("change", { bubbles: true }));
           showPreview(av.id);

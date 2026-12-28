@@ -80,36 +80,33 @@ class Landmark:
         self.pfld_backbone.load_state_dict(checkpoint['pfld_backbone'])
         self.pfld_backbone.eval()
 
-    def detect(self, img_path):
-        
-        img = cv2.imread(img_path)
-        img_ori = img.copy()
+    def detect_frame(self, img):
+        if img is None:
+            return None, 0, 0
 
-        h,w = img_ori.shape[:2]
         cropped_imgs, boxes_list, center_list, alpha_list = face_det(img, self.det_net)
+        if not cropped_imgs:
+            return None, 0, 0
+
         cropped = cropped_imgs[0]
-        # cv2.imshow("cropped", cropped)
-        h,w = cropped.shape[:2]
+        h, w = cropped.shape[:2]
         x1, y1, x2, y2 = boxes_list[0]
-        transform = torchvision.transforms.Compose(
-                [torchvision.transforms.ToTensor()])
         input = cv2.resize(cropped, (192, 192))
         input = np.asarray(input, dtype=np.float32) / 255.0
-        input = input.transpose(2,0,1)
+        input = input.transpose(2, 0, 1)
         input = torch.from_numpy(input)[None]
-        input = input
-        # print(input)
-        # asd
 
-        # input = transform(input).unsqueeze(0)
-        landmarks = self.pfld_backbone(input)
-        pre_landmark = landmarks[0]
-        pre_landmark = pre_landmark.cpu().detach().numpy()
-        pre_landmark = pre_landmark + self.mean_face
+        with torch.no_grad():
+            landmarks = self.pfld_backbone(input)
+        pre_landmark = landmarks[0].cpu().detach().numpy() + self.mean_face
 
         pre_landmark = pre_landmark.reshape(-1, 2)
-        pre_landmark[:,0] *= w
-        pre_landmark[:,1] *= h
+        pre_landmark[:, 0] *= w
+        pre_landmark[:, 1] *= h
         pre_landmark = pre_landmark.astype(np.int32)
         return pre_landmark, x1, y1
+
+    def detect(self, img_path):
+        img = cv2.imread(img_path)
+        return self.detect_frame(img)
         

@@ -5,18 +5,153 @@ import shutil
 import uuid
 
 import cv2
+import numpy as np
+
+
+def _smooth_coords(coords: list[list[int]], window: int = 9) -> list[list[int]]:
+    """Lọc mượt tọa độ khung mặt theo trục thời gian để khẩu hình và cằm không bị rung/nhảy."""
+    n = len(coords)
+    if n < 3:
+        return coords
+    arr = np.asarray(coords, dtype=np.float32)
+    half = max(1, window // 2)
+    # Trọng số Gaussian nhẹ giúp giữ sát chuyển động đầu mà triệt tiêu nhiễu rung
+    xs = np.arange(-half, half + 1, dtype=np.float32)
+    weights = np.exp(-0.5 * (xs / max(1.0, half * 0.6)) ** 2)
+    weights /= weights.sum()
+
+    padded = np.pad(arr, ((half, half), (0, 0)), mode="edge")
+    out = np.zeros_like(arr)
+    for i in range(n):
+        out[i] = (padded[i : i + 2 * half + 1] * weights[:, None]).sum(axis=0)
+    return [[int(round(v)) for v in row] for row in out]
+
+
+def _try_load_s3fd():
+    """Nạp bộ phát hiện mặt S3FD chuẩn huấn luyện của Wav2Lip nếu có models/s3fd.pth."""
+    s3fd_path = os.path.join("models", "s3fd.pth")
+    if not os.path.isfile(s3fd_path):
+        return None
+    try:
+        import torch
+        from avatars.wav2lip.face_detection.detection.sfd.net_s3fd import s3fd
+
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        net = s3fd()
+        net.load_state_dict(torch.load(s3fd_path, map_location=device, weights_only=False))
+        net.to(device).eval()
+        return net, device
+    except Exception:
+        return None
+
+
+def _detect_s3fd_box(frame: np.ndarray, s3fd_pack) -> list[int] | None:
+    net, device = s3fd_pack
+    from avatars.wav2lip.face_detection.detection.sfd.detect import detect
+    from avatars.wav2lip.face_detection.detection.sfd.bbox import nms
+
+    fh, fw = frame.shape[:2]
+    scale = min(1.0, 360.0 / float(max(fh, fw)))
+    small = cv2.resize(frame, (max(16, int(fw * scale)), max(16, int(fh * scale)))) if scale < 1.0 else frame
+    bboxes = detect(net, small, device=device)
+    if bboxes is None or len(bboxes) == 0:
+        return None
+    keep = nms(bboxes, 0.3)
+    valid = [b for b in bboxes[keep, :] if b[-1] > 0.5]
+    if not valid:
+        return None
+    best = max(valid, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+    x1 = max(0, int(round(best[0] / scale)))
+    y1 = max(0, int(round(best[1] / scale)))
+    x2 = min(fw, int(round(best[2] / scale)))
+    y2 = min(fh, int(round(best[3] / scale)))
+    if x2 - x1 > 24 and y2 - y1 > 24:
+        return [x1, y1, x2 - x1, y2 - y1]
+    return None
+
+
+def _interpolate_keyframe_boxes(total: int, key_boxes: dict[int, list[int]], fallback_box: list[int]) -> list[list[int]]:
+    if not key_boxes:
+        return [list(fallback_box) for _ in range(total)]
+    keys = sorted(key_boxes.keys())
+    result = []
+    for idx in range(total):
+        if idx in key_boxes:
+            result.append(list(key_boxes[idx]))
+        elif idx < keys[0]:
+            result.append(list(key_boxes[keys[0]]))
+        elif idx > keys[-1]:
+            result.append(list(key_boxes[keys[-1]]))
+        else:
+            # Nội suy tuyến tính giữa 2 keyframe liền kề
+            lo = max(k for k in keys if k < idx)
+            hi = min(k for k in keys if k > idx)
+            t = (idx - lo) / float(hi - lo)
+            b0 = key_boxes[lo]
+            b1 = key_boxes[hi]
+            result.append([int(round(b0[j] * (1.0 - t) + b1[j] * t)) for j in range(4)])
+    return result
+
+
+def compute_smooth_coords_for_frames(frame_paths: list[str], s3fd_pack=None, stride: int = 5) -> list[list[int]]:
+    """Tính coords.json mượt chuẩn S3FD (tự nội suy & lọc Gaussian 9 khung, fallback Haar nếu thiếu S3FD)."""
+    if not frame_paths:
+        return []
+    first = cv2.imread(frame_paths[0])
+    fh, fw = first.shape[:2]
+    default_box = [int(fw * 0.25), int(fh * 0.15), int(fw * 0.5), int(fh * 0.55)]
+
+    if s3fd_pack is None:
+        s3fd_pack = _try_load_s3fd()
+
+    if s3fd_pack is not None:
+        key_indices = sorted(set(list(range(0, len(frame_paths), max(1, stride))) + [len(frame_paths) - 1]))
+        key_boxes: dict[int, list[int]] = {}
+        for idx in key_indices:
+            img = cv2.imread(frame_paths[idx])
+            if img is None:
+                continue
+            box = _detect_s3fd_box(img, s3fd_pack)
+            if box is not None:
+                key_boxes[idx] = box
+        if key_boxes:
+            raw = _interpolate_keyframe_boxes(len(frame_paths), key_boxes, default_box)
+            return _smooth_coords(raw, window=9)
+
+    # Fallback Haar Cascade (có lọc mượt 9 khung)
+    cascade = None
+    if hasattr(cv2, "CascadeClassifier") and hasattr(cv2, "data"):
+        xml_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        if os.path.isfile(xml_path):
+            cand = cv2.CascadeClassifier(xml_path)
+            if not cand.empty():
+                cascade = cand
+
+    coords = []
+    last_box = None
+    for p in frame_paths:
+        frame = cv2.imread(p)
+        if frame is None:
+            coords.append(last_box or default_box)
+            continue
+        if cascade is not None:
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            faces = cascade.detectMultiScale(gray, 1.2, 5, minSize=(80, 80))
+            if len(faces) > 0:
+                x, y, w, h = max(faces, key=lambda b: b[2] * b[3])
+                last_box = [int(x), int(y), int(w), int(h)]
+        coords.append(last_box or default_box)
+    return _smooth_coords(coords, window=9)
 
 
 def generate_avatar(video_path: str, avatar_id: str = "mai"):
     """
     Tạo dữ liệu avatar từ video:
     - frames/*.jpg
-    - coords.json
+    - coords.json (chuẩn S3FD + lọc mượt chống rung cằm/môi)
 
     Dữ liệu cũ chỉ được thay thế sau khi xử lý video thành công.
     """
-
-    # Kiểm tra Avatar ID để tránh ghi file ra ngoài thư mục avatar.
     if (
         not avatar_id
         or avatar_id in (".", "..")
@@ -50,81 +185,20 @@ def generate_avatar(video_path: str, avatar_id: str = "mai"):
 
     try:
         os.makedirs(temp_frames)
-
         cap = cv2.VideoCapture(video_path)
-
         if not cap.isOpened():
             raise FileNotFoundError(f"Không mở được video: {video_path}")
 
-        cascade = None
-
-        if hasattr(cv2, "CascadeClassifier") and hasattr(cv2, "data"):
-            xml_path = (
-                cv2.data.haarcascades
-                + "haarcascade_frontalface_default.xml"
-            )
-
-            if os.path.isfile(xml_path):
-                candidate = cv2.CascadeClassifier(xml_path)
-
-                if not candidate.empty():
-                    cascade = candidate
-
-        coords = []
-        last_box = None
+        frame_paths = []
         idx = 0
-
         while True:
             ret, frame = cap.read()
-
             if not ret:
                 break
-
-            frame_path = os.path.join(
-                temp_frames,
-                f"{idx:05d}.jpg"
-            )
-
+            frame_path = os.path.join(temp_frames, f"{idx:05d}.jpg")
             if not cv2.imwrite(frame_path, frame):
                 raise IOError(f"Không ghi được khung hình: {frame_path}")
-
-            if cascade is not None:
-                gray = cv2.cvtColor(
-                    frame,
-                    cv2.COLOR_BGR2GRAY
-                )
-
-                faces = cascade.detectMultiScale(
-                    gray,
-                    1.2,
-                    5,
-                    minSize=(80, 80)
-                )
-
-                if len(faces) > 0:
-                    x, y, w, h = max(
-                        faces,
-                        key=lambda b: b[2] * b[3]
-                    )
-
-                    last_box = [
-                        int(x),
-                        int(y),
-                        int(w),
-                        int(h)
-                    ]
-
-            if last_box is None:
-                fh, fw = frame.shape[:2]
-
-                last_box = [
-                    int(fw * 0.25),
-                    int(fh * 0.15),
-                    int(fw * 0.5),
-                    int(fh * 0.55)
-                ]
-
-            coords.append(last_box)
+            frame_paths.append(frame_path)
             idx += 1
 
         cap.release()
@@ -133,11 +207,11 @@ def generate_avatar(video_path: str, avatar_id: str = "mai"):
         if idx == 0:
             raise ValueError("Video không có khung hình hợp lệ.")
 
-        # Ghi tọa độ vào file tạm trước khi thay dữ liệu cũ.
+        coords = compute_smooth_coords_for_frames(frame_paths, stride=5)
+
         with open(temp_coords, "w", encoding="utf-8") as f:
             json.dump(coords, f)
 
-        # Sao lưu dữ liệu cũ nếu tồn tại.
         if os.path.isdir(frames_dir):
             os.replace(frames_dir, old_frames)
             frames_backed_up = True
@@ -149,87 +223,54 @@ def generate_avatar(video_path: str, avatar_id: str = "mai"):
         try:
             os.replace(temp_frames, frames_dir)
             new_frames_installed = True
-
             os.replace(temp_coords, coords_path)
             new_coords_installed = True
-
         except Exception:
-            # Khôi phục dữ liệu cũ nếu thay thế không thành công.
             if new_frames_installed and os.path.isdir(frames_dir):
                 shutil.rmtree(frames_dir)
-
             if frames_backed_up and os.path.isdir(old_frames):
                 os.replace(old_frames, frames_dir)
-
             if new_coords_installed and os.path.isfile(coords_path):
                 os.remove(coords_path)
-
             if coords_backed_up and os.path.isfile(old_coords):
                 os.replace(old_coords, coords_path)
-
             raise
 
-        # Chỉ dọn bản sao cũ sau khi dữ liệu mới đã được cài đặt.
         if os.path.isdir(old_frames):
             shutil.rmtree(old_frames)
-
         if os.path.isfile(old_coords):
             os.remove(old_coords)
 
-        print(
-            f"Hoàn tất tạo avatar '{avatar_id}': "
-            f"{idx} khung hình -> {frames_dir}"
-        )
+        print(f"Hoàn tất tạo avatar '{avatar_id}' (S3FD mượt): {idx} khung hình -> {frames_dir}")
 
         return {
             "avatar_id": avatar_id,
             "frames": idx,
             "frames_dir": frames_dir,
-            "coords_path": coords_path
+            "coords_path": coords_path,
         }
 
     except Exception:
-        # Nếu lỗi xảy ra trước giai đoạn thay dữ liệu,
-        # dữ liệu cũ vẫn được giữ nguyên.
         if frames_backed_up and not os.path.exists(frames_dir):
             if os.path.isdir(old_frames):
                 os.replace(old_frames, frames_dir)
-
         if coords_backed_up and not os.path.exists(coords_path):
             if os.path.isfile(old_coords):
                 os.replace(old_coords, coords_path)
-
         raise
 
     finally:
         if cap is not None:
             cap.release()
-
         if os.path.isdir(temp_frames):
             shutil.rmtree(temp_frames, ignore_errors=True)
-
         if os.path.isfile(temp_coords):
             os.remove(temp_coords)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description="Tạo dữ liệu Avatar từ video nguồn"
-    )
-
-    parser.add_argument(
-        "--video_path",
-        default="data/avatars/mai/source.mp4"
-    )
-
-    parser.add_argument(
-        "--avatar_id",
-        default="mai"
-    )
-
+    parser = argparse.ArgumentParser(description="Tạo dữ liệu Avatar từ video nguồn (chuẩn S3FD mượt)")
+    parser.add_argument("--video_path", default="data/avatars/mai/source.mp4")
+    parser.add_argument("--avatar_id", default="mai")
     args = parser.parse_args()
-
-    generate_avatar(
-        args.video_path,
-        args.avatar_id
-    )
+    generate_avatar(args.video_path, args.avatar_id)

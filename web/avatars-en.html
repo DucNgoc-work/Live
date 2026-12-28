@@ -241,6 +241,7 @@
                                 <select class="form-select" name="model_type" id="createModel">
                                     <option value="wav2lip" selected>Wav2Lip</option>
                                     <option value="musetalk">MuseTalk</option>
+                                    <option value="ultralight">Ultralight</option>
                                 </select>
                             </div>
                             <div class="col-5 mb-3">
@@ -448,10 +449,10 @@
         const createModel = document.getElementById('createModel');
         const createImgSize = document.getElementById('createImgSize');
 
-        // Both supported models default to img_size 256
         function syncImgSize() {
-            createImgSize.value = '256';
+            createImgSize.value = createModel.value === 'ultralight' ? '168' : '256';
         }
+        createModel.addEventListener('change', syncImgSize);
 
         function openCreate() {
             document.getElementById('createForm').reset();

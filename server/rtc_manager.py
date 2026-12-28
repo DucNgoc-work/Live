@@ -62,15 +62,16 @@ class RTCManager:
                 return s
         return None
 
-    async def remove(self, sid: str):
+    async def remove(self, sid: str, remove_session: bool = True):
         pc = self._pcs.pop(sid, None)
-        session_manager.remove(sid)
+        if remove_session:
+            session_manager.remove(sid)
         if pc is not None:
             try:
                 await pc.close()
             except Exception as e:
                 logger.warning(f"Lỗi khi đóng PC SID={sid}: {e}")
-        logger.info(f"Đã đóng phiên WebRTC SID={sid}")
+        logger.info(f"Đã đóng kết nối WebRTC SID={sid} (giữ phiên={not remove_session})")
 
     async def close_all(self):
         for sid in list(self._pcs.keys()):

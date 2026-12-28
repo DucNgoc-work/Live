@@ -1,95 +1,286 @@
 import argparse
+import json
 import os
-import cv2
-import torch
-import numpy as np
-import torch.nn as nn
-from torch import optim
-from tqdm import tqdm
 import pickle
-from glob import glob
+import shutil
+import uuid
 
-from avatars.ultralight.face_detect_utils.get_landmark import Landmark
-# from unet2 import Model
-# from unet_att import Model
-
-import time
-def osmakedirs(path_list):
-    for path in path_list:
-        os.makedirs(path) if not os.path.exists(path) else None
-
-parser = argparse.ArgumentParser(description='Train',
-                                     formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-parser.add_argument('--video_path', default='', type=str)
-parser.add_argument('--img_size', default=168, type=int)
-parser.add_argument('--checkpoint', type=str, default="")
-parser.add_argument('--avatar_id', default='ultralight_avatar1', type=str)
-args = parser.parse_args()
-
-def video2imgs(vid_path, save_path, ext = '.png',cut_frame = 10000000):
-    print(f"即将使用OpenCV将视频: {vid_path} 转换为图片")
-    cap = cv2.VideoCapture(vid_path)
-    count = 0
-    while True:
-        if count > cut_frame:
-            break
-        ret, frame = cap.read()
-        if ret:
-            cv2.imwrite(f"{save_path}/{count:08d}.png", frame)
-            count += 1
-        else:
-            break
-    print("视频转换完成")
-
-def read_imgs(img_list):
-    frames = []
-    print('读取图片到内存...')
-    for img_path in tqdm(img_list):
-        frame = cv2.imread(img_path)
-        frames.append(frame)
-    return frames
+import cv2
 
 
-# ffmpeg -i test_video.mp4 -i test_audio.pcm -c:v libx264 -c:a aac result_test.mp4
+def _valid_avatar_id(avatar_id: str) -> bool:
+    return bool(
+        avatar_id
+        and avatar_id not in (".", "..")
+        and all(
+            ch in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+            for ch in avatar_id
+        )
+    )
+
+
+def _try_init_landmark():
+    """Khởi tạo bộ phát hiện landmark Ultralight nếu đủ trọng số ONNX/PFLD."""
+    required = [
+        os.path.join("avatars", "ultralight", "face_detect_utils", "mean_face.txt"),
+        os.path.join("models", "scrfd_2.5g_kps.onnx"),
+        os.path.join("models", "checkpoint_epoch_335.pth.tar"),
+    ]
+    if not all(os.path.isfile(p) for p in required):
+        return None
+    try:
+        from avatars.ultralight.face_detect_utils.get_landmark import Landmark
+
+        return Landmark()
+    except Exception:
+        return None
+
+
+def _try_init_haar():
+    if hasattr(cv2, "CascadeClassifier") and hasattr(cv2, "data"):
+        xml_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        if os.path.isfile(xml_path):
+            candidate = cv2.CascadeClassifier(xml_path)
+            if not candidate.empty():
+                return candidate
+    return None
+
+
+def _clamp_box(x: int, y: int, w: int, h: int, fw: int, fh: int) -> list[int]:
+    x1 = max(0, min(int(x), fw - 2))
+    y1 = max(0, min(int(y), fh - 2))
+    x2 = max(x1 + 2, min(int(x + w), fw))
+    y2 = max(y1 + 2, min(int(y + h), fh))
+    return [x1, y1, x2 - x1, y2 - y1]
+
+
+def _detect_face_box(frame, frame_path: str, landmark, cascade, last_box):
+    fh, fw = frame.shape[:2]
+
+    if landmark is not None:
+        try:
+            if hasattr(landmark, "detect_frame"):
+                lms, x1, y1 = landmark.detect_frame(frame)
+            else:
+                lms, x1, y1 = landmark.detect(frame_path)
+            if lms is not None and len(lms) > 52:
+                xmin = int(lms[1][0] + x1)
+                ymin = int(lms[52][1] + y1)
+                xmax = int(lms[31][0] + x1)
+                width = xmax - xmin
+                if width > 24:
+                    return _clamp_box(xmin, ymin, width, width, fw, fh)
+        except Exception:
+            pass
+
+    if cascade is not None:
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        faces = cascade.detectMultiScale(gray, 1.2, 5, minSize=(80, 80))
+        if len(faces) > 0:
+            x, y, w, h = max(faces, key=lambda b: b[2] * b[3])
+            size = max(int(w), int(h))
+            cx = int(x + w // 2)
+            cy = int(y + h // 2)
+            return _clamp_box(cx - size // 2, cy - size // 2, size, size, fw, fh)
+
+    if last_box is not None:
+        return list(last_box)
+
+    return _clamp_box(int(fw * 0.25), int(fh * 0.15), int(fw * 0.5), int(fh * 0.55), fw, fh)
+
+
+def generate_avatar(
+    video_path: str,
+    avatar_id: str = "ultralight_avatar1",
+    img_size: int = 168,
+    checkpoint: str = "",
+):
+    """
+    Tạo dữ liệu avatar cho mô hình Ultralight từ video nguồn:
+    - frames/*.jpg (khung hình gốc dùng cho BaseAvatar & preview)
+    - face_imgs/*.jpg (khung mặt cắt chuẩn Ultralight, mặc định 168x168)
+    - coords.json (tọa độ [x, y, w, h] cho BaseAvatar/UltralightAvatar)
+    - coords.pkl (tọa độ (xmin, ymin, xmax, ymax) tương thích chuẩn Ultralight)
+    - ultralight.pth (nếu cung cấp đường dẫn checkpoint)
+
+    Dữ liệu cũ chỉ được thay thế sau khi xử lý video thành công.
+    """
+    if not _valid_avatar_id(avatar_id):
+        raise ValueError("Avatar ID không hợp lệ.")
+
+    avatar_dir = os.path.join("data", "avatars", avatar_id)
+    video_path = os.path.abspath(video_path)
+
+    if not os.path.isfile(video_path):
+        raise FileNotFoundError(f"Không tìm thấy video: {video_path}")
+
+    target_size = int(img_size) if img_size and int(img_size) >= 168 else 168
+    os.makedirs(avatar_dir, exist_ok=True)
+
+    token = uuid.uuid4().hex
+    temp_frames = os.path.join(avatar_dir, f".frames_build_{token}")
+    temp_faces = os.path.join(avatar_dir, f".face_imgs_build_{token}")
+    temp_coords_json = os.path.join(avatar_dir, f".coords_build_{token}.json")
+    temp_coords_pkl = os.path.join(avatar_dir, f".coords_build_{token}.pkl")
+
+    frames_dir = os.path.join(avatar_dir, "frames")
+    face_imgs_dir = os.path.join(avatar_dir, "face_imgs")
+    coords_json_path = os.path.join(avatar_dir, "coords.json")
+    coords_pkl_path = os.path.join(avatar_dir, "coords.pkl")
+
+    old_frames = os.path.join(avatar_dir, f".frames_previous_{token}")
+    old_faces = os.path.join(avatar_dir, f".face_imgs_previous_{token}")
+    old_coords_json = os.path.join(avatar_dir, f".coords_previous_{token}.json")
+    old_coords_pkl = os.path.join(avatar_dir, f".coords_previous_{token}.pkl")
+
+    cap = None
+    backups = []
+    installed = []
+
+    try:
+        os.makedirs(temp_frames)
+        os.makedirs(temp_faces)
+
+        cap = cv2.VideoCapture(video_path)
+        if not cap.isOpened():
+            raise FileNotFoundError(f"Không mở được video: {video_path}")
+
+        landmark = _try_init_landmark()
+        cascade = _try_init_haar()
+
+        coords_xywh = []
+        coords_xyxy = []
+        last_box = None
+        idx = 0
+
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+
+            frame_path = os.path.join(temp_frames, f"{idx:05d}.jpg")
+            if not cv2.imwrite(frame_path, frame):
+                raise IOError(f"Không ghi được khung hình: {frame_path}")
+
+            box = _detect_face_box(frame, frame_path, landmark, cascade, last_box)
+            last_box = box
+            x, y, w, h = box
+
+            crop_img = frame[y : y + h, x : x + w]
+            if crop_img.size == 0:
+                crop_img = frame
+            face_resized = cv2.resize(
+                crop_img,
+                (target_size, target_size),
+                interpolation=cv2.INTER_AREA,
+            )
+            face_path = os.path.join(temp_faces, f"{idx:05d}.jpg")
+            if not cv2.imwrite(face_path, face_resized):
+                raise IOError(f"Không ghi được ảnh khuôn mặt: {face_path}")
+
+            coords_xywh.append([x, y, w, h])
+            coords_xyxy.append((x, y, x + w, y + h))
+            idx += 1
+
+        cap.release()
+        cap = None
+
+        if idx == 0:
+            raise ValueError("Video không có khung hình hợp lệ.")
+
+        with open(temp_coords_json, "w", encoding="utf-8") as f:
+            json.dump(coords_xywh, f)
+
+        with open(temp_coords_pkl, "wb") as f:
+            pickle.dump(coords_xyxy, f)
+
+        swap_items = [
+            (temp_frames, frames_dir, old_frames, True),
+            (temp_faces, face_imgs_dir, old_faces, True),
+            (temp_coords_json, coords_json_path, old_coords_json, False),
+            (temp_coords_pkl, coords_pkl_path, old_coords_pkl, False),
+        ]
+
+        for _, target_path, backup_path, is_dir in swap_items:
+            exists = os.path.isdir(target_path) if is_dir else os.path.isfile(target_path)
+            if exists:
+                os.replace(target_path, backup_path)
+                backups.append((target_path, backup_path, is_dir))
+
+        try:
+            for temp_path, target_path, _, is_dir in swap_items:
+                os.replace(temp_path, target_path)
+                installed.append((target_path, is_dir))
+        except Exception:
+            for target_path, is_dir in reversed(installed):
+                if is_dir and os.path.isdir(target_path):
+                    shutil.rmtree(target_path, ignore_errors=True)
+                elif not is_dir and os.path.isfile(target_path):
+                    os.remove(target_path)
+            for target_path, backup_path, is_dir in backups:
+                exists = os.path.isdir(backup_path) if is_dir else os.path.isfile(backup_path)
+                if exists and not os.path.exists(target_path):
+                    os.replace(backup_path, target_path)
+            raise
+
+        for _, backup_path, is_dir in backups:
+            if is_dir and os.path.isdir(backup_path):
+                shutil.rmtree(backup_path, ignore_errors=True)
+            elif not is_dir and os.path.isfile(backup_path):
+                os.remove(backup_path)
+
+        if checkpoint and os.path.isfile(checkpoint):
+            pth_path = os.path.join(avatar_dir, "ultralight.pth")
+            shutil.copy2(checkpoint, pth_path)
+
+        print(
+            f"Hoàn tất tạo avatar Ultralight '{avatar_id}': "
+            f"{idx} khung hình -> {frames_dir}"
+        )
+
+        return {
+            "avatar_id": avatar_id,
+            "model": "ultralight",
+            "frames": idx,
+            "frames_dir": frames_dir,
+            "face_imgs_dir": face_imgs_dir,
+            "coords_path": coords_json_path,
+            "coords_pkl_path": coords_pkl_path,
+            "img_size": target_size,
+        }
+
+    except Exception:
+        for target_path, backup_path, is_dir in backups:
+            exists = os.path.isdir(backup_path) if is_dir else os.path.isfile(backup_path)
+            if exists and not os.path.exists(target_path):
+                os.replace(backup_path, target_path)
+        raise
+
+    finally:
+        if cap is not None:
+            cap.release()
+        for temp_dir in (temp_frames, temp_faces):
+            if os.path.isdir(temp_dir):
+                shutil.rmtree(temp_dir, ignore_errors=True)
+        for temp_file in (temp_coords_json, temp_coords_pkl):
+            if os.path.isfile(temp_file):
+                os.remove(temp_file)
+
+
 if __name__ == "__main__":
-    avatar_path = f"./data/avatars/{args.avatar_id}"
-    full_imgs_path = f"{avatar_path}/full_imgs" 
-    face_imgs_path = f"{avatar_path}/face_imgs" 
-    coords_path = f"{avatar_path}/coords.pkl"
-    pth_path = f"{avatar_path}/ultralight.pth"
-    osmakedirs([avatar_path,full_imgs_path,face_imgs_path])
-    print(args)
+    parser = argparse.ArgumentParser(
+        description="Tạo dữ liệu Avatar Ultralight từ video nguồn",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument("--video_path", default="", type=str)
+    parser.add_argument("--img_size", default=168, type=int)
+    parser.add_argument("--checkpoint", type=str, default="")
+    parser.add_argument("--avatar_id", default="ultralight_avatar1", type=str)
+    args = parser.parse_args()
 
-    video2imgs(args.video_path, full_imgs_path, ext = 'png')
-    input_img_list = sorted(glob(os.path.join(full_imgs_path, '*.[jpJP][pnPN]*[gG]')))
-
-    #frames = read_imgs(input_img_list)
-    #face_det_results = face_detect(frames) 
-    coord_list = []
-    idx = 0
-    print(f"开始人脸检测")
-    landmark = Landmark()
-    target_size = args.img_size
-    for i in tqdm(range(len(input_img_list))):
-        img = cv2.imread(input_img_list[i])
-        lms, x1, y1 = landmark.detect(input_img_list[i])
-        xmin = lms[1][0]+x1
-        ymin = lms[52][1]+y1
-
-        xmax = lms[31][0]+x1
-        width = xmax - xmin
-        ymax = ymin + width
-        crop_img = img[ymin:ymax, xmin:xmax]
-        h, w = crop_img.shape[:2]
-        crop_img = cv2.resize(crop_img, (target_size, target_size), cv2.INTER_AREA)
-        # cv2.imwrite(f"{full_imgs_path}/{idx:08d}.png", img)
-        cv2.imwrite(f"{face_imgs_path}/{idx:08d}.png", crop_img)
-        coord_list.append((xmin, ymin, xmin+w, ymin+h))
-        idx = idx + 1
-
-    print(f"共检测到{idx}张人脸")
-	
-    print(f"写入数据到坐标文件:{coords_path}")
-    with open(coords_path, 'wb') as f:
-        pickle.dump(coord_list, f)
-    os.system(f"cp {args.checkpoint} {pth_path}")
+    generate_avatar(
+        video_path=args.video_path,
+        avatar_id=args.avatar_id,
+        img_size=args.img_size,
+        checkpoint=args.checkpoint,
+    )
