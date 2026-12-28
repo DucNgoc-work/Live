@@ -109,12 +109,13 @@ class AvatarAudioTrack(MediaStreamTrack):
             return False
         return True
 
-    def get_clock_window(self) -> tuple[np.ndarray, bool]:
+    def get_clock_window(self, lead_sec: float = 0.08) -> tuple[np.ndarray, bool]:
         if not self.is_clock_playing or self._clock_pcm is None:
             return np.zeros(19200, dtype=np.int16), False
 
+        # Căn tâm cửa sổ mel 200ms ([end - 200ms, end]) đúng thời điểm khung hình hiển thị trên màn hình (cur_sec + lead_sec)
         cur_sec = self._clock_offset_sec + (time.perf_counter() - self._clock_started_at) * self._clock_rate
-        end_idx = int((cur_sec + 0.13) * self.sample_rate)
+        end_idx = int((cur_sec + lead_sec + 0.10) * self.sample_rate)
         start_idx = end_idx - 19200
         pcm = self._clock_pcm
         n = pcm.size
@@ -128,9 +129,9 @@ class AvatarAudioTrack(MediaStreamTrack):
             out[dst_start:dst_end] = pcm[src_start:src_end]
         return out, True
 
-    def get_window_for_video(self, consume: bool = False, n_chunks: int = 2) -> tuple[np.ndarray, bool]:
+    def get_window_for_video(self, consume: bool = False, n_chunks: int = 2, lead_sec: float = 0.08) -> tuple[np.ndarray, bool]:
         if self._clock_pcm is not None and self.is_clock_playing:
-            return self.get_clock_window()
+            return self.get_clock_window(lead_sec=lead_sec)
 
         if consume and (time.time() - getattr(self, '_last_recv_ts', 0.0) > 0.5):
             steps = max(1, min(int(n_chunks), 8))
@@ -141,7 +142,8 @@ class AvatarAudioTrack(MediaStreamTrack):
                     c = np.zeros(self.samples_per_frame, dtype=np.int16)
                 self.latest_chunk = c
                 self._push_recent(c)
-        q_items = list(self.queue._queue)[:5]
+        ahead_chunks = max(5, min(14, int(round((lead_sec + 0.10) / 0.02))))
+        q_items = list(self.queue._queue)[:ahead_chunks]
         if q_items:
             ahead = np.concatenate(q_items)
             n = len(ahead)
@@ -203,11 +205,14 @@ class AvatarVideoTrack(VideoStreamTrack):
         self.model_name = model
         self.avatar = create_avatar(model=model, avatar_id=avatar_id, video_path=video_path)
         self._sent_first = False
+        self._avg_infer_sec = 0.065
 
     def next_synced_frame(self, consume_audio: bool = False, n_chunks: int = 2) -> np.ndarray:
+        t0 = time.perf_counter()
         if self.audio_track is not None:
+            lead = max(0.02, min(0.16, self._avg_infer_sec + 0.015))
             window, active_speech = self.audio_track.get_window_for_video(
-                consume=consume_audio, n_chunks=n_chunks
+                consume=consume_audio, n_chunks=n_chunks, lead_sec=lead
             )
         else:
             window, active_speech = None, False
@@ -215,6 +220,9 @@ class AvatarVideoTrack(VideoStreamTrack):
             frame = self.avatar.get_frame(window, force_lip=active_speech)
         except TypeError:
             frame = self.avatar.get_frame(window)
+        if active_speech:
+            elapsed = time.perf_counter() - t0
+            self._avg_infer_sec = 0.8 * self._avg_infer_sec + 0.2 * min(0.15, elapsed)
         return _prepare_frame(frame)
 
     async def recv(self):

@@ -15,6 +15,7 @@ class UltralightAvatar(BaseAvatar):
         super().__init__(avatar_id=avatar_id, video_path=video_path, model_name="ultralight", fps=fps, img_size=160)
         self.model = None
         self.audio_feat = None
+        self._prev_pred: np.ndarray | None = None
         self.load_model()
 
     def load_model(self):
@@ -29,7 +30,7 @@ class UltralightAvatar(BaseAvatar):
 
         if not ckpt_path:
             logger.warning(
-                f"Ultralight chưa có checkpoint nhân vật ({candidates[0]} hoặc {candidates[1]} hoặc {candidates[-1]}) -> dùng đồng bộ miệng nhẹ."
+                f"Ultralight chưa có checkpoint nhân vật ({candidates[0]} hoặc {candidates[1]}) -> chạy scripts/train_ultralight.py --avatar_id {self.avatar_id} trên GPU."
             )
             return
 
@@ -44,28 +45,37 @@ class UltralightAvatar(BaseAvatar):
             from avatars.ultralight.audio2feature import Audio2Feature
 
             state = torch.load(ckpt_path, map_location=self.device, weights_only=False)
-            if isinstance(state, dict) and "state_dict" in state:
-                state = state["state_dict"]
             if isinstance(state, dict):
+                if "state_dict" in state:
+                    state = state["state_dict"]
+                elif "model" in state and isinstance(state["model"], dict):
+                    state = state["model"]
                 state = {k.replace("module.", ""): v for k, v in state.items()}
 
             net = UltralightUNet(6, mode="hubert")
-            net.load_state_dict(state, strict=False)
+            missing, unexpected = net.load_state_dict(state, strict=False)
+            if missing or unexpected:
+                logger.warning(
+                    f"Ultralight load_state_dict chênh lệch key: missing={len(missing)}, unexpected={len(unexpected)}"
+                )
             self.model = net.to(self.device).eval()
-            self.audio_feat = Audio2Feature()
-            logger.info(f"Đã nạp Ultralight từ {ckpt_path} trên {self.device.upper()}")
+            self.audio_feat = Audio2Feature(model_path=hubert_dir)
+            logger.info(
+                f"Đã nạp Ultralight ({len(state)} tensors, missing={len(missing)}) từ {ckpt_path} trên {self.device.upper()}"
+            )
         except Exception as exc:
             logger.warning(f"Không nạp được Ultralight ({exc}) -> dùng đồng bộ miệng nhẹ.")
             self.model = None
 
     @torch.no_grad()
-    def get_frame(self, audio_chunk: np.ndarray | None = None) -> np.ndarray:
+    def get_frame(self, audio_chunk: np.ndarray | None = None, force_lip: bool = False) -> np.ndarray:
         idx, frame = self.next_base_frame()
         rms = self.update_audio_48k(audio_chunk)
 
         if self.model is None or self.audio_feat is None:
             return self._audio_reactive_mouth(frame, idx, rms)
-        if rms < 0.005:
+        if not force_lip and rms < 0.005:
+            self._prev_pred = None
             return frame
 
         try:
@@ -99,6 +109,11 @@ class UltralightAvatar(BaseAvatar):
             pred = self.model(img_t, aud_t)[0].detach().cpu().numpy()
             pred = np.clip(np.transpose(pred, (1, 2, 0)) * 255.0, 0, 255).astype(np.uint8)
             crop_168[4:164, 4:164] = pred
+
+            if self._prev_pred is not None and self._prev_pred.shape == crop_168.shape:
+                crop_168 = cv2.addWeighted(crop_168, 0.82, self._prev_pred, 0.18, 0)
+            self._prev_pred = crop_168.copy()
+
             return self._blend_lower_face(frame, crop_168, box)
         except Exception as exc:
             if not self._err_logged:

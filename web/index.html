@@ -392,7 +392,7 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
                 <div class="shop-buy-btn">Mua ngay</div>
               </div>
             </div>
-            <video id="avatarVideo" autoplay playsinline muted controls></video>
+            <video id="avatarVideo" autoplay playsinline controls></video>
             <img id="avatarFallback" style="display:none;width:100%;height:100%;object-fit:contain;background:#000;" alt="Live Avatar" />
           </div>
           <audio id="ttsAudio" controls autoplay style="width:100%;margin-top:10px;"></audio>
@@ -497,6 +497,11 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       const _ov = document.getElementById("livePausedOverlay");
       if (_ov) _ov.style.display = "none";
       setStatus(false, "Đang kết nối...");
+      if (window.LiveAudioController) window.LiveAudioController.unlockByGesture();
+      const staleAudio = document.getElementById("ttsAudio");
+      if (staleAudio) {
+        try { staleAudio.pause(); staleAudio.removeAttribute("src"); staleAudio.load(); } catch (_) {}
+      }
       if (pc) { pc.close(); pc = null; }
 
       try {
@@ -504,6 +509,12 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         const remoteStream = new MediaStream();
         const video = document.getElementById("avatarVideo");
         video.srcObject = remoteStream;
+        if (window.LiveAudioController) {
+          video.volume = window.LiveAudioController.getVolume();
+          video.muted = window.LiveAudioController.isEffectivelyMuted();
+        } else {
+          video.muted = false;
+        }
 
         pc.oniceconnectionstatechange = () => {
           addSubtitle("ICE state: " + pc.iceConnectionState);
@@ -514,8 +525,18 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         pc.ontrack = (evt) => {
           addSubtitle("Nhận track: " + evt.track.kind);
           remoteStream.addTrack(evt.track);
-          video.muted = true;
-          video.play().catch(() => {});
+          const ctrl = window.LiveAudioController;
+          video.volume = ctrl ? ctrl.getVolume() : 0.8;
+          video.muted = ctrl ? ctrl.isEffectivelyMuted() : false;
+          const p = video.play();
+          if (p && typeof p.catch === "function") {
+            p.catch(() => {
+              // Chỉ fallback tạm sang muted nếu trình duyệt chặn autoplay trước khi có click
+              video.muted = true;
+              video.play().catch(() => {});
+            });
+          }
+          if (ctrl) setTimeout(() => ctrl.apply(), 120);
         };
 
         pc.addTransceiver("video", { direction: "recvonly" });
@@ -606,10 +627,32 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       }
     }
 
-    async function sendTalk() {
+    function isWebRtcDirectAudioReady() {
       const vEl = document.getElementById("avatarVideo");
-      if (vEl && pc && (pc.connectionState === "connected" || pc.iceConnectionState === "connected")) {
-        vEl.muted = false;
+      const fbEl = document.getElementById("avatarFallback");
+      const fbVisible = Boolean(fbEl && fbEl.style.display !== "none");
+      const connected = Boolean(
+        pc && (
+          pc.connectionState === "connected" ||
+          pc.iceConnectionState === "connected" ||
+          pc.iceConnectionState === "completed"
+        )
+      );
+      const hasAudioTrack = Boolean(
+        vEl && vEl.srcObject && typeof vEl.srcObject.getAudioTracks === "function" &&
+        vEl.srcObject.getAudioTracks().length > 0
+      );
+      return connected && !fbVisible && hasAudioTrack && vEl.style.display !== "none";
+    }
+
+    async function sendTalk() {
+      if (window.LiveAudioController) window.LiveAudioController.unlockByGesture();
+      const vEl = document.getElementById("avatarVideo");
+      const directWebRtc = isWebRtcDirectAudioReady();
+      if (directWebRtc && vEl) {
+        const ctrl = window.LiveAudioController;
+        vEl.volume = ctrl ? ctrl.getVolume() : 0.8;
+        vEl.muted = ctrl ? ctrl.isEffectivelyMuted() : false;
         vEl.play().catch(() => {});
       }
       const text = document.getElementById("inputText").value.trim();
@@ -628,7 +671,15 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
           const res = await fetch("/human", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sessionid: sessionId, avatar_id: avatarId, voice, text, type: mode, interrupt, defer_play: true })
+            body: JSON.stringify({
+              sessionid: sessionId,
+              avatar_id: avatarId,
+              voice,
+              text,
+              type: mode,
+              interrupt,
+              defer_play: !directWebRtc
+            })
           });
           const data = await res.json();
           if (!res.ok) {
@@ -646,7 +697,15 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       const tag = (mode === "chat" ? "AI" : "TTS") + (usedEngine ? ` [${usedEngine}]` : "");
       addSubtitle(`${tag}: ${replyText}`);
 
-      // Nếu /human đã tổng hợp âm thanh khớp với WebRTC, phát trực tiếp nguồn đó (tránh tổng hợp lại 2 lần)
+      // Khi WebRTC đang kết nối trực tiếp: âm thanh phát thẳng qua track WebRTC trên <video>
+      if (directWebRtc) {
+        const audioEl = document.getElementById("ttsAudio");
+        if (audioEl) { try { audioEl.pause(); audioEl.removeAttribute("src"); } catch (_) {} }
+        if (window.LiveAudioController) window.LiveAudioController.apply();
+        return;
+      }
+
+      // Chế độ fallback (/video_feed): phát âm thanh qua <audio id="ttsAudio"> đồng bộ khẩu hình /sync
       if (serverAudioUrl) {
         playDirectAudioUrl(serverAudioUrl);
         return;
@@ -657,10 +716,12 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         window.playLiveTts(replyText, voice);
       } else {
         const audioEl = document.getElementById("ttsAudio");
-        const isWebRtcConnected = pc && (pc.connectionState === "connected" || pc.iceConnectionState === "connected") && (!document.getElementById("avatarFallback") || document.getElementById("avatarFallback").style.display === "none");
-        if (isWebRtcConnected) return;
         const url = "/api/tts_play?sessionid=" + encodeURIComponent(sessionId || "") + "&avatar_id=" + encodeURIComponent(avatarId) + "&text=" + encodeURIComponent(replyText) + "&voice=" + encodeURIComponent(voice) + "&t=" + Date.now();
-        if (audioEl) { audioEl.src = url; audioEl.play().catch(() => {}); }
+        if (audioEl) {
+          audioEl.src = url;
+          if (window.LiveAudioController) window.LiveAudioController.apply();
+          audioEl.play().catch(() => {});
+        }
       }
     }
 
@@ -700,12 +761,14 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     function playDirectAudioUrl(url) {
       const audioEl = document.getElementById("ttsAudio");
       const vEl = document.getElementById("avatarVideo");
+      const ctrl = window.LiveAudioController;
       if (!audioEl || !url) return;
       if (vEl) vEl.muted = true;
       audioEl.pause();
       audioEl.srcObject = null;
       audioEl.src = url;
-      audioEl.muted = false;
+      audioEl.volume = ctrl ? ctrl.getVolume() : 0.8;
+      audioEl.muted = ctrl ? ctrl.isEffectivelyMuted() : false;
       audioEl.load();
       audioEl.play().catch(() => {});
     }
@@ -724,17 +787,25 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       if (!sessionId) return alert("Hãy bấm 'Bắt đầu kết nối' trước!");
       const f = document.getElementById("audioFile").files[0];
       if (!f) return alert("Vui lòng chọn tệp âm thanh!");
+      if (window.LiveAudioController) window.LiveAudioController.unlockByGesture();
       const avatarId = (document.getElementById("avatarId") && document.getElementById("avatarId").value.trim()) || "chinh";
+      const directWebRtc = isWebRtcDirectAudioReady();
       const fd = new FormData();
       fd.append("sessionid", sessionId);
       fd.append("avatar_id", avatarId);
-      fd.append("defer_play", "1");
+      fd.append("defer_play", directWebRtc ? "0" : "1");
       fd.append("file", f);
       const res = await fetch("/humanaudio", { method: "POST", body: fd });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         addSubtitle(`Đang phát âm thanh (${f.name}, ${data.duration_sec || 0}s) khớp khẩu hình...`);
-        if (data.audio_url) playDirectAudioUrl(data.audio_url);
+        if (directWebRtc) {
+          const audioEl = document.getElementById("ttsAudio");
+          if (audioEl) { try { audioEl.pause(); audioEl.removeAttribute("src"); } catch (_) {} }
+          if (window.LiveAudioController) window.LiveAudioController.apply();
+        } else if (data.audio_url) {
+          playDirectAudioUrl(data.audio_url);
+        }
       } else {
         addSubtitle("Lỗi /humanaudio: " + (data.error || res.status));
       }
@@ -742,16 +813,24 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
 
     async function playAvatarRefAudio() {
       if (!sessionId) return alert("Hãy bấm 'Bắt đầu kết nối' trước!");
+      if (window.LiveAudioController) window.LiveAudioController.unlockByGesture();
       const avatarId = (document.getElementById("avatarId") && document.getElementById("avatarId").value.trim()) || "chinh";
+      const directWebRtc = isWebRtcDirectAudioReady();
       const res = await fetch("/humanaudio", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionid: sessionId, avatar_id: avatarId, use_ref: true, defer_play: true })
+        body: JSON.stringify({ sessionid: sessionId, avatar_id: avatarId, use_ref: true, defer_play: !directWebRtc })
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         addSubtitle(`Đang phát giọng gốc của '${avatarId}' (${data.duration_sec || 0}s) khớp khẩu hình...`);
-        if (data.audio_url) playDirectAudioUrl(data.audio_url);
+        if (directWebRtc) {
+          const audioEl = document.getElementById("ttsAudio");
+          if (audioEl) { try { audioEl.pause(); audioEl.removeAttribute("src"); } catch (_) {} }
+          if (window.LiveAudioController) window.LiveAudioController.apply();
+        } else if (data.audio_url) {
+          playDirectAudioUrl(data.audio_url);
+        }
       } else {
         addSubtitle("Không phát được giọng gốc: " + (data.error || res.status));
       }
@@ -1324,8 +1403,37 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
   const SVG_VOL_ON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1e293b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
   const SVG_VOL_OFF = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
 
+  const STORE_VOL = "lt_audio_volume";
+  const STORE_LAST_VOL = "lt_audio_last_volume";
+  const STORE_MUTED = "lt_audio_muted";
+  const loadNum = (k, def) => {
+    try {
+      const v = parseFloat(localStorage.getItem(k));
+      return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : def;
+    } catch (_) { return def; }
+  };
+  const loadBool = (k, def) => {
+    try {
+      const v = localStorage.getItem(k);
+      return v === null ? def : (v === "1" || v === "true");
+    } catch (_) { return def; }
+  };
+
   let isLive = false, els = {}, savedFeedSrc = "", liveSeconds = 0, timerId = null;
-  let playbackRate = 1.0, currentVolume = 0.8, isMuted = false, lastRefLang = null;
+  let playbackRate = 1.0, lastRefLang = null;
+  let currentVolume = loadNum(STORE_VOL, 0.8);
+  let lastNonZeroVolume = Math.max(0.05, loadNum(STORE_LAST_VOL, currentVolume > 0.01 ? currentVolume : 0.8));
+  let isMuted = loadBool(STORE_MUTED, false);
+  let gestureUnlocked = false;
+  let applyingAudio = false;
+
+  const persistAudioState = () => {
+    try {
+      localStorage.setItem(STORE_VOL, String(currentVolume));
+      localStorage.setItem(STORE_LAST_VOL, String(lastNonZeroVolume));
+      localStorage.setItem(STORE_MUTED, isMuted ? "1" : "0");
+    } catch (_) {}
+  };
 
   const getMediaElements = () => ({
     video: document.querySelector("video"),
@@ -1478,20 +1586,86 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
   };
 
   const applyAudioSettings = () => {
-    const { video, audio } = getMediaElements();
-    const effectiveMuted = isMuted || currentVolume === 0;
-    [video, audio].forEach(m => {
-      if (!m) return;
-      const ttsActive = audio && !audio.paused && !audio.ended && Boolean(audio.currentSrc || audio.src);
-      const keepVideoMuted = (m === video) && (ttsActive || video.paused || Boolean(audio && (audio.currentSrc || audio.src)));
-      try { m.volume = currentVolume; m.muted = keepVideoMuted ? true : effectiveMuted; } catch (_) {}
-    });
-    if (els.mute) els.mute.innerHTML = effectiveMuted ? SVG_VOL_OFF : SVG_VOL_ON;
-    if (els.volSlider) {
-      els.volSlider.value = effectiveMuted ? 0 : currentVolume;
-      const pct = Math.round((effectiveMuted ? 0 : currentVolume) * 100);
-      els.volSlider.style.background = `linear-gradient(to right, #2563eb ${pct}%, #cbd5e1 ${pct}%)`;
+    if (applyingAudio) return;
+    applyingAudio = true;
+    try {
+      const { video, audio } = getMediaElements();
+      const effectiveMuted = isMuted || currentVolume <= 0.001;
+      const effectiveVol = effectiveMuted ? 0 : currentVolume;
+      const ttsPlaying = Boolean(audio && !audio.paused && !audio.ended && (audio.currentSrc || audio.src));
+
+      if (audio) {
+        try {
+          audio.volume = currentVolume;
+          audio.muted = effectiveMuted;
+        } catch (_) {}
+      }
+      if (video) {
+        try {
+          video.volume = currentVolume;
+          // Tránh phát 2 nguồn cùng lúc khi ttsAudio fallback đang chạy; ngược lại đồng bộ trực tiếp với WebRTC <video>
+          const shouldMuteVideo = ttsPlaying ? true : effectiveMuted;
+          if (!video.paused || gestureUnlocked || shouldMuteVideo) {
+            video.muted = shouldMuteVideo;
+          }
+        } catch (_) {}
+      }
+      if (els.mute) {
+        els.mute.innerHTML = effectiveMuted ? SVG_VOL_OFF : SVG_VOL_ON;
+        els.mute.setAttribute("aria-pressed", effectiveMuted ? "true" : "false");
+      }
+      if (els.volSlider) {
+        els.volSlider.value = String(effectiveVol);
+        const pct = Math.round(effectiveVol * 100);
+        els.volSlider.style.background = `linear-gradient(to right, #2563eb ${pct}%, #cbd5e1 ${pct}%)`;
+        const pctEl = document.querySelector("#live-control-console .cc-vol-pct");
+        if (pctEl) pctEl.textContent = pct + "%";
+      }
+    } finally {
+      applyingAudio = false;
     }
+  };
+
+  const toggleAudioMute = () => {
+    gestureUnlocked = true;
+    const effectiveMuted = isMuted || currentVolume <= 0.001;
+    if (effectiveMuted) {
+      isMuted = false;
+      currentVolume = Math.max(0.05, lastNonZeroVolume || 0.8);
+    } else {
+      if (currentVolume > 0.001) lastNonZeroVolume = currentVolume;
+      isMuted = true;
+    }
+    persistAudioState();
+    applyAudioSettings();
+    const { video, audio } = getMediaElements();
+    const ttsPlaying = Boolean(audio && !audio.paused && !audio.ended && (audio.currentSrc || audio.src));
+    if (!isMuted && video && video.srcObject && !ttsPlaying) {
+      video.play().catch(() => {});
+    }
+  };
+
+  const setAudioVolume = (rawVal) => {
+    gestureUnlocked = true;
+    const val = Math.max(0, Math.min(1, parseFloat(rawVal) || 0));
+    currentVolume = val;
+    if (val > 0.001) {
+      lastNonZeroVolume = val;
+      isMuted = false;
+    } else {
+      isMuted = true;
+    }
+    persistAudioState();
+    applyAudioSettings();
+  };
+
+  window.LiveAudioController = {
+    unlockByGesture: () => { gestureUnlocked = true; },
+    isEffectivelyMuted: () => isMuted || currentVolume <= 0.001,
+    getVolume: () => currentVolume,
+    setVolume: setAudioVolume,
+    toggleMute: toggleAudioMute,
+    apply: applyAudioSettings
   };
 
   const startTimer = () => {
@@ -1579,12 +1753,17 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
   };
 
   const executeStart = () => {
+    gestureUnlocked = true;
     const { video, feedImg } = getMediaElements();
     if (feedImg && savedFeedSrc && !feedImg.getAttribute("src")) feedImg.src = savedFeedSrc;
     const startBtn = getNativeBtn(/bắt đầu kết nối|start|开始连接/i);
     if (startBtn) startBtn.click();
-    else if (video) video.play().catch(() => {});
-    setTimeout(syncState, 300); setTimeout(syncState, 1000);
+    else if (video) {
+      applyAudioSettings();
+      video.play().catch(() => {});
+    }
+    setTimeout(() => { applyAudioSettings(); syncState(); }, 300);
+    setTimeout(() => { applyAudioSettings(); syncState(); }, 1000);
   };
 
   const executeReconnect = () => { executeStop(); setTimeout(executeStart, 400); };
@@ -1676,11 +1855,32 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     };
 
     els.spd.onchange = () => applyPlaybackRate(els.spd.value);
-    els.mute.onclick = () => { isMuted = !isMuted; if (!isMuted && currentVolume === 0) currentVolume = 0.8; applyAudioSettings(); };
-    els.volSlider.oninput = () => { currentVolume = parseFloat(els.volSlider.value); isMuted = (currentVolume === 0); applyAudioSettings(); };
+    els.mute.onclick = () => toggleAudioMute();
+    els.volSlider.oninput = () => setAudioVolume(els.volSlider.value);
     els.chk.onchange = () => els.chk.checked ? executeStart() : executeStop();
     els.toggleBtn.onclick = () => isLive ? executeStop() : executeStart();
     els.reconnectBtn.onclick = executeReconnect;
+
+    // Giữ đồng bộ khi người dùng điều chỉnh nút loa/âm lượng trực tiếp trên thanh controls của <video>
+    if (video && !video.dataset.volBound) {
+      video.dataset.volBound = "1";
+      video.addEventListener("volumechange", () => {
+        if (applyingAudio) return;
+        const { audio: aEl } = getMediaElements();
+        const ttsPlaying = Boolean(aEl && !aEl.paused && !aEl.ended && (aEl.currentSrc || aEl.src));
+        if (ttsPlaying) return;
+        if (video.muted || video.volume <= 0.001) {
+          if (video.volume > 0.001) lastNonZeroVolume = video.volume;
+          isMuted = true;
+        } else {
+          currentVolume = video.volume;
+          lastNonZeroVolume = video.volume;
+          isMuted = false;
+        }
+        persistAudioState();
+        applyAudioSettings();
+      });
+    }
 
     const langSel = getLangSelect();
     if (langSel) {
@@ -1856,19 +2056,26 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
 
   async function setSoftLive(active) {
     softPaused = !active;
+    if (active && window.LiveAudioController) window.LiveAudioController.unlockByGesture();
 
-    // 1. Tắt/bật toàn bộ <video> và <audio> + track WebRTC
+    // 1. Tắt/bật track WebRTC và giữ nguyên cấu hình âm lượng/mute của người dùng
     document.querySelectorAll("video, audio").forEach((el) => {
       if (el.srcObject && typeof el.srcObject.getTracks === "function") {
         el.srcObject.getTracks().forEach((t) => (t.enabled = active));
       }
-      el.muted = !active;
-      if (active) {
-        el.play().catch(() => {});
-      } else {
-        el.pause();
+      if (!active) {
+        el.muted = true;
+        try { el.pause(); } catch (_) {}
       }
     });
+
+    if (active) {
+      if (window.LiveAudioController) window.LiveAudioController.apply();
+      const v = document.getElementById("avatarVideo");
+      if (v && (v.srcObject || v.currentSrc)) {
+        v.play().catch(() => {});
+      }
+    }
 
     // 2. Nếu khung hình là <img> (luồng MJPEG) thì ngắt tải frame ngầm khi tắt
     const liveImg = document.querySelector("img[alt*='Live'], img[id*='video']");
@@ -2221,8 +2428,9 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       lastBlobUrl = URL.createObjectURL(blob);
       audioEl.srcObject = null;
       audioEl.src = lastBlobUrl;
-      audioEl.muted = false;
-      audioEl.volume = Math.max(0.05, getCurrentVolume());
+      const ctrl = window.LiveAudioController;
+      audioEl.volume = ctrl ? ctrl.getVolume() : Math.max(0.05, getCurrentVolume());
+      audioEl.muted = ctrl ? ctrl.isEffectivelyMuted() : false;
       const spd = document.querySelector("#live-control-console .cc-speed-sel");
       if (spd) audioEl.playbackRate = parseFloat(spd.value) || 1.0;
       audioEl.load();
@@ -2268,6 +2476,10 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       volInput.insertAdjacentElement("afterend", pctEl);
     }
     const syncPct = () => {
+      if (window.LiveAudioController) {
+        window.LiveAudioController.apply();
+        return;
+      }
       if (!volInput || !pctEl) return;
       const max = parseFloat(volInput.max) || 1;
       const pct = Math.round((parseFloat(volInput.value) / max) * 100);
@@ -2277,6 +2489,7 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     syncPct();
 
     playBtn.addEventListener("click", async () => {
+      if (window.LiveAudioController) window.LiveAudioController.unlockByGesture();
       if (usingSpeechFallback && "speechSynthesis" in window && window.speechSynthesis.speaking) {
         stopSpeechFallback();
         setStatus("paused", "Đã dừng phát. Bấm nút Play để nghe lại.");
@@ -2300,8 +2513,11 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
 
       if (audioEl.paused) {
         try {
-          audioEl.muted = false;
-          if (audioEl.volume === 0) audioEl.volume = 0.8;
+          if (window.LiveAudioController && window.LiveAudioController.isEffectivelyMuted()) {
+            window.LiveAudioController.toggleMute();
+          } else if (window.LiveAudioController) {
+            window.LiveAudioController.apply();
+          }
           const videoEl = getVideo();
           if (videoEl) videoEl.muted = true;
           await audioEl.play();
@@ -2317,21 +2533,16 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
 
     if (volInput) {
       volInput.addEventListener("input", () => {
-        syncPct();
-        if (audioEl.volume > 0 && audioEl.paused && hasSource(audioEl)) {
-          audioEl.muted = false;
-          audioEl.play().catch(() => {});
-        }
+        if (window.LiveAudioController) window.LiveAudioController.setVolume(volInput.value);
+        else syncPct();
       });
     }
 
     if (muteBtn) {
       muteBtn.addEventListener("click", () => {
         setTimeout(() => {
-          syncPct();
-          if (!audioEl.muted && audioEl.paused && hasSource(audioEl)) {
-            audioEl.play().catch(() => {});
-          }
+          if (window.LiveAudioController) window.LiveAudioController.apply();
+          else syncPct();
         }, 0);
       });
     }

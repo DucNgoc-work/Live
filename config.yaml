@@ -20,11 +20,12 @@ avatar:
   fps: 25
   img_size: 96
   batch_size: 16
-  device: "cpu"
+  device: "auto"
+  face_enhance: "none" # "none" | "auto" (GFPGAN khi có GPU + models/gfpgan/GFPGANv1.4.pth) | "gfpgan"
 
 tts:
-  engine: "xtts"
-  voice: "data/avatars/phuongloan/ref.wav"
+  engine: "edgetts"
+  voice: "vi-VN-HoaiMyNeural"
   fallback_voices:
     - "vi-VN-NamMinhNeural"
   sample_rate: 16000

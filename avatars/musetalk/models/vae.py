@@ -31,6 +31,7 @@ class VAE():
             self._use_float16 = True
         else:
             self._use_float16 = False
+        self.vae.eval()
 
         self.scaling_factor = self.vae.config.scaling_factor
         self.transform = transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5])

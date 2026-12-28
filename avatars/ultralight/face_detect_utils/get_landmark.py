@@ -69,14 +69,17 @@ def face_det(img, model):
 
 class Landmark:
     def __init__(self):
-        
+        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         with open('./avatars/ultralight/face_detect_utils/mean_face.txt', 'r') as f_mean_face:
             mean_face = f_mean_face.read()
         self.mean_face = np.asarray(mean_face.split(' '), dtype=np.float32)
         self.det_net = SCRFD('./models/scrfd_2.5g_kps.onnx', confThreshold=0.1, nmsThreshold=0.5)
 
-        checkpoint = torch.load('./models/checkpoint_epoch_335.pth.tar', map_location='cpu')
-        self.pfld_backbone = PFLDInference()
+        try:
+            checkpoint = torch.load('./models/checkpoint_epoch_335.pth.tar', map_location=self.device, weights_only=False)
+        except TypeError:
+            checkpoint = torch.load('./models/checkpoint_epoch_335.pth.tar', map_location=self.device)
+        self.pfld_backbone = PFLDInference().to(self.device)
         self.pfld_backbone.load_state_dict(checkpoint['pfld_backbone'])
         self.pfld_backbone.eval()
 
@@ -94,7 +97,7 @@ class Landmark:
         input = cv2.resize(cropped, (192, 192))
         input = np.asarray(input, dtype=np.float32) / 255.0
         input = input.transpose(2, 0, 1)
-        input = torch.from_numpy(input)[None]
+        input = torch.from_numpy(input)[None].to(self.device)
 
         with torch.no_grad():
             landmarks = self.pfld_backbone(input)

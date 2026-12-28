@@ -15,11 +15,11 @@ class Audio2Feature():
     def __init__(self, 
                  whisper_model_type="tiny",
                  model_path="./models/whisper"):
-        # self.whisper_model_type = whisper_model_type
-        # self.model = load_model(model_path) #
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.weight_dtype = torch.float16 if torch.cuda.is_available() else torch.float32
         self.feature_extractor = AutoFeatureExtractor.from_pretrained(model_path)
         self.whisper = WhisperModel.from_pretrained(model_path)
-        self.whisper = self.whisper.to(device=device, dtype=weight_dtype).eval()
+        self.whisper = self.whisper.to(device=self.device, dtype=self.weight_dtype).eval()
         self.whisper.requires_grad_(False)
 
     def get_sliced_feature(self,
@@ -103,18 +103,17 @@ class Audio2Feature():
             i += 1
         return whisper_chunks
     
+    @torch.no_grad()
     def audio2feat(self, wav_data): #, weight_dtype=None
         input_feature = self.feature_extractor(
             wav_data,
             return_tensors="pt",
             sampling_rate=16000
         ).input_features
-        input_feature = input_feature.to(device).to(weight_dtype)
+        input_feature = input_feature.to(self.device).to(self.weight_dtype)
         whisper_feature = self.whisper.encoder(input_feature, output_hidden_states=True).hidden_states
-        #print(f"input_feature shape:{input_feature.shape}, whisper_feature shape:{whisper_feature[0].shape}, whisper_feature len:{len(whisper_feature)}")
         whisper_feature = torch.stack(whisper_feature, dim=2)
-        #print(f"stacked whisper_feature shape:{whisper_feature.shape}")
-        return whisper_feature.squeeze(0).cpu().numpy()
+        return whisper_feature.squeeze(0).float().cpu().numpy()
 
     # def audio2feat(self,audio_path):
     #     # get the sample rate of the audio

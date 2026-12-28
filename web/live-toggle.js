@@ -54,8 +54,37 @@
   const SVG_VOL_ON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1e293b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
   const SVG_VOL_OFF = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
 
+  const STORE_VOL = "lt_audio_volume";
+  const STORE_LAST_VOL = "lt_audio_last_volume";
+  const STORE_MUTED = "lt_audio_muted";
+  const loadNum = (k, def) => {
+    try {
+      const v = parseFloat(localStorage.getItem(k));
+      return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : def;
+    } catch (_) { return def; }
+  };
+  const loadBool = (k, def) => {
+    try {
+      const v = localStorage.getItem(k);
+      return v === null ? def : (v === "1" || v === "true");
+    } catch (_) { return def; }
+  };
+
   let isLive = false, els = {}, savedFeedSrc = "", liveSeconds = 0, timerId = null;
-  let playbackRate = 1.0, currentVolume = 0.8, isMuted = false, lastRefLang = null;
+  let playbackRate = 1.0, lastRefLang = null;
+  let currentVolume = loadNum(STORE_VOL, 0.8);
+  let lastNonZeroVolume = Math.max(0.05, loadNum(STORE_LAST_VOL, currentVolume > 0.01 ? currentVolume : 0.8));
+  let isMuted = loadBool(STORE_MUTED, false);
+  let gestureUnlocked = false;
+  let applyingAudio = false;
+
+  const persistAudioState = () => {
+    try {
+      localStorage.setItem(STORE_VOL, String(currentVolume));
+      localStorage.setItem(STORE_LAST_VOL, String(lastNonZeroVolume));
+      localStorage.setItem(STORE_MUTED, isMuted ? "1" : "0");
+    } catch (_) {}
+  };
 
   const getMediaElements = () => ({
     video: document.querySelector("video"),
@@ -208,19 +237,85 @@
   };
 
   const applyAudioSettings = () => {
-    const { video, audio } = getMediaElements();
-    const effectiveMuted = isMuted || currentVolume === 0;
-    [video, audio].forEach(m => {
-      if (!m) return;
-      const keepVideoMuted = (m === video) && (video.paused || Boolean(audio && (audio.currentSrc || audio.src)));
-      try { m.volume = currentVolume; m.muted = keepVideoMuted ? true : effectiveMuted; } catch (_) {}
-    });
-    if (els.mute) els.mute.innerHTML = effectiveMuted ? SVG_VOL_OFF : SVG_VOL_ON;
-    if (els.volSlider) {
-      els.volSlider.value = effectiveMuted ? 0 : currentVolume;
-      const pct = Math.round((effectiveMuted ? 0 : currentVolume) * 100);
-      els.volSlider.style.background = `linear-gradient(to right, #2563eb ${pct}%, #cbd5e1 ${pct}%)`;
+    if (applyingAudio) return;
+    applyingAudio = true;
+    try {
+      const { video, audio } = getMediaElements();
+      const effectiveMuted = isMuted || currentVolume <= 0.001;
+      const effectiveVol = effectiveMuted ? 0 : currentVolume;
+      const ttsPlaying = Boolean(audio && !audio.paused && !audio.ended && (audio.currentSrc || audio.src));
+
+      if (audio) {
+        try {
+          audio.volume = currentVolume;
+          audio.muted = effectiveMuted;
+        } catch (_) {}
+      }
+      if (video) {
+        try {
+          video.volume = currentVolume;
+          const shouldMuteVideo = ttsPlaying ? true : effectiveMuted;
+          if (!video.paused || gestureUnlocked || shouldMuteVideo) {
+            video.muted = shouldMuteVideo;
+          }
+        } catch (_) {}
+      }
+      if (els.mute) {
+        els.mute.innerHTML = effectiveMuted ? SVG_VOL_OFF : SVG_VOL_ON;
+        els.mute.setAttribute("aria-pressed", effectiveMuted ? "true" : "false");
+      }
+      if (els.volSlider) {
+        els.volSlider.value = String(effectiveVol);
+        const pct = Math.round(effectiveVol * 100);
+        els.volSlider.style.background = `linear-gradient(to right, #2563eb ${pct}%, #cbd5e1 ${pct}%)`;
+        const pctEl = document.querySelector("#live-control-console .cc-vol-pct");
+        if (pctEl) pctEl.textContent = pct + "%";
+      }
+    } finally {
+      applyingAudio = false;
     }
+  };
+
+  const toggleAudioMute = () => {
+    gestureUnlocked = true;
+    const effectiveMuted = isMuted || currentVolume <= 0.001;
+    if (effectiveMuted) {
+      isMuted = false;
+      currentVolume = Math.max(0.05, lastNonZeroVolume || 0.8);
+    } else {
+      if (currentVolume > 0.001) lastNonZeroVolume = currentVolume;
+      isMuted = true;
+    }
+    persistAudioState();
+    applyAudioSettings();
+    const { video, audio } = getMediaElements();
+    const ttsPlaying = Boolean(audio && !audio.paused && !audio.ended && (audio.currentSrc || audio.src));
+    if (!isMuted && video && video.srcObject && !ttsPlaying) {
+      video.play().catch(() => {});
+    }
+  };
+
+  const setAudioVolume = (rawVal) => {
+    gestureUnlocked = true;
+    const val = Math.max(0, Math.min(1, parseFloat(rawVal) || 0));
+    currentVolume = val;
+    if (val > 0.001) {
+      lastNonZeroVolume = val;
+      isMuted = false;
+    } else {
+      isMuted = true;
+    }
+    persistAudioState();
+    applyAudioSettings();
+  };
+
+  window.LiveAudioController = {
+    unlockByGesture: () => { gestureUnlocked = true; },
+    isEffectivelyMuted: () => isMuted || currentVolume <= 0.001,
+    getVolume: () => currentVolume,
+    setVolume: setAudioVolume,
+    toggleMute: toggleAudioMute,
+    apply: applyAudioSettings
   };
 
   const startTimer = () => {
@@ -294,12 +389,17 @@
   };
 
   const executeStart = () => {
+    gestureUnlocked = true;
     const { video, feedImg } = getMediaElements();
     if (feedImg && savedFeedSrc && !feedImg.getAttribute("src")) feedImg.src = savedFeedSrc;
     const startBtn = getNativeBtn(/bắt đầu kết nối|start|开始连接/i);
     if (startBtn) startBtn.click();
-    else if (video) video.play().catch(() => {});
-    setTimeout(syncState, 300); setTimeout(syncState, 1000);
+    else if (video) {
+      applyAudioSettings();
+      video.play().catch(() => {});
+    }
+    setTimeout(() => { applyAudioSettings(); syncState(); }, 300);
+    setTimeout(() => { applyAudioSettings(); syncState(); }, 1000);
   };
 
   const executeReconnect = () => { executeStop(); setTimeout(executeStart, 400); };
@@ -391,11 +491,31 @@
     };
 
     els.spd.onchange = () => applyPlaybackRate(els.spd.value);
-    els.mute.onclick = () => { isMuted = !isMuted; if (!isMuted && currentVolume === 0) currentVolume = 0.8; applyAudioSettings(); };
-    els.volSlider.oninput = () => { currentVolume = parseFloat(els.volSlider.value); isMuted = (currentVolume === 0); applyAudioSettings(); };
+    els.mute.onclick = () => toggleAudioMute();
+    els.volSlider.oninput = () => setAudioVolume(els.volSlider.value);
     els.chk.onchange = () => els.chk.checked ? executeStart() : executeStop();
     els.toggleBtn.onclick = () => isLive ? executeStop() : executeStart();
     els.reconnectBtn.onclick = executeReconnect;
+
+    if (video && !video.dataset.volBound) {
+      video.dataset.volBound = "1";
+      video.addEventListener("volumechange", () => {
+        if (applyingAudio) return;
+        const { audio: aEl } = getMediaElements();
+        const ttsPlaying = Boolean(aEl && !aEl.paused && !aEl.ended && (aEl.currentSrc || aEl.src));
+        if (ttsPlaying) return;
+        if (video.muted || video.volume <= 0.001) {
+          if (video.volume > 0.001) lastNonZeroVolume = video.volume;
+          isMuted = true;
+        } else {
+          currentVolume = video.volume;
+          lastNonZeroVolume = video.volume;
+          isMuted = false;
+        }
+        persistAudioState();
+        applyAudioSettings();
+      });
+    }
 
     const langSel = getLangSelect();
     if (langSel) {

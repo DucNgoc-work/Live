@@ -19,6 +19,7 @@ class Wav2Lip(nn.Module):
                 Conv2d(32, 64, kernel_size=3, stride=2, padding=1),
                 Conv2d(64, 64, kernel_size=3, stride=1, padding=1, residual=True),
                 Conv2d(64, 64, kernel_size=3, stride=1, padding=1, residual=True),
+                Conv2d(64, 64, kernel_size=3, stride=1, padding=1, residual=True),
             ),
             nn.Sequential(
                 Conv2d(64, 128, kernel_size=3, stride=2, padding=1),
@@ -60,7 +61,6 @@ class Wav2Lip(nn.Module):
             nn.Sequential(Conv2d(512, 512, kernel_size=1, stride=1, padding=0)),
             nn.Sequential(
                 Conv2dTranspose(1024, 512, kernel_size=3, stride=1, padding=0),
-                Conv2d(512, 512, kernel_size=3, stride=1, padding=1, residual=True),
                 Conv2d(512, 512, kernel_size=3, stride=1, padding=1, residual=True),
             ),
             nn.Sequential(
@@ -134,10 +134,13 @@ def load_wav2lip_checkpoint(checkpoint_path, device="cpu"):
     import torch
 
     model = Wav2Lip()
-    checkpoint = torch.load(checkpoint_path, map_location=device)
+    try:
+        checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    except TypeError:
+        checkpoint = torch.load(checkpoint_path, map_location=device)
     state_dict = checkpoint.get("state_dict", checkpoint) if isinstance(checkpoint, dict) else checkpoint
     new_state_dict = {k.replace("module.", ""): v for k, v in state_dict.items()}
-    model.load_state_dict(new_state_dict, strict=False)
+    model.load_state_dict(new_state_dict, strict=True)
     model = model.to(device)
     model.eval()
     return model

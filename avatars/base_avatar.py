@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 from utils.device import get_device
 from utils.logger import get_logger
+from avatars.face_enhancer import enhance_face_roi
 
 logger = get_logger("BaseAvatar")
 
@@ -135,50 +136,74 @@ class BaseAvatar(ABC):
         if audio_window_48k is None or len(audio_window_48k) == 0:
             self.audio_16k[:] = 0.0
             return 0.0
-        arr = np.asarray(audio_window_48k, dtype=np.float32).reshape(-1)
-        if np.max(np.abs(arr)) > 1.5:
-            arr = arr / 32768.0
+        raw = np.asarray(audio_window_48k).reshape(-1)
+        if np.issubdtype(raw.dtype, np.integer):
+            arr = raw.astype(np.float32) / 32768.0
+        else:
+            arr = raw.astype(np.float32)
+            if arr.size and np.max(np.abs(arr)) > 1.5:
+                arr = arr / 32768.0
         n = (len(arr) // 3) * 3
         pcm_16k = arr[:n].reshape(-1, 3).mean(axis=1) if n >= 3 else np.zeros(320, dtype=np.float32)
         if len(pcm_16k) >= len(self.audio_16k):
             self.audio_16k = pcm_16k[-len(self.audio_16k):].astype(np.float32)
         else:
             self.audio_16k = np.concatenate([self.audio_16k[len(pcm_16k):], pcm_16k]).astype(np.float32)
-        tail = self.audio_16k[-960:]
+        # Đo RMS trên cửa sổ 200ms cuối (khớp chính xác đoạn mel[:, -16:] của Wav2Lip)
+        tail = self.audio_16k[-3200:]
         return float(np.sqrt(np.mean(tail ** 2)))
 
     def _blend_lower_face(self, frame: np.ndarray, pred_face: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray:
         y1, y2, x1, x2 = box
         fh, fw = y2 - y1, x2 - x1
         roi = frame[y1:y2, x1:x2]
-        resized = cv2.resize(pred_face, (fw, fh), interpolation=cv2.INTER_LANCZOS4)
+        src_h = int(pred_face.shape[0]) if pred_face is not None else 96
 
-        try:
-            roi_lab = cv2.cvtColor(roi, cv2.COLOR_BGR2LAB).astype(np.float32)
-            res_lab = cv2.cvtColor(resized, cv2.COLOR_BGR2LAB).astype(np.float32)
-            y_half = int(fh * 0.50)
-            for c in range(3):
-                r_m = roi_lab[y_half:, :, c].mean()
-                r_s = roi_lab[y_half:, :, c].std() + 1e-5
-                p_m = res_lab[y_half:, :, c].mean()
-                p_s = res_lab[y_half:, :, c].std() + 1e-5
-                res_lab[:, :, c] = (res_lab[:, :, c] - p_m) * np.clip(r_s / p_s, 0.88, 1.15) + r_m
-            resized = cv2.cvtColor(np.clip(res_lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
-        except Exception:
-            pass
+        # 1. Phóng to sắc nét bằng INTER_LANCZOS4 (+ tùy chọn GFPGAN trên GPU nếu cấu hình)
+        resized_u8 = cv2.resize(pred_face, (fw, fh), interpolation=cv2.INTER_LANCZOS4)
+        resized_u8 = enhance_face_roi(resized_u8)
+        resized = resized_u8.astype(np.float32)
 
-        blur1 = cv2.GaussianBlur(resized, (0, 0), 1.0)
-        sharp = cv2.addWeighted(resized, 1.55, blur1, -0.55, 0)
-        blur2 = cv2.GaussianBlur(sharp, (0, 0), 2.0)
-        sharp = cv2.addWeighted(sharp, 1.18, blur2, -0.18, 0)
+        # 2. Khử ám tím (magenta) đặc trưng của Wav2Lip trong khoang miệng tối (khi B > G và R > G)
+        b, g, r = resized[:, :, 0], resized[:, :, 1], resized[:, :, 2]
+        magenta = np.maximum(0.0, np.minimum(b, r) - g)
+        w_mag = np.clip((magenta - 2.0) / 12.0, 0.0, 1.0)
+        resized[:, :, 0] = np.clip(b - magenta * (0.95 * w_mag), 0, 255)
+        resized[:, :, 2] = np.clip(r - magenta * (0.35 * w_mag), 0, 255)
 
-        # Mặt nạ elip ôm trọn 2 khóe miệng + chuyển động cằm (bảo vệ mũi và 2 má nét gốc)
+        # 3. Cân sáng nhẹ theo vùng da ngoài (bỏ qua khoang miệng tối để giữ màu môi/răng tự nhiên)
+        y_half = int(fh * 0.54)
+        roi_y = 0.114 * roi[y_half:, :, 0] + 0.587 * roi[y_half:, :, 1] + 0.299 * roi[y_half:, :, 2]
+        res_y = 0.114 * resized[y_half:, :, 0] + 0.587 * resized[y_half:, :, 1] + 0.299 * resized[y_half:, :, 2]
+        skin_r = roi_y[roi_y > 85]
+        skin_p = res_y[res_y > 85]
+        if skin_r.size > 50 and skin_p.size > 50:
+            gain = float(np.clip(skin_r.mean() / (skin_p.mean() + 1e-5), 0.93, 1.07))
+            resized = np.clip(resized * gain, 0, 255)
+
+        # 4. Làm nét trên kênh độ sáng Y (YCrCb Unsharp Mask) -> sắc nét môi/răng, không viền sai màu
+        ycrcb = cv2.cvtColor(resized.astype(np.uint8), cv2.COLOR_BGR2YCrCb)
+        y_ch = ycrcb[:, :, 0].astype(np.float32)
+        if src_h <= 128:
+            # Wav2Lip 96x96: làm nét 2 tầng vừa phải trên kênh Y để bù độ phân giải thấp
+            blur1 = cv2.GaussianBlur(y_ch, (0, 0), 1.0)
+            y_sharp = y_ch + 0.58 * (y_ch - blur1)
+            blur2 = cv2.GaussianBlur(y_sharp, (0, 0), 2.0)
+            y_sharp = y_sharp + 0.18 * (y_sharp - blur2)
+        else:
+            # MuseTalk 256x256 / Ultralight 168x168: làm nét nhẹ giữ độ tự nhiên
+            blur1 = cv2.GaussianBlur(y_ch, (0, 0), 1.0)
+            y_sharp = y_ch + 0.22 * (y_ch - blur1)
+        ycrcb[:, :, 0] = np.clip(y_sharp, 0, 255).astype(np.uint8)
+        sharp = cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2BGR)
+
+        # 5. Mặt nạ elip gọn sát vùng miệng dưới và cằm (bảo vệ 100% độ nét gốc của mũi và 2 má)
         mask = np.zeros((fh, fw), dtype=np.float32)
-        cx, cy = int(fw * 0.50), int(fh * 0.76)
-        ax, ay = max(4, int(fw * 0.36)), max(4, int(fh * 0.21))
+        cx, cy = int(fw * 0.50), int(fh * 0.77)
+        ax, ay = max(4, int(fw * 0.30)), max(4, int(fh * 0.19))
         cv2.ellipse(mask, (cx, cy), (ax, ay), 0, 0, 360, 1.0, -1)
-        mask[:int(fh * 0.53), :] = 0.0
-        k = max(5, (min(fh, fw) // 9) | 1)
+        mask[:int(fh * 0.57), :] = 0.0
+        k = max(5, (min(fh, fw) // 13) | 1)
         mask = cv2.GaussianBlur(mask, (k, k), 0)[..., None]
 
         blended = sharp.astype(np.float32) * mask + roi.astype(np.float32) * (1.0 - mask)

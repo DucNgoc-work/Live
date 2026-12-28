@@ -15,7 +15,18 @@ Pillow>=10.0.0
 tqdm>=4.66.0
 resampy>=0.4.3
 openai>=1.30.0
+# PyTorch (trên máy GPU NVIDIA hãy cài bản CUDA bằng scripts/setup_cuda.ps1 hoặc:
+#   pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124)
 torch>=2.1.0
 torchvision>=0.16.0
 torchaudio>=2.1.0
+# MuseTalk (VAE + UNet + Whisper) & Ultralight (HuBERT + ONNX)
+diffusers>=0.30.0
+transformers>=4.44.0
+accelerate>=0.33.0
+einops>=0.7.0
+omegaconf>=2.3.0
+safetensors>=0.4.0
+huggingface-hub>=0.24.0
+onnxruntime>=1.18.0
 pyvirtualcam>=0.11.0

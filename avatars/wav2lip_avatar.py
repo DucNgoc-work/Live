@@ -29,9 +29,13 @@ class Wav2LipAvatar(BaseAvatar):
             state = ckpt.get("state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
             clean_state = {k.replace("module.", ""): v for k, v in state.items()}
             model = Wav2Lip()
-            model.load_state_dict(clean_state, strict=False)
+            missing, unexpected = model.load_state_dict(clean_state, strict=False)
+            if missing or unexpected:
+                logger.warning(f"Wav2Lip load_state_dict chênh lệch key: missing={len(missing)}, unexpected={len(unexpected)}")
             self.model = model.to(self.device).eval()
-            logger.info(f"Đã nạp Wav2Lip thành công từ {self.checkpoint_path} trên {self.device.upper()}")
+            logger.info(
+                f"Đã nạp Wav2Lip chuẩn ({len(clean_state)} tensors, missing={len(missing)}) từ {self.checkpoint_path} trên {self.device.upper()}"
+            )
         except Exception as exc:
             logger.error(f"Lỗi nạp Wav2Lip ({self.checkpoint_path}): {exc}")
             self.model = None
