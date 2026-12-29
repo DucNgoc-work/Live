@@ -187,44 +187,47 @@ class BaseAvatar(ABC):
             ]
 
     def next_base_frame(self) -> tuple[int, np.ndarray]:
-        """Phát tuần tự đủ chu kỳ khung hình theo gesture_speed (nội suy tuyến tính khi lẻ) kèm cross-fade 8 frame ở 2 đầu quay vòng."""
+        """Phát tuần tự trong vùng cử chỉ tự nhiên (cắt 2 đầu tĩnh khi n>=150), giữ liên tục _frame_pos + cross-fade 8 frame."""
         n = len(self.frames)
         if n <= 1:
             return 0, self.frames[0].copy()
 
-        pos = float(max(0.0, min(float(n - 1), getattr(self, "_frame_pos", float(self.index)))))
+        win_start = 25 if n >= 150 else 0
+        win_end = (n - 26) if n >= 150 else (n - 1)
+        pos = float(max(float(win_start), min(float(win_end), getattr(self, "_frame_pos", float(max(win_start, self.index))))))
         idx0 = int(np.floor(pos))
-        idx1 = min(n - 1, idx0 + 1)
+        idx1 = min(win_end, idx0 + 1)
         frac = pos - float(idx0)
         if frac > 0.005 and idx1 != idx0:
             frame = cv2.addWeighted(self.frames[idx0], 1.0 - frac, self.frames[idx1], frac, 0)
         else:
             frame = self.frames[idx0].copy()
 
-        idx = max(0, min(n - 1, int(round(pos))))
-        if n > 20:
+        idx = max(win_start, min(win_end, int(round(pos))))
+        span = win_end - win_start + 1
+        if span > 24:
             fade_n = 8
-            if idx >= n - fade_n:
-                w = float(idx - (n - fade_n)) / float(fade_n)
-                partner_idx = max(0, (n - 1) - idx)
+            if idx >= win_end - fade_n + 1:
+                w = float(idx - (win_end - fade_n)) / float(fade_n)
+                partner_idx = max(win_start, win_end - (idx - (win_end - fade_n)))
                 frame = cv2.addWeighted(frame, 1.0 - 0.35 * w, self.frames[partner_idx], 0.35 * w, 0)
-            elif idx < fade_n and self.direction == -1:
-                w = float(fade_n - idx) / float(fade_n)
-                partner_idx = min(n - 1, fade_n + idx)
+            elif idx < win_start + fade_n and self.direction == -1:
+                w = float((win_start + fade_n) - idx) / float(fade_n)
+                partner_idx = min(win_end, win_start + fade_n + (idx - win_start))
                 frame = cv2.addWeighted(frame, 1.0 - 0.35 * w, self.frames[partner_idx], 0.35 * w, 0)
 
         step = max(0, int(getattr(self, "motion_stride", 1)))
         if step > 0:
             g_speed = float(get_gesture_speed())
             pos += float(self.direction) * float(step) * g_speed
-            if pos >= float(n - 1):
-                pos = float(n - 1)
+            if pos >= float(win_end):
+                pos = float(win_end)
                 self.direction = -1
-            elif pos <= 0.0:
-                pos = 0.0
+            elif pos <= float(win_start):
+                pos = float(win_start)
                 self.direction = 1
             self._frame_pos = pos
-            self.index = max(0, min(n - 1, int(round(pos))))
+            self.index = max(win_start, min(win_end, int(round(pos))))
         return idx, frame
 
     def set_audiotype(self, audiotype: int = 1):
@@ -313,11 +316,55 @@ class BaseAvatar(ABC):
         )
 
     def _ensure_idle_closed_frames(self, count: int = 24) -> None:
-        """Giữ tương thích tên hàm cũ: chọn trực tiếp khung gốc sắc nét thay vì render AI mờ."""
-        self._select_natural_closed_idle_frames(count=count)
+        """Tạo sẵn vòng lặp idle ngậm miệng tự nhiên bằng tín hiệu âm thanh im lặng (zeros) qua model nếu khả dụng."""
+        if self._idle_closed_frames:
+            return
+        self._select_natural_closed_idle_frames(count=max(24, int(count)))
+        if getattr(self, "model", None) is None or not callable(getattr(self, "render_muxed_frames", None)):
+            return
+        if self._building_idle:
+            return
+        self._building_idle = True
+        saved_idx, saved_pos, saved_dir = self.index, self._frame_pos, self.direction
+        try:
+            src_indices = list(self._idle_closed_indices[: max(12, min(24, int(count)))])
+            if not src_indices:
+                return
+            self.index = src_indices[0]
+            self._frame_pos = float(src_indices[0])
+            self.direction = 1
+            n_idle = len(src_indices)
+            silence_48k = np.zeros(int(round(n_idle * 48000.0 / float(max(1, self.fps)))), dtype=np.int16)
+            res = self.render_muxed_frames(silence_48k, n_frames=n_idle, fps=self.fps, offset_frames=0, batch_size=4)
+            frames = res[0] if isinstance(res, tuple) else res
+            if frames:
+                self._idle_closed_frames = list(frames)
+                self._idle_idx = 0
+                self._idle_dir = 1
+                logger.info(
+                    f"[{self.model_name}] Đã dựng sẵn {len(self._idle_closed_frames)} khung idle NGẬM MIỆNG (zeros silence) cho '{self.avatar_id}'."
+                )
+        except Exception as exc:
+            logger.warning(f"[{self.model_name}] Bỏ qua dựng idle ngậm miệng ({exc}) -> dùng khung gốc.")
+        finally:
+            self.index, self._frame_pos, self.direction = saved_idx, saved_pos, saved_dir
+            self._building_idle = False
 
     def next_idle_frame(self) -> np.ndarray:
-        """Trả về khung hình GỐC HD sắc nét (ngậm miệng tự nhiên, không qua AI) lặp ping-pong mượt."""
+        """Trả về khung hình nghỉ ngậm miệng tự nhiên (ưu tiên vòng lặp _idle_closed_frames) lặp ping-pong mượt."""
+        if self._idle_closed_frames:
+            m = len(self._idle_closed_frames)
+            pos = max(0, min(m - 1, self._idle_idx))
+            frame = self._idle_closed_frames[pos].copy()
+            if m > 1:
+                self._idle_idx += self._idle_dir
+                if self._idle_idx >= m - 1:
+                    self._idle_idx = m - 1
+                    self._idle_dir = -1
+                elif self._idle_idx <= 0:
+                    self._idle_idx = 0
+                    self._idle_dir = 1
+            return frame
         if not self._idle_closed_indices:
             self._select_natural_closed_idle_frames(count=45)
         if self._idle_closed_indices:
@@ -343,7 +390,7 @@ class BaseAvatar(ABC):
         return self.next_base_frame()[1]
 
     def warmup(self):
-        """Chạy mồi 1 khung hình giả + chọn sẵn khung idle gốc sắc nét lúc khởi động."""
+        """Chạy mồi 1 khung hình giả + chọn/dựng sẵn khung idle ngậm miệng lúc khởi động."""
         try:
             dummy = (np.sin(2.0 * np.pi * 220.0 * np.arange(19200) / 48000.0) * 10000.0).astype(np.int16)
             saved_idx, saved_pos, saved_dir = self.index, self._frame_pos, self.direction
@@ -460,9 +507,11 @@ class BaseAvatar(ABC):
         self,
         idx: int,
         roi_bgr: np.ndarray,
-        feather_ksize: int = 19,
+        feather_ksize: int = 11,
     ) -> np.ndarray | None:
-        """Tạo & lưu cache mặt nạ elip mềm (GaussianBlur 15-21) sát môi, giữ nguyên viền cằm & cổ gốc."""
+        """Tạo & lưu cache mặt nạ elip mềm gọn (GaussianBlur 9-13) CHỈ quanh 2 môi, giữ nguyên 100% đường cằm & hàm gốc."""
+        if not bool((CONFIG.get("avatar", {}) or {}).get("use_mouth_face_parsing", False)):
+            return None
         fh, fw = roi_bgr.shape[:2]
         cached = self._mouth_parse_cache.get(idx)
         if cached is not None and cached.shape[:2] == (fh, fw):
@@ -481,8 +530,8 @@ class BaseAvatar(ABC):
             core_bin = (seg_u8 > 127).astype(np.uint8)
             if int(np.count_nonzero(core_bin)) < 25:
                 return None
-            # Làm mềm viền ngoài bằng GaussianBlur kernel 15-21, khóa lõi môi/răng = 1.000
-            k = max(15, min(21, int(feather_ksize) | 1))
+            # Làm mềm viền ngoài gọn bằng GaussianBlur kernel 9-13, giữ sắc nét tuyệt đối vùng môi/răng
+            k = max(9, min(13, int(feather_ksize) | 1))
             alpha = cv2.GaussianBlur(core_bin.astype(np.float32), (k, k), 0)
             alpha[core_bin > 0] = 1.0
             # Bảo vệ viền hộp (nhất là đáy cằm) để không bao giờ lộ đường cắt vuông
@@ -494,9 +543,11 @@ class BaseAvatar(ABC):
                 alpha[:, :guard] *= ramp[None, :]
                 alpha[:, -guard:] *= ramp[None, ::-1]
             alpha = np.clip(alpha, 0.0, 1.0).astype(np.float32)
-            # Cứng bảo vệ 6% đáy hộp vùng cằm/cổ gốc
-            bottom_protect = max(guard, int(round(fh * 0.06)))
-            alpha[-bottom_protect:, :] = 0.0
+            # Cứng bảo vệ 20% đáy hộp vùng cằm/hàm/cổ gốc (chỉ giữ lõi môi nếu môi nằm sát dưới)
+            bottom_protect = max(guard, int(round(fh * 0.20)))
+            protect_mask = np.zeros_like(alpha, dtype=bool)
+            protect_mask[-bottom_protect:, :] = True
+            alpha[protect_mask & (core_bin == 0)] = 0.0
             if len(self._mouth_parse_cache) < 400:
                 self._mouth_parse_cache[idx] = alpha
             return alpha
@@ -601,18 +652,19 @@ class BaseAvatar(ABC):
                 mask_2d = custom_mask.astype(np.float32, copy=False)
             mask_2d = np.clip(mask_2d, 0.0, 1.0)
         elif frame_idx is not None:
-            mask_2d = self.get_mouth_chin_mask(frame_idx, roi, feather_ksize=19)
+            mask_2d = self.get_mouth_chin_mask(frame_idx, roi, feather_ksize=11)
 
         if mask_2d is None:
             cache_key = (fh, fw, cx, cy, ax, ay, int(round(fh * top_cut_ratio)), feather_px)
             mask_2d = self._mask_cache.get(cache_key)
             if mask_2d is None:
                 core = np.zeros((fh, fw), dtype=np.uint8)
-                cv2.ellipse(core, (cx, cy), (max(6, int(fw * 0.22)), max(6, int(fh * 0.125))), 0, 0, 360, 255, -1)
+                cv2.ellipse(core, (cx, cy), (ax, ay), 0, 0, 360, 255, -1)
                 if top_cut_ratio > 0.0:
-                    core[:int(round(fh * max(0.60, top_cut_ratio))), :] = 0
-                core[int(round(fh * 0.90)):, :] = 0
-                k = max(15, min(21, feather_px | 1))
+                    core[:int(round(fh * top_cut_ratio)), :] = 0
+                # Bảo vệ viền cằm gốc (12% đáy bbox), giữ 100% môi trên + răng + môi dưới ở alpha=1.0
+                core[int(round(fh * 0.88)):, :] = 0
+                k = 9
                 mask_2d = cv2.GaussianBlur(core.astype(np.float32) / 255.0, (k, k), 0)
                 mask_2d[core > 127] = 1.0
                 if fh > 10 and fw > 10:

@@ -1,6 +1,6 @@
 param(
-    [string]$AvatarId = "mai",
-    [string]$Model = "ultralight",
+    [string]$AvatarId = "minhthu",
+    [string]$Model = "wav2lip",
     [string]$Transport = "webrtc",
     [int]$ListenPort = 8030,
     [int]$Width = 512,
@@ -30,8 +30,9 @@ function Write-WatchdogLog([string]$Message, [string]$Color = "Cyan") {
 $PythonExe = Join-Path $Root "venv\Scripts\python.exe"
 if (-not (Test-Path $PythonExe)) { $PythonExe = "python" }
 
-$env:OMP_NUM_THREADS = $env:NUMBER_OF_PROCESSORS
-$env:MKL_NUM_THREADS = $env:NUMBER_OF_PROCESSORS
+$env:OMP_NUM_THREADS = "2"
+$env:MKL_NUM_THREADS = "2"
+$env:OPENBLAS_NUM_THREADS = "2"
 $env:TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD = "1"
 $env:COQUI_TOS_AGREED = "1"
 $env:WEBRTC_WIDTH = "$Width"

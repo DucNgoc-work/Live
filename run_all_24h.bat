@@ -3,7 +3,7 @@ chcp 65001 >nul
 cd /d "%~dp0"
 
 if "%~1"=="" (
-    set "AVATAR_ID=mai"
+    set "AVATAR_ID=minhthu"
 ) else (
     set "AVATAR_ID=%~1"
 )
@@ -14,8 +14,9 @@ if exist "%~dp0venv\Scripts\activate.bat" (
     echo [CANH BAO] Khong tim thay venv\Scripts\activate.bat - se dung python he thong.
 )
 
-set "OMP_NUM_THREADS=%NUMBER_OF_PROCESSORS%"
-set "MKL_NUM_THREADS=%NUMBER_OF_PROCESSORS%"
+set "OMP_NUM_THREADS=2"
+set "MKL_NUM_THREADS=2"
+set "OPENBLAS_NUM_THREADS=2"
 set "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1"
 set "COQUI_TOS_AGREED=1"
 set "WEBRTC_WIDTH=512"
@@ -37,7 +38,7 @@ echo   Avatar mac dinh: %AVATAR_ID% (data/avatars/%AVATAR_ID%/ref_voice.wav)
 echo   Watchdog 24/7  : Tu khoi dong lai sau 5 giay neu app.py loi
 echo ============================================================================
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\watchdog_247.ps1" -AvatarId "%AVATAR_ID%" -Model ultralight -Transport webrtc -ListenPort 8030 -Width 512 -Height 512 -Fps 25 -BatchSize 2 -Tts xtts -Bitrate 3000000 -RestartDelaySec 5
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\watchdog_247.ps1" -AvatarId "%AVATAR_ID%" -Model wav2lip -Transport webrtc -ListenPort 8030 -Width 512 -Height 512 -Fps 25 -BatchSize 2 -Tts xtts -Bitrate 3000000 -RestartDelaySec 5
 if %errorlevel% neq 0 (
     echo.
     echo [LOI] Watchdog ket thuc voi ma loi %errorlevel%.

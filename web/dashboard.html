@@ -216,40 +216,67 @@
       <section class="card">
         <h2 class="card-title">⚙️ Cấu hình toàn cục</h2>
         <table class="config-table">
-          <tr><td class="label">Mô hình nhân vật số</td><td class="val">wav2lip</td></tr>
-          <tr><td class="label">Vai diễn mặc định ID</td><td class="val">ngoclinh</td></tr>
-          <tr><td class="label">TTS Động cơ</td><td class="val">edgetts</td></tr>
-          <tr><td class="label">Giọng tham chiếu</td><td class="val">Tự động (vi / en / zh)</td></tr>
-          <tr><td class="label">Giao thức truyền phát</td><td class="val">webrtc</td></tr>
-          <tr><td class="label">Cổng lắng nghe</td><td class="val">8030</td></tr>
-          <tr><td class="label">Lô suy luận (Batch)</td><td class="val">2</td></tr>
-          <tr><td class="label">Tốc độ khung hình video (FPS)</td><td class="val">25</td></tr>
-          <tr><td class="label">Địa chỉ đẩy luồng</td><td class="val">Chưa thiết lập</td></tr>
+          <tr><td class="label">Mô hình nhân vật số</td><td class="val" data-cfg="avatar_model">wav2lip</td></tr>
+          <tr><td class="label">Vai diễn mặc định ID</td><td class="val" data-cfg="default_avatar_id">minhthu</td></tr>
+          <tr><td class="label">TTS Động cơ</td><td class="val" data-cfg="tts_engine">vixtts (in-process)</td></tr>
+          <tr><td class="label">Giọng tham chiếu</td><td class="val" data-cfg="ref_voice">ref_voice.wav</td></tr>
+          <tr><td class="label">Giao thức truyền phát</td><td class="val" data-cfg="transport">webrtc</td></tr>
+          <tr><td class="label">Cổng lắng nghe</td><td class="val" data-cfg="port">8030</td></tr>
+          <tr><td class="label">Lô suy luận (Batch)</td><td class="val" data-cfg="batch_size">2</td></tr>
+          <tr><td class="label">Tốc độ khung hình video (FPS)</td><td class="val" data-cfg="fps">25</td></tr>
+          <tr><td class="label">Địa chỉ đẩy luồng</td><td class="val" data-cfg="push_url">Chưa thiết lập</td></tr>
         </table>
       </section>
 
       <!-- Phiên đang hoạt động -->
       <section class="card">
-        <h2 class="card-title">👥 Phiên đang hoạt động <span id="sessionCount" class="badge">1</span></h2>
+        <h2 class="card-title">👥 Phiên đang hoạt động <span id="sessionCount" class="badge">0</span></h2>
         <div id="sessionList">
           <div class="session-card">
             <div class="session-head">
               <div>
-                <div class="sid">SID: 0</div>
+                <div class="sid">Đang tải phiên hoạt động...</div>
                 <div class="transport">Lớp truyền tải: webrtc</div>
               </div>
-              <span class="mute-pill">🔇 Tắt tiếng</span>
-            </div>
-            <div class="session-meta">
-              <div>Vai diễn ID: <b>ngoclinh</b></div>
-              <div>Giọng tham chiếu: <b>Tự động (vi / en / zh)</b></div>
-              <div>Mô hình lõi: <b>wav2lip</b></div>
-              <div>Biên đạo động tác: <b>Không có</b></div>
             </div>
           </div>
         </div>
       </section>
     </div>
+
+    <!-- Quản lý trọng số Model CPU (Single Source of Truth) -->
+    <section class="card" id="cpuWeightsCard" style="margin-top:20px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+        <h2 class="card-title" style="margin:0;">🧩 Quản lý Trọng số Model (CPU)</h2>
+        <button type="button" class="btn-refresh" id="mwRefreshBtn" style="padding:5px 12px;font-size:12.5px;">↻ Kiểm tra lại</button>
+      </div>
+      <div id="mwTableWrap" style="overflow-x:auto;">
+        <div style="font-size:13px;color:#64748b;">Đang kiểm tra trọng số chạy CPU...</div>
+      </div>
+      <div id="mwUltralightRow" style="margin-top:12px;"></div>
+      <div id="mwSupportRow" style="margin-top:10px;"></div>
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid #e2e8f0;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <select id="mwUploadTarget" style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;">
+          <option value="wav2lip">Wav2Lip (wav2lip.pth)</option>
+          <option value="wav2lip_gan">Wav2Lip GAN (wav2lip_gan.pth)</option>
+          <option value="ultralight">Ultralight (theo nhân vật / dùng chung)</option>
+          <option value="scrfd_onnx">SCRFD ONNX (scrfd_2.5g_kps.onnx)</option>
+        </select>
+        <select id="mwUploadAvatar" style="display:none;padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;">
+          <option value="">Dùng chung (models/ultralight.pth)</option>
+          <option value="chinh">chinh</option>
+          <option value="mai">mai</option>
+          <option value="minhthu">minhthu</option>
+          <option value="ngoclinh">ngoclinh</option>
+          <option value="phuongloan">phuongloan</option>
+          <option value="tam">tam</option>
+          <option value="thu">thu</option>
+        </select>
+        <input type="file" id="mwUploadFile" accept=".pth,.pt,.onnx" style="font-size:12.5px;max-width:260px;" />
+        <button type="button" id="mwUploadBtn" style="padding:6px 14px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-weight:600;font-size:12.5px;cursor:pointer;">⬆ Tải &amp; Kiểm tra strict=True</button>
+        <span id="mwStatusMsg" style="font-size:12.5px;color:#475569;"></span>
+      </div>
+    </section>
   </div>
 
   <script>
@@ -1004,8 +1031,10 @@
   let state = {
     serverAvatars: [],
     avatars: [],
-    activeId: localStorage.getItem(STORAGE_ACTIVE) || "ngoclinh",
-    sid: 0,
+    activeSessions: [],
+    globalConfig: null,
+    activeId: localStorage.getItem(STORAGE_ACTIVE) || "minhthu",
+    sid: "—",
     muted: false
   };
 
@@ -1103,17 +1132,32 @@
     return FALLBACK_AVATARS.map(normalizeAvatar);
   }
 
-  async function fetchActiveSession() {
-    for (const url of ["/admin/sessions", "/api/sessions", "/sessions"]) {
+  async function fetchGlobalConfig() {
+    try {
+      const res = await fetch("/api/global_config", { cache: "no-store" });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function fetchActiveSessions() {
+    for (const url of ["/api/sessions", "/admin/sessions", "/sessions"]) {
       try {
-        const res = await fetch(url);
+        const res = await fetch(url, { cache: "no-store" });
         if (!res.ok) continue;
         const data = await res.json();
         const arr = Array.isArray(data) ? data : (data.sessions || data.data || []);
-        if (arr.length > 0) return arr[0];
+        return arr;
       } catch (_) {}
     }
-    return null;
+    return [];
+  }
+
+  async function fetchActiveSession() {
+    const arr = await fetchActiveSessions();
+    return arr.length > 0 ? arr[0] : null;
   }
 
   function removeLegacyBottomLists() {
@@ -1198,8 +1242,8 @@
               <label for="dsNewModel">Mô hình nhép môi</label>
               <select id="dsNewModel" class="ds-input">
                 <option value="wav2lip" selected>wav2lip (Nhẹ, ổn định trên CPU)</option>
+                <option value="wav2lip_gan">wav2lip_gan (GAN sắc nét hơn)</option>
                 <option value="ultralight">ultralight (Siêu nhẹ)</option>
-                <option value="musetalk">musetalk (Chất lượng cao)</option>
               </select>
             </div>
             <div class="ds-field">
@@ -1400,6 +1444,39 @@
   function renderGlobalConfig() {
     removeLegacyBottomLists();
 
+    // 0. Đồng bộ trực tiếp giá trị từ /api/global_config (Single Source of Truth)
+    const gc = state.globalConfig;
+    if (gc) {
+      const cfgMap = {
+        avatar_model: gc.avatar_model || "wav2lip",
+        default_avatar_id: gc.default_avatar_id || state.activeId,
+        tts_engine: gc.tts_engine || "vixtts (in-process)",
+        ref_voice: gc.ref_voice ? gc.ref_voice.split(/[\\/]/).pop() : "ref_voice.wav",
+        transport: gc.transport || "webrtc",
+        port: String(gc.port || 8030),
+        batch_size: String(gc.batch_size || 2),
+        fps: String(gc.fps || 25),
+        push_url: gc.push_url || "Chưa thiết lập"
+      };
+      Object.entries(cfgMap).forEach(([k, val]) => {
+        const cell = document.querySelector(`.config-table td[data-cfg="${k}"]`);
+        if (!cell) return;
+        const sel = cell.querySelector("select");
+        if (sel) {
+          sel.value = val;
+          return;
+        }
+        const isUnset = /chưa thiết lập|none|not set/i.test(val);
+        const pill = cell.querySelector(".ds-val-pill");
+        if (pill) {
+          pill.textContent = val;
+          pill.classList.toggle("warn", isUnset);
+        } else {
+          cell.textContent = val;
+        }
+      });
+    }
+
     // 1. Gắn icon và pill cho các dòng thông số (trừ ô giá trị của VAI DIỄN MẶC ĐỊNH ID)
     const allEls = Array.from(document.querySelectorAll("div, td, span, th"));
     allEls.forEach((el) => {
@@ -1484,7 +1561,8 @@
     const badge = Array.from(badgeScope.querySelectorAll("span, div")).find(
       (sp) => sp.children.length === 0 && /^\d+$/.test((sp.textContent || "").trim())
     );
-    if (badge) badge.textContent = String(state.avatars.length);
+    const liveCount = Array.isArray(state.activeSessions) ? state.activeSessions.length : 0;
+    if (badge) badge.textContent = String(liveCount);
 
     Array.from(card.children).forEach((child) => {
       if (child !== headerBlock && child.id !== "dsAllAvatarSessions") {
@@ -1537,7 +1615,10 @@
           <span style="color:#2563eb;display:inline-flex;">${ICONS.users}</span>
           <span>Nhân vật sẵn sàng (${standbyAvatars.length})</span>
         </div>
-        <button type="button" class="ds-btn primary" id="dsAddAvatarBtn">${ICONS.plus} Thêm nhân vật</button>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button type="button" class="ds-btn" id="dsCleanupSessionsBtn" title="Dọn các phiên cũ/không hoạt động">🧹 Dọn phiên (${liveCount})</button>
+          <button type="button" class="ds-btn primary" id="dsAddAvatarBtn">${ICONS.plus} Thêm nhân vật</button>
+        </div>
       </div>
 
       <div class="ds-standby-grid">
@@ -1576,6 +1657,24 @@
 
     const addBtn = container.querySelector("#dsAddAvatarBtn");
     if (addBtn) addBtn.addEventListener("click", openAddModal);
+
+    const cleanBtn = container.querySelector("#dsCleanupSessionsBtn");
+    if (cleanBtn) {
+      cleanBtn.addEventListener("click", async () => {
+        try {
+          const r = await fetch("/api/sessions/cleanup", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ all_inactive: true })
+          });
+          const d = await r.json().catch(() => ({}));
+          showToast(`Đã dọn ${d.removed_count || 0} phiên cũ (còn ${d.remaining || 0})`);
+          await init();
+        } catch (err) {
+          showToast("Lỗi dọn phiên: " + err.message);
+        }
+      });
+    }
 
     const openBtn = container.querySelector("#dsOpenRoomBtn");
     if (openBtn) {
@@ -1636,19 +1735,31 @@
   async function init() {
     ensureOverlays();
     removeLegacyBottomLists();
-    const [serverAvatars, activeSession] = await Promise.all([fetchAvatars(), fetchActiveSession()]);
+    const [serverAvatars, activeSessions, globalConfig] = await Promise.all([
+      fetchAvatars(),
+      fetchActiveSessions(),
+      fetchGlobalConfig(),
+    ]);
     state.serverAvatars = serverAvatars;
     state.avatars = mergeAvatars(serverAvatars);
+    state.activeSessions = Array.isArray(activeSessions) ? activeSessions : [];
+    state.globalConfig = globalConfig;
 
+    const activeSession = state.activeSessions.length > 0 ? state.activeSessions[0] : null;
     if (activeSession) {
-      state.sid = activeSession.sessionid ?? activeSession.sid ?? 0;
+      state.sid = activeSession.sessionid ?? activeSession.sid ?? "—";
       const serverAvatar = activeSession.avatar_id || activeSession.avatar || activeSession.avatarid;
       if (!localStorage.getItem(STORAGE_ACTIVE) && serverAvatar && state.avatars.some((av) => av.id === serverAvatar)) {
         state.activeId = serverAvatar;
       }
+    } else {
+      state.sid = "—";
+      if (globalConfig && globalConfig.default_avatar_id && !localStorage.getItem(STORAGE_ACTIVE)) {
+        state.activeId = globalConfig.default_avatar_id;
+      }
     }
     if (!state.avatars.some((av) => av.id === state.activeId)) {
-      state.activeId = state.avatars[0]?.id || "ngoclinh";
+      state.activeId = state.avatars[0]?.id || "minhthu";
     }
 
     runSafely(() => {
@@ -1759,22 +1870,7 @@
 
     const sec = document.getElementById("dsAllAvatarSessions");
     if (!sec) return;
-    const total = (sec.querySelector(".ds-active-card") ? 1 : 0) + sec.querySelectorAll(".ds-standby-card").length;
-    if (!total) return;
-
-    const heading = Array.from(document.querySelectorAll("h1,h2,h3,h4,div,span")).find((el) => {
-      if (el.closest("#dsAllAvatarSessions,#dsModalBackdrop")) return false;
-      const t = (el.textContent || "").trim();
-      return el.children.length <= 3 && /Phiên đang hoạt động|Active Sessions/i.test(t) && !/Cấu hình toàn cục/i.test(t);
-    });
-    if (!heading) return;
-
-    const badge = Array.from(heading.querySelectorAll("span,div")).find(
-      (el) => el.children.length === 0 && /^\d+$/.test((el.textContent || "").trim())
-    );
-    if (badge && badge.textContent.trim() !== String(total)) {
-      badge.textContent = String(total);
-    }
+    // Giữ nguyên badge số phiên thực tế từ server (không ghi đè bằng số lượng avatar!)
   }
 
   document.addEventListener("click", (e) => {
@@ -1792,6 +1888,212 @@
 })();
 </script>
 <!-- DS_FINAL_LOCK_END -->
+
+<!-- CPU_WEIGHTS_MANAGER_START -->
+<style>
+  #cpuWeightsCard table.mw-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  #cpuWeightsCard table.mw-table th, #cpuWeightsCard table.mw-table td {
+    text-align: left; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; vertical-align: middle;
+  }
+  #cpuWeightsCard table.mw-table th { color: #475569; font-weight: 600; background: #f8fafc; }
+  .mw-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; }
+  .mw-badge.ok { background: #dcfce7; color: #166534; }
+  .mw-badge.miss { background: #fef3c7; color: #92400e; }
+  .mw-badge.err { background: #fee2e2; color: #991b1b; }
+  .mw-badge.active { background: #dbeafe; color: #1d4ed8; }
+  .mw-btn { padding: 4px 10px; border-radius: 7px; border: 1px solid #cbd5e1; background: #fff; color: #0f172a; font-size: 12px; font-weight: 600; cursor: pointer; margin-right: 4px; }
+  .mw-btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .mw-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .mw-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .mw-chip { font-size: 11.5px; padding: 3px 9px; border-radius: 999px; background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0; }
+  .mw-chip.ready { background: #dcfce7; color: #166534; border-color: #bbf7d0; }
+</style>
+<script>
+(function () {
+  function escHtml(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+  function badgeFor(status, isActive) {
+    if (isActive) return '<span class="mw-badge active">● Đang dùng</span>';
+    if (status === "ready") return '<span class="mw-badge ok">✓ Sẵn sàng</span>';
+    if (status === "invalid_weights") return '<span class="mw-badge err">✕ Trọng số lỗi</span>';
+    return '<span class="mw-badge miss">! Thiếu trọng số</span>';
+  }
+  async function syncGlobalCfgCell(gc) {
+    if (!gc) return;
+    const map = {
+      avatar_model: gc.avatar_model || "wav2lip",
+      default_avatar_id: gc.default_avatar_id || "",
+      tts_engine: gc.tts_engine || "vixtts (in-process)",
+    };
+    Object.entries(map).forEach(([k, v]) => {
+      if (!v) return;
+      const cell = document.querySelector(`.config-table td[data-cfg="${k}"]`);
+      if (!cell) return;
+      const pill = cell.querySelector(".ds-val-pill");
+      if (pill) pill.textContent = v;
+      else cell.textContent = v;
+    });
+  }
+  async function refreshGlobalConfig() {
+    try {
+      const r = await fetch("/api/global_config", { cache: "no-store" });
+      if (r.ok) await syncGlobalCfgCell(await r.json());
+    } catch (_) {}
+  }
+  function setMsg(text, isErr) {
+    const el = document.getElementById("mwStatusMsg");
+    if (!el) return;
+    el.textContent = text || "";
+    el.style.color = isErr ? "#b91c1c" : "#15803d";
+  }
+  async function loadModelWeights() {
+    const wrap = document.getElementById("mwTableWrap");
+    const ulRow = document.getElementById("mwUltralightRow");
+    const supRow = document.getElementById("mwSupportRow");
+    if (!wrap) return;
+    try {
+      const r = await fetch("/api/models/status", { cache: "no-store" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      const active = d.active_model || "wav2lip";
+      const rows = (d.models_list || []).map((m) => {
+        const isAct = m.key === active;
+        const sizeTxt = m.exists ? `${Number(m.size_mb || 0).toFixed(2)} MB` : "—";
+        const shaTxt = m.sha256 ? `<code>${escHtml(m.sha256)}</code>` : "—";
+        const msTxt = m.cpu_ms != null ? `${m.cpu_ms} ms` : "—";
+        const updTxt = m.updated_at ? escHtml(m.updated_at) : "—";
+        const actBtn = `<button type="button" class="mw-btn ${isAct ? "" : "primary"}" data-mw-activate="${escHtml(m.key)}" ${(!m.available || isAct) ? "disabled" : ""}>${isAct ? "Đang bật" : "Kích hoạt"}</button>`;
+        const bakBtn = m.has_backup ? `<button type="button" class="mw-btn" data-mw-rollback="${escHtml(m.key)}">Khôi phục .bak</button>` : "";
+        const errHtml = m.error ? `<div style="color:#b91c1c;font-size:11px;margin-top:2px;">${escHtml(m.error)}</div>` : "";
+        return `<tr>
+          <td><strong>${escHtml(m.label || m.key)}</strong><div style="font-size:11px;color:#64748b;">${escHtml(m.file_name || "")}</div>${errHtml}</td>
+          <td>${badgeFor(m.status, isAct)}</td>
+          <td>${sizeTxt}</td>
+          <td>${shaTxt}</td>
+          <td>${msTxt}</td>
+          <td>${updTxt}</td>
+          <td style="white-space:nowrap;">${actBtn}${bakBtn}</td>
+        </tr>`;
+      }).join("");
+      wrap.innerHTML = `<table class="mw-table">
+        <thead><tr><th>Model (CPU)</th><th>Trạng thái</th><th>Dung lượng</th><th>SHA256</th><th>CPU/frame</th><th>Cập nhật</th><th>Thao tác</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+
+      const ulAvs = ((d.models || {}).ultralight || {}).avatars || {};
+      const ulChips = Object.values(ulAvs).map((a) => {
+        const ok = a.status === "ready";
+        const ep = a.epochs != null ? ` · ${a.epochs}ep` : "";
+        return `<span class="mw-chip ${ok ? "ready" : ""}" title="${escHtml(a.file_path || "")}">${escHtml(a.avatar_id)}: ${ok ? `Sẵn sàng${ep}` : "Chưa có"}</span>`;
+      }).join("");
+      if (ulRow) {
+        ulRow.innerHTML = `<div style="font-size:12px;font-weight:600;color:#334155;">Ultralight theo từng nhân vật:</div><div class="mw-chips">${ulChips}</div>`;
+      }
+
+      const sup = d.support_weights || {};
+      const supChips = Object.values(sup).map((s) => {
+        const ok = s.status === "ready";
+        const sz = s.exists ? ` (${Number(s.size_mb || 0).toFixed(1)} MB)` : "";
+        return `<span class="mw-chip ${ok ? "ready" : ""}">${escHtml(s.name || "")}${sz}</span>`;
+      }).join("");
+      if (supRow) {
+        supRow.innerHTML = `<div style="font-size:12px;font-weight:600;color:#334155;">Trọng số phụ trợ CPU:</div><div class="mw-chips">${supChips}</div>`;
+      }
+
+      wrap.querySelectorAll("[data-mw-activate]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const model = btn.getAttribute("data-mw-activate");
+          setMsg(`Đang kích hoạt ${model}...`, false);
+          try {
+            const res = await fetch("/api/models/activate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action: "activate", model, avatar_id: d.default_avatar_id || "minhthu" }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+            setMsg(`Đã kích hoạt ${data.active_model} (${data.active_weight}).`, false);
+            await loadModelWeights();
+            await refreshGlobalConfig();
+          } catch (e) {
+            setMsg(`Lỗi: ${e.message}`, true);
+          }
+        });
+      });
+
+      wrap.querySelectorAll("[data-mw-rollback]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const target = btn.getAttribute("data-mw-rollback");
+          setMsg(`Đang khôi phục ${target} từ .bak...`, false);
+          try {
+            const res = await fetch("/api/models/activate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action: "rollback", target, avatar_id: d.default_avatar_id || "minhthu" }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+            setMsg(`Đã khôi phục ${data.file_path} từ .bak.`, false);
+            await loadModelWeights();
+            await refreshGlobalConfig();
+          } catch (e) {
+            setMsg(`Lỗi: ${e.message}`, true);
+          }
+        });
+      });
+    } catch (e) {
+      wrap.innerHTML = `<div style="color:#b91c1c;font-size:12.5px;">Không tải được /api/models/status: ${escHtml(e.message)}</div>`;
+    }
+  }
+
+  function bindUpload() {
+    const tgt = document.getElementById("mwUploadTarget");
+    const avSel = document.getElementById("mwUploadAvatar");
+    const fileEl = document.getElementById("mwUploadFile");
+    const upBtn = document.getElementById("mwUploadBtn");
+    const refBtn = document.getElementById("mwRefreshBtn");
+    if (tgt && avSel) {
+      tgt.addEventListener("change", () => {
+        avSel.style.display = tgt.value === "ultralight" ? "" : "none";
+      });
+    }
+    if (refBtn) refBtn.addEventListener("click", () => { loadModelWeights(); refreshGlobalConfig(); });
+    if (upBtn && fileEl && tgt) {
+      upBtn.addEventListener("click", async () => {
+        const f = fileEl.files && fileEl.files[0];
+        if (!f) { setMsg("Vui lòng chọn file .pth, .pt hoặc .onnx.", true); return; }
+        const fd = new FormData();
+        fd.append("target", tgt.value);
+        if (tgt.value === "ultralight" && avSel && avSel.value) fd.append("avatar_id", avSel.value);
+        fd.append("file", f);
+        upBtn.disabled = true;
+        setMsg(`Đang tải & kiểm tra strict=True (${(f.size / 1048576).toFixed(1)} MB)...`, false);
+        try {
+          const res = await fetch("/api/models/upload", { method: "POST", body: fd });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+          setMsg(`Đã xác thực & lưu ${data.file_path}${data.backed_up ? " (đã sao lưu .bak)" : ""}.`, false);
+          fileEl.value = "";
+          await loadModelWeights();
+          await refreshGlobalConfig();
+        } catch (e) {
+          setMsg(`Từ chối file: ${e.message}`, true);
+        } finally {
+          upBtn.disabled = false;
+        }
+      });
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => { bindUpload(); loadModelWeights(); });
+  } else {
+    bindUpload(); loadModelWeights();
+  }
+})();
+</script>
+<!-- CPU_WEIGHTS_MANAGER_END -->
 
 </body>
 </html>

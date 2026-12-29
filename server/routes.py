@@ -617,12 +617,42 @@ async def offer(request):
         return web.json_response({"error": str(exc)}, status=500)
 
 
-def _split_sentences(text: str, soft_words: int = 20, hard_words: int = 45) -> list[str]:
+_VI_SPLIT_CONJ = {"và", "nhưng", "rồi", "khi", "để", "nên", "vì", "hoặc", "hay"}
+
+
+def _soft_split_by_conj(text_part: str, soft_words: int = 18) -> list[str]:
+    import re as _re
+
+    words = text_part.split()
+    if len(words) <= soft_words:
+        return [text_part]
+    mid = len(words) // 2
+    best_i = -1
+    best_dist = 999
+    for i in range(max(5, mid - 5), min(len(words) - 5, mid + 6)):
+        tok = _re.sub(r"[^\w]", "", words[i]).lower()
+        if tok in _VI_SPLIT_CONJ:
+            d = abs(i - mid)
+            if d < best_dist:
+                best_dist = d
+                best_i = i
+    if best_i <= 0:
+        return [text_part]
+    left = " ".join(words[:best_i]).strip()
+    right = " ".join(words[best_i:]).strip()
+    out: list[str] = []
+    if left:
+        out.extend(_soft_split_by_conj(left, soft_words=soft_words))
+    if right:
+        out.extend(_soft_split_by_conj(right, soft_words=soft_words))
+    return out or [text_part]
+
+
+def _split_sentences(text: str, soft_words: int = 18, hard_words: int = 40) -> list[str]:
     """
-    Cắt văn bản thành từng câu tự nhiên (CHỈ theo dấu câu, tuyệt đối không cắt giữa từ):
-    - Tách theo dấu `. ? ! ; : … 。！？；：`
-    - Chỉ khi câu dài hơn soft_words (20 từ) mới tách mềm theo dấu `, ， 、`
-    - Chỉ dự phòng tách theo ranh giới từ khi câu hoàn toàn không có dấu câu và vượt quá hard_words (45 từ).
+    Cắt văn bản thành các câu tự nhiên ~10-18 từ (giữ liền mạch cụm từ như 'dường như chậm lại đôi chút'):
+    - Tách theo `. ? ! ; : … 。！？；：`
+    - Chỉ tách mềm theo `,` hoặc từ nối khi dài > 18 từ.
     """
     import re as _re
 
@@ -637,44 +667,20 @@ def _split_sentences(text: str, soft_words: int = 20, hard_words: int = 45) -> l
         if len(words) <= soft_words:
             sentences.append(part)
             continue
-        # Câu dài (> 20 từ) -> tách mềm theo dấu phẩy
         comma_parts = [c.strip() for c in _re.split(r"(?<=[,，、])\s+", part) if c.strip()]
         if len(comma_parts) > 1:
             buf = ""
             for seg in comma_parts:
                 cand = (buf + " " + seg).strip() if buf else seg
                 if buf and len(cand.split()) > soft_words:
-                    sentences.append(buf)
+                    sentences.extend(_soft_split_by_conj(buf, soft_words=soft_words))
                     buf = seg
                 else:
                     buf = cand
             if buf:
-                if len(buf.split()) > hard_words:
-                    wbuf = ""
-                    for w in buf.split():
-                        wcand = (wbuf + " " + w).strip() if wbuf else w
-                        if wbuf and len(wcand.split()) > soft_words:
-                            sentences.append(wbuf)
-                            wbuf = w
-                        else:
-                            wbuf = wcand
-                    if wbuf:
-                        sentences.append(wbuf)
-                else:
-                    sentences.append(buf)
-        elif len(words) > hard_words:
-            wbuf = ""
-            for w in words:
-                wcand = (wbuf + " " + w).strip() if wbuf else w
-                if wbuf and len(wcand.split()) > soft_words:
-                    sentences.append(wbuf)
-                    wbuf = w
-                else:
-                    wbuf = wcand
-            if wbuf:
-                sentences.append(wbuf)
+                sentences.extend(_soft_split_by_conj(buf, soft_words=soft_words))
         else:
-            sentences.append(part)
+            sentences.extend(_soft_split_by_conj(part, soft_words=soft_words))
     return sentences or [cleaned]
 
 
@@ -842,7 +848,7 @@ async def human(request):
                     status=503,
                 )
 
-        sentences = _split_sentences(reply, soft_words=20)
+        sentences = _split_sentences(reply, soft_words=18)
         if not sentences:
             sentences = [reply]
         logger.info(f"[SentenceSplit] count={len(sentences)} chunks={sentences}")
@@ -866,6 +872,11 @@ async def human(request):
 
         chunk_specs = []
         chunks_out = []
+        try:
+            from server.model_weights import get_avatar_weight_tag
+            weight_tag = get_avatar_weight_tag(avatar)
+        except Exception:
+            weight_tag = actual_model
         for idx_s, sent_s in enumerate(sentences):
             is_last_chunk = (idx_s == len(sentences) - 1)
             cid = make_chunk_id(
@@ -875,6 +886,7 @@ async def human(request):
                 voice_key,
                 fps=fps_cfg,
                 tail_idle_crossfade=is_last_chunk,
+                weight_name=weight_tag,
             )
             mp4_fp = os.path.join("data", "muxed_cache", f"{cid}.mp4")
             is_cached = os.path.isfile(mp4_fp) and os.path.getsize(mp4_fp) > 4096
@@ -945,7 +957,7 @@ async def human(request):
             "has_ref_audio": bool(_resolve_avatar_ref_wav(avatar_id, voice)),
         })
 
-    sentences = _split_sentences(reply, soft_words=20)
+    sentences = _split_sentences(reply, soft_words=18)
     logger.info(f"[SentenceSplit] count={len(sentences)} chunks={sentences}")
     pcm_parts = []
     first_bytes = b""
@@ -1991,7 +2003,9 @@ async def api_sessions_cleanup(request: web.Request) -> web.Response:
 
 async def api_global_config(request: web.Request) -> web.Response:
     """Single Source of Truth cho Bảng điều khiển / Phòng điều khiển."""
+    from avatars import get_available_models
     from config import get_audio_lip_offset_frames, get_gesture_speed
+    from server.model_weights import get_cpu_model_info as _get_cpu_model_info
     from tts.local_vixtts import get_status as _vixtts_status
 
     avatar_cfg = CONFIG.get("avatar", {}) or {}
@@ -1999,12 +2013,21 @@ async def api_global_config(request: web.Request) -> web.Response:
     server_cfg = CONFIG.get("server", {}) or {}
     webrtc_cfg = CONFIG.get("webrtc", {}) or {}
     stream_cfg = CONFIG.get("stream", {}) or {}
+    default_id = str(avatar_cfg.get("default_id") or avatar_cfg.get("name") or "minhthu").strip()
     raw_engine = str(tts_cfg.get("engine") or "xtts").strip().lower()
     display_tts = "vixtts (in-process)" if raw_engine in ("xtts", "vixtts") else raw_engine
     vx = _vixtts_status()
+    cpu_models = await asyncio.to_thread(_get_cpu_model_info, default_id)
+    active_model = str(avatar_cfg.get("model") or "wav2lip").strip().lower()
+    if active_model not in cpu_models:
+        active_model = "wav2lip"
+    active_info = cpu_models.get(active_model) or {}
     return web.json_response({
-        "avatar_model": str(avatar_cfg.get("model") or "ultralight").strip().lower(),
-        "default_avatar_id": str(avatar_cfg.get("default_id") or avatar_cfg.get("name") or "minhthu").strip(),
+        "avatar_model": active_model,
+        "active_weight": str(active_info.get("file_name") or ""),
+        "active_sha256": str(active_info.get("sha256") or ""),
+        "default_avatar_id": default_id,
+        "available_models": cpu_models,
         "tts_engine": display_tts,
         "tts_engine_raw": raw_engine,
         "ref_voice": str(tts_cfg.get("ref_file") or tts_cfg.get("voice") or "").replace("\\", "/"),
@@ -2101,30 +2124,31 @@ async def api_sync_offset(request):
 
 
 async def api_tts_defaults(request):
-    """Trả về cấu hình Auto-mapping (model Ultralight + file giọng thật ref_voice.wav + ref_text.txt) theo từng Avatar ID."""
-    from avatars import _has_ultralight_weights
+    """Trả về cấu hình Auto-mapping trung thực theo từng Avatar ID (chỉ chọn ultralight nếu thực sự có checkpoint)."""
+    from avatars import _has_ultralight_weights, get_available_models
     from server.webrtc import _resolve_avatar_model
 
     avatar_cfg = CONFIG.get("avatar", {}) or {}
     tts_cfg = CONFIG.get("tts", {}) or {}
-    aid = (request.query.get("avatar_id") or avatar_cfg.get("default_id") or "phuongloan").strip()
+    aid = (request.query.get("avatar_id") or avatar_cfg.get("default_id") or "minhthu").strip()
     ref_wav = _resolve_avatar_ref_wav(aid)
     ref_txt = _resolve_avatar_ref_text(aid, ref_wav=ref_wav)
-    # Tự chọn đúng model Ultralight nếu avatar đã được bóc tách landmark (coords.pkl / DB)
-    resolved_model = _resolve_avatar_model(aid, None)
-    if os.path.isfile(os.path.join("data", "avatars", aid, "coords.pkl")) and os.path.isdir(os.path.join("data", "avatars", aid, "face_imgs")):
-        resolved_model = "ultralight"
+    avail = get_available_models(aid, include_gpu=False)
     has_ul_weights = _has_ultralight_weights(aid)
-    effective_model = (
-        "ultralight"
-        if (resolved_model == "ultralight" and has_ul_weights)
-        else ("wav2lip" if resolved_model == "ultralight" else resolved_model)
-    )
+    resolved_model = _resolve_avatar_model(aid, None)
+    if resolved_model == "ultralight" and not has_ul_weights:
+        resolved_model = "wav2lip"
+    elif resolved_model == "wav2lip_gan" and not (avail.get("wav2lip_gan") or {}).get("available"):
+        resolved_model = "wav2lip"
+    elif resolved_model == "musetalk":
+        resolved_model = "wav2lip"
+    effective_model = resolved_model
     return web.json_response({
         "avatar_id": aid,
         "model": resolved_model,
         "effective_model": effective_model,
         "has_ultralight_weights": has_ul_weights,
+        "available_models": avail,
         "voice_mode": "clone",
         "strict_voice_clone": bool(tts_cfg.get("strict_voice_clone", True)),
         "tts_engine": str(tts_cfg.get("engine") or "xtts").strip().lower(),
@@ -2294,6 +2318,84 @@ async def api_tts_synthesize_unified(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc)}, status=500)
 
 
+def _build_idle_closed_mp4_sync(avatar_id: str) -> str:
+    """Tạo (1 lần, cache lại) video vòng lặp nghỉ ngậm miệng idle_closed.mp4 25fps CFR cho avatar."""
+    import shutil as _shutil
+    import subprocess as _sp
+    import numpy as _np
+    from avatars.wav2lip_avatar import Wav2LipAvatar
+    from server.muxed_renderer import _resize_frame_keep_hd
+
+    aid = (avatar_id or "minhthu").strip()
+    out_mp4 = os.path.join("data", "avatars", aid, "idle_closed.mp4")
+    if os.path.isfile(out_mp4) and os.path.getsize(out_mp4) > 4096:
+        return out_mp4
+
+    ffmpeg_bin = _shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("Thiếu FFmpeg để dựng idle_closed.mp4")
+
+    av = Wav2LipAvatar(avatar_id=aid, fps=25)
+    av._select_natural_closed_idle_frames(count=24)
+    src_idxs = list(av._idle_closed_indices[:24]) or [0]
+    av.index = src_idxs[0]
+    av._frame_pos = float(src_idxs[0])
+    av.direction = 1
+    silence = _np.zeros(int(round(len(src_idxs) * 48000.0 / 25.0)), dtype=_np.int16)
+    frames, _ = av.render_muxed_frames(silence, n_frames=len(src_idxs), fps=25, offset_frames=0, batch_size=4)
+    if not frames:
+        frames = [av.frames[i].copy() for i in src_idxs]
+
+    # Nối ping-pong mượt để không giật khi lặp vô hạn
+    loop_frames = list(frames) + list(reversed(frames[1:-1])) if len(frames) > 2 else list(frames)
+    first_scaled, out_w, out_h = _resize_frame_keep_hd(loop_frames[0], 960)
+    tmp_mp4 = out_mp4 + ".tmp.mp4"
+    cmd = [
+        ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{out_w}x{out_h}", "-r", "25", "-i", "pipe:0",
+        "-r", "25", "-fps_mode", "cfr", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
+        "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", tmp_mp4,
+    ]
+    proc = _sp.Popen(cmd, stdin=_sp.PIPE, stdout=_sp.DEVNULL, stderr=_sp.PIPE)
+    try:
+        assert proc.stdin is not None
+        for fr in loop_frames:
+            sc, _, _ = _resize_frame_keep_hd(fr, 960)
+            proc.stdin.write(sc.tobytes())
+        proc.stdin.close()
+    except (BrokenPipeError, OSError):
+        pass
+    err = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+    rc = proc.wait(timeout=120)
+    if rc != 0 or not os.path.isfile(tmp_mp4) or os.path.getsize(tmp_mp4) <= 4096:
+        raise RuntimeError(f"FFmpeg idle_closed.mp4 lỗi (rc={rc}): {err}")
+    os.replace(tmp_mp4, out_mp4)
+    return out_mp4
+
+
+async def api_idle_video(request: web.Request) -> web.Response:
+    import re as _re
+
+    aid = request.match_info.get("avatar_id", "").strip()
+    if not _re.fullmatch(r"[A-Za-z0-9_-]{1,64}", aid):
+        return web.json_response({"error": "avatar_id không hợp lệ."}, status=400)
+    if not os.path.isdir(os.path.join("data", "avatars", aid)):
+        return web.json_response({"error": "Không tìm thấy avatar."}, status=404)
+    try:
+        mp4_path = await _asyncio.to_thread(_build_idle_closed_mp4_sync, aid)
+        return web.FileResponse(
+            mp4_path,
+            headers={
+                "Content-Type": "video/mp4",
+                "Cache-Control": "public, max-age=86400",
+                "Access-Control-Allow-Origin": "*",
+            },
+        )
+    except Exception as exc:
+        logger.warning(f"[IdleVideo] Lỗi dựng idle_closed.mp4 cho '{aid}': {exc}")
+        return web.json_response({"error": str(exc)}, status=500)
+
+
 async def api_cache_clear(request: web.Request) -> web.Response:
     """Xóa sạch cache muxed .mp4 và tùy chọn xóa RAM TTS cache."""
     removed_muxed = clear_muxed_cache()
@@ -2321,9 +2423,139 @@ async def api_health(request):
     })
 
 
+async def api_models_status(request: web.Request) -> web.Response:
+    """GET /api/models/status: trạng thái thật các trọng số chạy CPU (strict=True, có cache)."""
+    from server.model_weights import get_models_status
+
+    avatar_id = (request.query.get("avatar_id") or "").strip() or None
+    data = await asyncio.to_thread(get_models_status, avatar_id)
+    return web.json_response(data)
+
+
+async def api_models_upload(request: web.Request) -> web.Response:
+    """
+    POST /api/models/upload: tải lên .pth/.pt/.onnx dạng stream theo chunk 1MB ra file .tmp,
+    kiểm tra nạp thử strict=True trên CPU; lỗi phải xóa .tmp và giữ nguyên bản cũ.
+    """
+    from server.model_weights import (
+        commit_uploaded_weight_sync,
+        resolve_upload_dest,
+        sanitize_filename,
+    )
+
+    if "multipart/" not in (request.content_type or "").lower():
+        return web.json_response({"status": "error", "error": "Cần gửi multipart/form-data kèm file trọng số."}, status=400)
+
+    target = ""
+    avatar_id = ""
+    orig_filename = ""
+    tmp_path: _Path | None = None
+    staged_tmp: _Path | None = None
+    dest_path: _Path | None = None
+    resolved_target = ""
+
+    try:
+        reader = await request.multipart()
+        file_received = False
+        total_bytes = 0
+        # Thu thập field theo thứ tự; nếu file tới trước thì lưu tạm vào thư mục upload tạm rồi di chuyển
+        staging_dir = _Path("models").resolve()
+        staging_dir.mkdir(parents=True, exist_ok=True)
+
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            field_name = (part.name or "").strip().lower()
+            if field_name == "target":
+                target = (await part.text()).strip().lower()
+            elif field_name == "avatar_id":
+                avatar_id = (await part.text()).strip()
+            elif field_name in ("file", "weights", "model_file"):
+                orig_filename = sanitize_filename(part.filename or "weights.pth")
+                staged_tmp = (staging_dir / f"upload_{int(_time.time() * 1000)}_{orig_filename}.tmp").resolve()
+                with open(staged_tmp, "wb") as wf:
+                    while True:
+                        chunk = await part.read_chunk(1024 * 1024)
+                        if not chunk:
+                            break
+                        wf.write(chunk)
+                        total_bytes += len(chunk)
+                file_received = True
+
+        if not file_received or staged_tmp is None or total_bytes == 0:
+            if staged_tmp and staged_tmp.is_file():
+                staged_tmp.unlink()
+            return web.json_response({"status": "error", "error": "Chưa nhận được file trọng số hợp lệ."}, status=400)
+
+        resolved_target, dest_path = resolve_upload_dest(target or "wav2lip", orig_filename, avatar_id=avatar_id or None)
+        tmp_path = _Path(str(dest_path) + ".tmp").resolve()
+        tmp_path.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(str(staged_tmp), str(tmp_path))
+        staged_tmp = None
+
+        res = await asyncio.to_thread(commit_uploaded_weight_sync, tmp_path, resolved_target, dest_path)
+        return web.json_response(res)
+    except ValueError as exc:
+        for _tp in (staged_tmp, tmp_path):
+            if _tp and _tp.is_file():
+                try:
+                    _tp.unlink()
+                except OSError:
+                    pass
+        return web.json_response({"status": "error", "error": str(exc)}, status=400)
+    except Exception as exc:
+        for _tp in (staged_tmp, tmp_path):
+            if _tp and _tp.is_file():
+                try:
+                    _tp.unlink()
+                except OSError:
+                    pass
+        logger.error(f"[POST /api/models/upload] Lỗi: {exc}")
+        return web.json_response({"status": "error", "error": f"Lỗi tải trọng số: {exc}"}, status=500)
+
+
+async def api_models_activate(request: web.Request) -> web.Response:
+    """
+    POST /api/models/activate:
+      - action='activate' (mặc định): chuyển đổi model CPU an toàn bằng lock, KHÔNG fallback âm thầm.
+      - action='rollback': khôi phục trọng số từ bản sao lưu .bak.
+    """
+    from server.model_weights import activate_model_sync, rollback_weight_sync
+
+    try:
+        body = await request.json() if request.can_read_body else {}
+    except Exception:
+        return web.json_response({"status": "error", "error": "Dữ liệu JSON không hợp lệ."}, status=400)
+
+    action = str(body.get("action") or "activate").strip().lower()
+    avatar_id = str(body.get("avatar_id") or "").strip() or None
+    apply_all = bool(body.get("apply_all", False))
+
+    try:
+        if action == "rollback":
+            target = str(body.get("target") or body.get("model") or "wav2lip").strip().lower()
+            res = await asyncio.to_thread(rollback_weight_sync, target, avatar_id)
+            return web.json_response(res)
+        model_key = str(body.get("model") or "").strip().lower()
+        res = await asyncio.to_thread(activate_model_sync, model_key, avatar_id, apply_all)
+        return web.json_response(res)
+    except FileNotFoundError as exc:
+        return web.json_response({"status": "error", "error": str(exc)}, status=404)
+    except ValueError as exc:
+        return web.json_response({"status": "error", "error": str(exc)}, status=400)
+    except Exception as exc:
+        logger.error(f"[POST /api/models/activate] Lỗi: {exc}")
+        return web.json_response({"status": "error", "error": f"Lỗi kích hoạt/khôi phục model: {exc}"}, status=500)
+
+
 def _register_extra_routes(app: web.Application):
     app.router.add_get("/health", api_health)
+    app.router.add_get("/api/idle_video/{avatar_id}", api_idle_video)
     app.router.add_get("/api/global_config", api_global_config)
+    app.router.add_get("/api/models/status", api_models_status)
+    app.router.add_post("/api/models/upload", api_models_upload)
+    app.router.add_post("/api/models/activate", api_models_activate)
     app.router.add_post("/api/sessions/cleanup", api_sessions_cleanup)
     app.router.add_post("/api/cache/clear", api_cache_clear)
     app.router.add_get("/api/tts/status", api_tts_status)

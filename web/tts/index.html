@@ -755,7 +755,7 @@
     }
 
     const saved = localStorage.getItem("tts_server_url");
-    const migrated = (!saved || /:(8091|8020|8010)\b/.test(saved)) ? window.location.origin : saved;
+    const migrated = (!saved || /:(8091|8020|8010|9880)\b/.test(saved)) ? window.location.origin : saved;
     document.getElementById("serverUrl").value = migrated;
     localStorage.setItem("tts_server_url", migrated);
     applyUiLang();

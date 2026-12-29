@@ -48,3 +48,8 @@ data/tts_cache/
 venv_xtts/
 data/muxed_cache/
 data/recordings/
+
+# Debug & test artifacts
+debug_lip/
+test_sync.mp4
+test_vi.wav

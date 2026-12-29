@@ -114,36 +114,39 @@ class FaceParsing():
                     lh = max(12, ly2 - ly1)
                     lw = max(24, lx2 - lx1)
                     cx = int(round((lx1 + lx2) * 0.5))
-                    cy = int(round((ly1 + ly2) * 0.5 + 0.10 * lh))
-                    rx = max(14, int(round(lw * 0.62)))
-                    ry = max(12, int(round(lh * 0.92)))
+                    cy = int(round((ly1 + ly2) * 0.5 + 0.04 * lh))
+                    rx = max(12, int(round(lw * 0.54)))
+                    ry = max(10, int(round(lh * 0.68)))
 
                     ell = np.zeros((H_p, W_p), dtype=np.uint8)
                     cv2.ellipse(ell, (cx, cy), (rx, ry), 0, 0, 360, 255, -1)
 
-                    # Xói mòn từ viền hàm/cằm đi vào trong để tuyệt đối không cắt ngang viền cằm hoặc cổ
                     face_skin = np.isin(parsing, [1, 11, 12, 13]).astype(np.uint8) * 255
-                    erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 27))
+                    erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 29))
                     eroded_skin = cv2.erode(face_skin, erode_k, iterations=1)
                     allowed = cv2.bitwise_or(eroded_skin, lip_mask)
 
                     mouth_only = cv2.bitwise_and(ell, allowed)
                     mouth_only = cv2.bitwise_or(mouth_only, lip_mask)
-                    # Loại bỏ tuyệt đối vùng mũi (10) và toàn bộ nửa trên mặt
-                    top_cut = max(0, ly1 - int(lh * 0.22))
+                    # Cắt trên sát môi trên (giữ mũi & rãnh nhân trung gốc)
+                    top_cut = max(0, ly1 - int(lh * 0.16))
                     mouth_only[:top_cut, :] = 0
+                    # Cắt dưới bảo vệ 20-22% đáy bbox (giữ nguyên đường cằm & hàm sắc nét gốc)
+                    chin_cut = min(int(round(H_p * 0.80)), ly2 + int(round(lh * 0.22)))
+                    mouth_only[chin_cut:, :] = 0
+                    mouth_only = cv2.bitwise_or(mouth_only, lip_mask)
                     mouth_only[parsing == 10] = 0
                     parsing = mouth_only
                 else:
                     fallback_m = np.zeros((H_p, W_p), dtype=np.uint8)
                     cv2.ellipse(
                         fallback_m,
-                        (W_p // 2, int(H_p * 0.74)),
-                        (int(W_p * 0.20), int(H_p * 0.12)),
+                        (W_p // 2, int(H_p * 0.72)),
+                        (int(W_p * 0.18), int(H_p * 0.10)),
                         0, 0, 360, 255, -1,
                     )
-                    fallback_m[:int(H_p * 0.60), :] = 0
-                    fallback_m[int(H_p * 0.90):, :] = 0
+                    fallback_m[:int(H_p * 0.62), :] = 0
+                    fallback_m[int(H_p * 0.79):, :] = 0
                     fallback_m[parsing == 10] = 0
                     parsing = fallback_m
             else:

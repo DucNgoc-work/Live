@@ -146,13 +146,52 @@ def _patch_vixtts_vietnamese(model) -> None:
         tok._vixtts_vi_patched = True
 
 
-def _split_vietnamese_clauses(text: str, soft_words: int = 20) -> list[tuple[str, int]]:
+_VI_CONJUNCTIONS = {"và", "nhưng", "rồi", "khi", "để", "nên", "vì", "hoặc", "hay"}
+
+
+def _soft_split_long_clause(clause: str, soft_words: int = 18) -> list[str]:
+    """Tách mềm mệnh đề dài (>18 từ, không dấu câu) tại ranh giới mệnh đề tự nhiên (không cắt giữa cụm 'dường như', 'cùng với')."""
+    words = clause.split()
+    if len(words) <= soft_words:
+        return [clause]
+    mid = len(words) // 2
+    best_i = -1
+    best_dist = 999
+    for i in range(max(5, mid - 5), min(len(words) - 5, mid + 6)):
+        tok = re.sub(r"[^\w]", "", words[i]).lower()
+        if tok in _VI_CONJUNCTIONS:
+            d = abs(i - mid)
+            if d < best_dist:
+                best_dist = d
+                best_i = i
+    if best_i <= 0:
+        return [clause]
+    left = " ".join(words[:best_i]).strip()
+    right = " ".join(words[best_i:]).strip()
+    out: list[str] = []
+    if left:
+        out.extend(_soft_split_long_clause(left, soft_words=soft_words))
+    if right:
+        out.extend(_soft_split_long_clause(right, soft_words=soft_words))
+    return out or [clause]
+
+
+def _ensure_terminal_punct(text: str) -> str:
+    """Đảm bảo mọi mảnh câu đưa vào viXTTS kết thúc bằng dấu câu (tránh GPT-2 tự sinh 3-4s im lặng cuối)."""
+    s = str(text or "").strip().rstrip(",;:")
+    if not s:
+        return s
+    if s[-1] not in ".?!…":
+        s = s + "."
+    return s
+
+
+def _split_vietnamese_clauses(text: str, soft_words: int = 18) -> list[tuple[str, int]]:
     """
-    Tách văn bản tiếng Việt thành các vế thở tự nhiên CHỈ theo dấu câu:
-    - Tách câu theo `. ? ! ; : …` -> nghỉ thở 380ms.
-    - Chỉ khi câu dài hơn soft_words (mặc định 20 từ) mới tách mềm theo dấu `,` -> nghỉ thở 200ms.
-    - Không cắt cứng theo số ký tự để tránh đứt giữa từ hoặc giữa cụm nghĩa.
-    Trả về danh sách (clause_text, pause_ms_after).
+    Tách văn bản tiếng Việt thành các câu tự nhiên ~10-18 từ:
+    - Tách câu theo `. ? ! ; : …` -> nghỉ thở 280ms.
+    - Chỉ tách mềm theo `,` hoặc từ nối khi dài > 18 từ -> nghỉ thở 160ms.
+    - Giữ nguyên cụm từ liền mạch ("dường như chậm lại đôi chút").
     """
     cleaned = str(text or "").replace("\r", " ").replace("\n", " ")
     cleaned = cleaned.replace('"', "").replace("\u201c", "").replace("\u201d", "")
@@ -160,70 +199,115 @@ def _split_vietnamese_clauses(text: str, soft_words: int = 20) -> list[tuple[str
     if not cleaned:
         return []
 
-    # Tách câu theo dấu kết thúc câu
-    sent_parts = [p.strip() for p in re.split(r"(?<=[.?!;:…])\s+", cleaned) if p.strip()]
+    sent_parts = [p.strip() for p in re.split(r"(?<=[.?!;…])\s+", cleaned) if p.strip()]
     clauses: list[tuple[str, int]] = []
     for s_idx, sent in enumerate(sent_parts):
         is_last_sent = (s_idx == len(sent_parts) - 1)
         words = sent.split()
         if len(words) <= soft_words:
-            clauses.append((sent, 0 if is_last_sent else 380))
+            clauses.append((_ensure_terminal_punct(sent), 0 if is_last_sent else 280))
             continue
 
-        # Câu dài (> 20 từ) -> tách mềm theo dấu phẩy
-        sub_parts = [p.strip() for p in re.split(r"(?<=,)\s+", sent) if p.strip()]
-        if len(sub_parts) <= 1:
-            clauses.append((sent, 0 if is_last_sent else 380))
-            continue
-
-        buf = ""
+        comma_parts = [p.strip() for p in re.split(r"(?<=,)\s+", sent) if p.strip()]
         sub_out: list[str] = []
-        for sp in sub_parts:
-            cand = f"{buf} {sp}".strip() if buf else sp
-            if buf and len(cand.split()) > soft_words:
-                sub_out.append(buf)
-                buf = sp
-            else:
-                buf = cand
-        if buf:
-            sub_out.append(buf)
+        if len(comma_parts) > 1:
+            buf = ""
+            for sp in comma_parts:
+                cand = f"{buf} {sp}".strip() if buf else sp
+                if buf and len(cand.split()) > soft_words:
+                    sub_out.extend(_soft_split_long_clause(buf, soft_words=soft_words))
+                    buf = sp
+                else:
+                    buf = cand
+            if buf:
+                sub_out.extend(_soft_split_long_clause(buf, soft_words=soft_words))
+        else:
+            sub_out.extend(_soft_split_long_clause(sent, soft_words=soft_words))
 
         for c_idx, ch in enumerate(sub_out):
             if c_idx < len(sub_out) - 1:
-                clauses.append((ch, 200))
+                clauses.append((_ensure_terminal_punct(ch), 160))
             else:
-                clauses.append((ch, 0 if is_last_sent else 380))
+                clauses.append((_ensure_terminal_punct(ch), 0 if is_last_sent else 280))
     return clauses
+
+
+def _collapse_internal_silence(
+    wav_arr: np.ndarray,
+    sample_rate: int = 24000,
+    rms_thresh: float = 0.015,
+    max_gap_sec: float = 0.45,
+    keep_gap_sec: float = 0.18,
+) -> np.ndarray:
+    """Thu gọn khoảng lặng bất thường >0.45s ở giữa câu (lỗi ngắt gãy GPT-2 của viXTTS) về ~0.18s tự nhiên."""
+    arr = np.asarray(wav_arr, dtype=np.float32).reshape(-1)
+    win = max(1, int(round(sample_rate * 0.015)))
+    n_win = arr.size // win
+    if n_win < 10:
+        return arr
+    frames = arr[: n_win * win].reshape(n_win, win)
+    rms = np.sqrt(np.mean(frames ** 2, axis=1))
+    is_sil = rms < rms_thresh
+    max_sil_w = max(1, int(round(max_gap_sec / 0.015)))
+    keep_sil_w = max(1, int(round(keep_gap_sec / 0.015)))
+
+    pieces: list[np.ndarray] = []
+    i = 0
+    while i < n_win:
+        if not is_sil[i]:
+            j = i
+            while j < n_win and not is_sil[j]:
+                j += 1
+            pieces.append(arr[i * win : j * win])
+            i = j
+        else:
+            j = i
+            while j < n_win and is_sil[j]:
+                j += 1
+            if (j - i) > max_sil_w and i > 0 and j < n_win:
+                half = keep_sil_w // 2
+                pieces.append(arr[i * win : (i + half) * win])
+                pieces.append(arr[(j - (keep_sil_w - half)) * win : j * win])
+            else:
+                pieces.append(arr[i * win : j * win])
+            i = j
+    if n_win * win < arr.size:
+        pieces.append(arr[n_win * win :])
+    return np.concatenate(pieces, axis=0) if pieces else arr
 
 
 def _trim_clause_silence(
     wav_arr: np.ndarray,
     sample_rate: int = 24000,
-    keep_edge_ms: int = 80,
-    rms_thresh: float = 0.008,
+    keep_lead_ms: int = 55,
+    keep_trail_ms: int = 110,
+    rms_thresh: float | None = None,
 ) -> np.ndarray:
     """
-    Cắt khoảng lặng thừa quá dài ở đầu/cuối mỗi vế âm thanh từ viXTTS,
-    nhưng giữ lại ~80ms padding mềm để không bị cụt phụ âm đầu (b, p, m, t).
+    VAD/Energy trim mạnh tay cắt sạch khoảng im lặng thừa đầu (>55ms) và cuối (>110ms),
+    thu gọn khoảng lặng giữa câu bất thường (>0.45s -> 0.18s) và giữ fade-in/out mềm 15ms.
     """
     arr = np.asarray(wav_arr, dtype=np.float32).reshape(-1)
     if arr.size < 256:
         return arr
-    win = max(1, int(round(sample_rate * 0.015)))  # cửa sổ 15ms
+    win = max(1, int(round(sample_rate * 0.015)))  # 15ms
     n_win = arr.size // win
     if n_win < 2:
         return arr
     frames = arr[: n_win * win].reshape(n_win, win)
     rms = np.sqrt(np.mean(frames ** 2, axis=1))
-    active = np.flatnonzero(rms >= rms_thresh)
+    p90 = float(np.percentile(rms, 90)) if rms.size else 0.0
+    thresh = float(rms_thresh) if rms_thresh is not None else max(0.018, 0.08 * p90)
+    active = np.flatnonzero(rms >= thresh)
     if active.size == 0:
         return arr
-    pad_samples = max(0, int(round(sample_rate * keep_edge_ms / 1000.0)))
-    start = max(0, int(active[0]) * win - pad_samples)
-    end = min(arr.size, (int(active[-1]) + 1) * win + pad_samples)
+    lead_pad = max(0, int(round(sample_rate * keep_lead_ms / 1000.0)))
+    trail_pad = max(0, int(round(sample_rate * keep_trail_ms / 1000.0)))
+    start = max(0, int(active[0]) * win - lead_pad)
+    end = min(arr.size, (int(active[-1]) + 1) * win + trail_pad)
     out = arr[start:end].copy()
-    # Fade mềm 10ms ở 2 đầu tránh tiếng tách
-    fade = min(out.size // 4, max(1, int(round(sample_rate * 0.010))))
+    out = _collapse_internal_silence(out, sample_rate=sample_rate, rms_thresh=thresh, max_gap_sec=0.45, keep_gap_sec=0.18)
+    fade = min(out.size // 4, max(1, int(round(sample_rate * 0.015))))
     if fade > 1:
         ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
         out[:fade] *= ramp
@@ -231,11 +315,11 @@ def _trim_clause_silence(
     return out
 
 
-def _wav_float_to_bytes(wav_arr: np.ndarray, sample_rate: int = 24000) -> bytes:
+def _wav_float_to_bytes(wav_arr: np.ndarray, sample_rate: int = 24000, target_peak: float = 0.90) -> bytes:
     arr = np.asarray(wav_arr, dtype=np.float32).reshape(-1)
     peak = float(np.max(np.abs(arr))) if arr.size else 0.0
-    if peak > 1.0:
-        arr = arr / peak
+    if peak > 1e-4:
+        arr = arr * (float(target_peak) / peak)
     pcm16 = np.clip(arr * 32767.0, -32768.0, 32767.0).astype(np.int16)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -395,12 +479,13 @@ def synthesize_wav_bytes(text: str, speaker_wav: str, language: str = "vi") -> b
     if lang not in ("vi", "en", "zh-cn", "ja", "ko", "fr", "de", "es"):
         lang = "vi"
 
-    clauses = _split_vietnamese_clauses(clean_text, soft_words=20)
+    clauses = _split_vietnamese_clauses(clean_text, soft_words=18)
     if not clauses:
         raise ValueError("Văn bản rỗng sau khi chuẩn hóa.")
 
     t0 = time.perf_counter()
     try:
+        raw_total_samples = 0
         with _SYNTH_LOCK:
             gpt_cond_latent, speaker_embedding = _get_latents(wav_path)
             wav_parts: list[np.ndarray] = []
@@ -410,16 +495,17 @@ def synthesize_wav_bytes(text: str, speaker_wav: str, language: str = "vi") -> b
                     language=lang,
                     gpt_cond_latent=gpt_cond_latent,
                     speaker_embedding=speaker_embedding,
-                    temperature=0.68,
+                    temperature=0.60,
                     length_penalty=1.0,
-                    repetition_penalty=4.5,
-                    top_k=50,
-                    top_p=0.85,
-                    speed=0.97,
+                    repetition_penalty=2.0,
+                    top_k=45,
+                    top_p=0.82,
+                    speed=0.95,
                     enable_text_splitting=False,
                 )
-                part_wav = np.asarray(out["wav"], dtype=np.float32).reshape(-1)
-                part_wav = _trim_clause_silence(part_wav, sample_rate=_MODEL_SR, keep_edge_ms=80)
+                part_raw = np.asarray(out["wav"], dtype=np.float32).reshape(-1)
+                raw_total_samples += int(part_raw.size)
+                part_wav = _trim_clause_silence(part_raw, sample_rate=_MODEL_SR, keep_lead_ms=55, keep_trail_ms=110)
                 if part_wav.size:
                     wav_parts.append(part_wav)
                     if pause_ms_after > 0 and idx < len(clauses) - 1:
@@ -428,14 +514,21 @@ def synthesize_wav_bytes(text: str, speaker_wav: str, language: str = "vi") -> b
 
         if wav_arr.size == 0:
             raise RuntimeError("viXTTS trả về mảng âm thanh rỗng (0 mẫu).")
-        wav_bytes = _wav_float_to_bytes(wav_arr, sample_rate=_MODEL_SR)
+        raw_wav_s = raw_total_samples / float(_MODEL_SR) if _MODEL_SR else 0.0
+        trimmed_wav_s = len(wav_arr) / float(_MODEL_SR) if _MODEL_SR else 0.0
+        rms_val = float(np.sqrt(np.mean(wav_arr ** 2)))
+        rms_db = 20.0 * float(np.log10(max(rms_val, 1e-6)))
+        if rms_val < 1e-4:
+            logger.warning(f"[TTS_CHECK] Cảnh báo audio đầu ra viXTTS quá nhỏ / im lặng (rms={rms_val:.6f})!")
+        wav_bytes = _wav_float_to_bytes(wav_arr, sample_rate=_MODEL_SR, target_peak=0.90)
         if len(wav_bytes) <= 256 or not wav_bytes.startswith(b"RIFF"):
             raise RuntimeError(f"viXTTS trả về header WAV không hợp lệ ({len(wav_bytes)} bytes).")
 
         dt = time.perf_counter() - t0
-        dur = len(wav_arr) / float(_MODEL_SR) if _MODEL_SR else 0.0
         logger.info(
-            f"[LocalViXTTS] OK ({lang}, {dur:.2f}s audio, {dt:.2f}s) ref={os.path.basename(wav_path)}"
+            f"[TTS_CHECK] raw_wav_s={raw_wav_s:.3f}s trimmed_wav_s={trimmed_wav_s:.3f}s "
+            f"sample_rate={_MODEL_SR}Hz rms={rms_val:.4f} rms_db={rms_db:.1f}dB "
+            f"clauses={len(clauses)} render_time_s={dt:.2f}s ref={os.path.basename(wav_path)}"
         )
         return wav_bytes
     except Exception:

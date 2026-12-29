@@ -47,21 +47,20 @@ class UltralightAvatar(BaseAvatar):
             os.path.join("models", "ultralight", f"{self.avatar_id}.pth"),
             os.path.join("models", "ultralight", self.avatar_id, "ultralight.pth"),
             os.path.join("models", "ultralight.pth"),
-            os.path.join("data", "avatars", "tam", "ultralight.pth"),
         ]
         ckpt_path = next((p for p in candidates if os.path.isfile(p)), None)
-        shared_base = os.path.normpath(ckpt_path or "") == os.path.normpath(os.path.join("data", "avatars", "tam", "ultralight.pth")) and self.avatar_id != "tam"
+        self.checkpoint_path = ckpt_path or ""
         hubert_dir = os.path.join("models", "hubert-large-ls960-ft")
 
         if not ckpt_path:
             logger.warning(
-                f"Ultralight chưa có checkpoint nhân vật ({candidates[0]} hoặc {candidates[1]}) -> chạy scripts/train_ultralight.py --avatar_id {self.avatar_id} trên GPU."
+                f"Ultralight chưa có checkpoint nhân vật ({candidates[0]} hoặc {candidates[1]}) -> chạy training/ultralight/train_ultralight.py --avatar_id {self.avatar_id} trên Colab/GPU."
             )
             return
 
         if not os.path.isdir(hubert_dir):
             logger.warning(
-                f"Ultralight thiếu thư mục HuBERT ({hubert_dir}) -> dùng đồng bộ miệng nhẹ."
+                f"Ultralight thiếu thư mục HuBERT ({hubert_dir}) -> không thể nạp Ultralight."
             )
             return
 
@@ -82,21 +81,16 @@ class UltralightAvatar(BaseAvatar):
                 state = {k.replace("module.", ""): v for k, v in state.items()}
 
             net = UltralightUNet(6, mode="hubert")
-            missing, unexpected = net.load_state_dict(state, strict=False)
-            if missing or unexpected:
-                logger.warning(
-                    f"Ultralight load_state_dict chênh lệch key: missing={len(missing)}, unexpected={len(unexpected)}"
-                )
+            net.load_state_dict(state, strict=True)
+            for p_name, p_val in net.named_parameters():
+                if p_val.is_floating_point() and not bool(torch.isfinite(p_val).all()):
+                    raise ValueError(f"Tham số Ultralight '{p_name}' chứa NaN/Inf.")
             self.model = net.to(self.device).eval()
             self.audio_feat = Audio2Feature(model_path=hubert_dir)
             epochs_info = f", epochs={ckpt_meta.get('epochs')}" if isinstance(ckpt_meta, dict) and "epochs" in ckpt_meta else ""
             if isinstance(ckpt_meta, dict) and int(ckpt_meta.get("epochs", 999)) < 30:
                 logger.warning(
                     f"Checkpoint {ckpt_path} mới huấn luyện {ckpt_meta.get('epochs')} epoch (loss={ckpt_meta.get('best_loss')}) -> nên train 80-150 epoch trên GPU để miệng nét tối đa."
-                )
-            if shared_base:
-                logger.info(
-                    f"[Ultralight] Nhân vật '{self.avatar_id}' chưa có ultralight.pth riêng -> dùng tạm checkpoint nền dùng chung {ckpt_path} (nên train thêm 80-150 epoch riêng cho từng nhân vật trên GPU)."
                 )
             logger.info(
                 f"Đã nạp Ultralight ({len(state)} tensors, coord_mode={self.coord_mode}{epochs_info}) từ {ckpt_path} trên {self.device.upper()}"

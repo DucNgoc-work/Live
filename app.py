@@ -37,12 +37,13 @@ else:
     except Exception:
         pass
 
-# Tự động nạp đủ 3 engine avatar vào AVATAR_REGISTRY
+# Nạp engine avatar CPU (chỉ nạp musetalk khi có GPU CUDA để tránh chặn khởi động CPU)
 try:
-    import avatars.musetalk_avatar
     import avatars.ultralight_avatar
+    if torch.cuda.is_available():
+        import avatars.musetalk_avatar
 except Exception as e:
-    print("Cảnh báo nạp musetalk/ultralight:", e)
+    print("Cảnh báo nạp ultralight/musetalk:", e)
 
 # Đăng ký chuẩn wav2lip vào AVATAR_REGISTRY
 from registry import AVATAR_REGISTRY
@@ -145,7 +146,8 @@ async def on_shutdown(app):
 
 
 def create_app() -> web.Application:
-    app = web.Application()
+    # Cho phép tải lên trọng số .pth/.pt/.onnx dạng stream tối đa 2 GB
+    app = web.Application(client_max_size=2 * 1024 * 1024 * 1024)
     setup_routes(app)
     app.on_startup.append(on_startup)
     app.on_shutdown.append(on_shutdown)

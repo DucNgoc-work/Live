@@ -9,6 +9,7 @@ Mỗi câu văn bản được:
 """
 import asyncio
 import hashlib
+import inspect
 import os
 import re
 import shutil
@@ -77,15 +78,17 @@ def make_chunk_id(
     voice_key: str,
     fps: int = MUXED_FPS,
     tail_idle_crossfade: bool = False,
+    weight_name: str = "",
 ) -> str:
-    """Tạo mã hash ổn định cho 1 đoạn video .mp4 đã mux theo avatar + model + giọng + fps + gesture_speed + offset + câu nói (CFR 25fps v5)."""
+    """Tạo mã hash ổn định cho 1 đoạn video .mp4 đã mux theo avatar + model + weight_name + giọng + fps + gesture_speed + offset + câu nói (CFR 25fps v9)."""
     offset_f = get_audio_lip_offset_frames()
     gs = float(get_gesture_speed())
     tail_tag = "t1" if tail_idle_crossfade else "t0"
+    w_tag = (weight_name or model_name or "").strip().lower()
     raw = (
-        f"{(avatar_id or '').strip().lower()}|{(model_name or '').strip().lower()}|"
+        f"{(avatar_id or '').strip().lower()}|{(model_name or '').strip().lower()}|w={w_tag}|"
         f"{(text or '').strip()}|{(voice_key or '').strip()}|"
-        f"fps{int(fps)}|gs{gs:.2f}|off{offset_f}|{tail_tag}|cfr25v5"
+        f"fps{int(fps)}|gs{gs:.2f}|off{offset_f}|{tail_tag}|cfr25v9"
     )
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:24]
 
@@ -272,26 +275,47 @@ def render_muxed_mp4_sync(
             has_whole_clip = (
                 callable(getattr(avatar, "render_muxed_frames", None))
                 and getattr(avatar, "model", None) is not None
-                and getattr(avatar, "audio_feat", None) is not None
             )
             has_batch = callable(getattr(avatar, "render_batch", None))
 
             all_base_idxs = _predict_base_indices(avatar, n_frames)
             rendered_all: list[np.ndarray] | None = None
+            mel_frames_count = 0
             if has_whole_clip:
-                rendered_all = avatar.render_muxed_frames(
-                    pcm_for_lip,
-                    n_frames=n_frames,
-                    fps=fps,
-                    offset_samples=offset_samples,
-                    batch_size=bs,
-                )
-                if not rendered_all:
-                    raise RuntimeError("Ultralight render_muxed_frames không trả về khung hình nào.")
-                rendered_first = rendered_all
-                for b_idx, r_img in zip(all_base_idxs, rendered_all):
-                    _measure_diff(avatar, b_idx, r_img)
-            else:
+                sig_params = inspect.signature(avatar.render_muxed_frames).parameters
+                if "offset_frames" in sig_params:
+                    logger.info(f"[SYNC] Start {model_name} render: n_frames={n_frames} fps={fps} offset_frames={offset_frames:+d}")
+                    res_clip = avatar.render_muxed_frames(
+                        pcm_for_lip,
+                        n_frames=n_frames,
+                        fps=fps,
+                        offset_frames=offset_frames,
+                        batch_size=max(2, bs),
+                    )
+                else:
+                    if getattr(avatar, "audio_feat", None) is None:
+                        has_whole_clip = False
+                        res_clip = None
+                    else:
+                        logger.info(f"[SYNC] Start {model_name} render: n_frames={n_frames} fps={fps} offset_samples={offset_samples:+d}")
+                        res_clip = avatar.render_muxed_frames(
+                            pcm_for_lip,
+                            n_frames=n_frames,
+                            fps=fps,
+                            offset_samples=offset_samples,
+                            batch_size=bs,
+                        )
+                if has_whole_clip:
+                    if isinstance(res_clip, tuple):
+                        rendered_all, mel_frames_count = res_clip
+                    else:
+                        rendered_all = res_clip
+                    if not rendered_all:
+                        raise RuntimeError(f"{model_name} render_muxed_frames không trả về khung hình nào.")
+                    rendered_first = rendered_all
+                    for b_idx, r_img in zip(all_base_idxs, rendered_all):
+                        _measure_diff(avatar, b_idx, r_img)
+            if rendered_all is None:
                 # Render lô đầu tiên để lấy kích thước chuẩn (chẵn) cho FFmpeg
                 first_batch = windows[:bs]
                 first_base_idxs = all_base_idxs[: len(first_batch)]
@@ -321,7 +345,7 @@ def render_muxed_mp4_sync(
                 "-fps_mode", "cfr",
                 "-af", "aresample=async=1:first_pts=0",
                 "-c:v", "libx264",
-                "-preset", "veryfast",
+                "-preset", "ultrafast",
                 "-crf", "20",
                 "-pix_fmt", "yuv420p",
                 "-c:a", "aac",
@@ -426,11 +450,16 @@ def render_muxed_mp4_sync(
                 f"[LipSync WARNING] Không phát hiện thay đổi khẩu hình so với khung gốc! "
                 f"(avatar={avatar_id}, model={model_name}, rms={overall_rms:.4f})"
             )
+        try:
+            from server.model_weights import get_avatar_weight_tag
+            weight_file = get_avatar_weight_tag(avatar)
+        except Exception:
+            weight_file = os.path.basename(str(getattr(avatar, "checkpoint_path", "") or model_name))
         logger.info(
-            f"[LipSync] Done {os.path.basename(out_mp4)} ({out_w}x{out_h}@{fps}fps CFR) | "
-            f"model={model_name}, offset_frames={offset_frames:+d}, total_offset_ms={total_offset_ms:+.1f}, "
-            f"num_frames={n_frames_total} (tail={tail_frames}), duration_wav={duration_total_sec:.3f}s, duration_mp4={mp4_dur:.3f}s, "
-            f"delta_ms={delta_ms:+.1f}ms, active_lip={active_lip_frames}/{n_frames}, max_mouth_diff={max_mouth_diff:.1f}, mất {elapsed:.2f}s"
+            f"[SYNC] Mux done {os.path.basename(out_mp4)} ({out_w}x{out_h}@{fps}fps CFR) | "
+            f"model_used={model_name}, weight_file={weight_file}, mel_frames={mel_frames_count}, video_frames={n_frames_total} (tail={tail_frames}), "
+            f"audio_lip_offset={offset_frames:+d}, duration_wav={duration_total_sec:.3f}s, duration_mp4={mp4_dur:.3f}s, "
+            f"delta_s={delta_ms / 1000.0:+.4f}s, active_lip={active_lip_frames}/{n_frames}, max_mouth_diff={max_mouth_diff:.1f}, render_time_s={elapsed:.2f}s"
         )
         return out_mp4
     except Exception:
@@ -535,18 +564,37 @@ def schedule_background_chunks(tasks_spec: list[dict]) -> None:
                         fut.set_result(cached)
                         continue
                     out_mp4 = _chunk_mp4_path(cid)
-                    pcm_48k, _eng = await spec["synth_coro_factory"]()
-                    await asyncio.to_thread(
-                        render_muxed_mp4_sync,
-                        spec["avatar"],
-                        pcm_48k,
-                        out_mp4,
-                        spec.get("fps", MUXED_FPS),
-                        4,
-                        bool(spec.get("is_last_chunk", False)),
+                    logger.info(f"[SYNC] Start TTS clone chunk={cid[:8]} text='{spec.get('text', '')[:50]}'")
+                    pcm_48k, _eng = await asyncio.wait_for(spec["synth_coro_factory"](), timeout=90.0)
+                    pcm_f = np.asarray(pcm_48k, dtype=np.float32) / 32768.0
+                    c_rms = float(np.sqrt(np.mean(pcm_f ** 2))) if pcm_f.size else 0.0
+                    c_db = 20.0 * float(np.log10(max(c_rms, 1e-6)))
+                    logger.info(
+                        f"[SYNC] TTS ready chunk={cid[:8]} engine={_eng} duration_wav={pcm_f.size / 48000.0:.3f}s "
+                        f"sample_rate=48000Hz rms_db={c_db:.1f}dB"
+                    )
+                    await asyncio.wait_for(
+                        asyncio.to_thread(
+                            render_muxed_mp4_sync,
+                            spec["avatar"],
+                            pcm_48k,
+                            out_mp4,
+                            spec.get("fps", MUXED_FPS),
+                            4,
+                            bool(spec.get("is_last_chunk", False)),
+                        ),
+                        timeout=90.0,
                     )
                     if not fut.done():
                         fut.set_result(out_mp4)
+                except asyncio.TimeoutError:
+                    err_msg = "TimeoutError: quá 90s cho TTS/render câu trên CPU."
+                    logger.error(f"[SYNC] {err_msg} chunk={cid[:8]}")
+                    while len(_CHUNK_ERRORS) >= 64:
+                        _CHUNK_ERRORS.pop(next(iter(_CHUNK_ERRORS)), None)
+                    _CHUNK_ERRORS[cid] = err_msg
+                    if not fut.done():
+                        fut.set_result("")
                 except Exception as exc:
                     err_msg = f"{type(exc).__name__}: {exc}"
                     try:

@@ -1,0 +1,821 @@
+"""
+Quản lý, kiểm tra (strict=True), tải lên dạng stream, sao lưu (.bak),
+kích hoạt an toàn bằng lock và khôi phục trọng số chạy CPU cho LiveTalking (cổng 8030).
+
+Chỉ quản lý các model chạy CPU:
+  - wav2lip      -> models/wav2lip.pth (96x96 Standard)
+  - wav2lip_gan  -> models/wav2lip_gan.pth (96x96 GAN)
+  - ultralight   -> data/avatars/<id>/ultralight.pth hoặc models/ultralight.pth (kèm HuBERT)
+
+Tạm ẩn MuseTalk (GPU CUDA) khỏi danh sách model CPU hoạt động mặc định.
+"""
+from __future__ import annotations
+
+import datetime
+import hashlib
+import os
+import re
+import shutil
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import cv2
+import torch
+import yaml
+
+from config import CONFIG, CONFIG_PATH
+from utils.logger import get_logger
+
+logger = get_logger("ModelWeights")
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+MODELS_DIR = (PROJECT_ROOT / "models").resolve()
+AVATARS_DIR = (PROJECT_ROOT / "data" / "avatars").resolve()
+
+ALLOWED_EXTENSIONS = {".pth", ".pt", ".onnx"}
+CPU_MODEL_KEYS = ("wav2lip", "wav2lip_gan", "ultralight")
+
+# Lock toàn cục bảo vệ việc ghi file/đổi trọng số đồng thời với render CPU
+_WEIGHT_OP_LOCK = threading.Lock()
+_META_CACHE: dict[tuple[str, float, int], dict[str, Any]] = {}
+_VALIDATION_CACHE: dict[tuple[str, float, int], dict[str, Any]] = {}
+_WEIGHT_TAG_CACHE: dict[tuple[str, float, int], str] = {}
+
+
+def sanitize_filename(name: str) -> str:
+    base = Path(str(name or "").replace("\\", "/")).name
+    if not base or base in (".", ".."):
+        raise ValueError("Tên file trọng số không hợp lệ.")
+    clean = re.sub(r"[^a-zA-Z0-9._-]", "_", base)
+    clean = re.sub(r"\.{2,}", ".", clean).strip("._")
+    if not clean:
+        raise ValueError("Tên file trọng số sau khi chuẩn hóa bị rỗng.")
+    ext = Path(clean).suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise ValueError(f"Định dạng '{ext}' không được hỗ trợ. Chỉ chấp nhận: .pth, .pt, .onnx.")
+    return clean
+
+
+def _safe_avatar_id(avatar_id: str | None) -> str:
+    raw = str(avatar_id or "").strip()
+    clean = re.sub(r"[^a-zA-Z0-9_-]", "", raw)
+    return clean
+
+
+def _clear_all_caches() -> None:
+    _META_CACHE.clear()
+    _VALIDATION_CACHE.clear()
+    _WEIGHT_TAG_CACHE.clear()
+    try:
+        import avatars as _av_pkg
+        if hasattr(_av_pkg, "_UL_VALIDATION_CACHE"):
+            _av_pkg._UL_VALIDATION_CACHE.clear()
+    except Exception:
+        pass
+    try:
+        import server.webrtc as _sw
+        if hasattr(_sw, "_PREWARMED_AVATARS"):
+            _sw._PREWARMED_AVATARS.clear()
+    except Exception:
+        pass
+
+
+def _get_render_lock():
+    try:
+        from server.muxed_renderer import _GLOBAL_RENDER_LOCK
+        return _GLOBAL_RENDER_LOCK
+    except Exception:
+        return threading.Lock()
+
+
+def _sha256_short(path: Path, length: int = 12, full: bool = True) -> str:
+    h = hashlib.sha256()
+    size = path.stat().st_size
+    with open(path, "rb") as f:
+        if full or size <= 128 * 1024 * 1024:
+            while True:
+                chunk = f.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+        else:
+            # File phụ trợ > 128MB (vd viXTTS 1.8GB / HuBERT 1.2GB): băm nhanh đầu + giữa + cuối + kích thước
+            h.update(str(size).encode("utf-8"))
+            h.update(f.read(2 * 1024 * 1024))
+            f.seek(size // 2)
+            h.update(f.read(2 * 1024 * 1024))
+            f.seek(max(0, size - 2 * 1024 * 1024))
+            h.update(f.read(2 * 1024 * 1024))
+    return h.hexdigest()[:length]
+
+
+def get_file_meta(path: Path, full_hash: bool = True) -> dict[str, Any]:
+    resolved = path.resolve()
+    bak_path = Path(str(resolved) + ".bak")
+    if not resolved.is_file():
+        return {
+            "exists": False,
+            "file_name": resolved.name,
+            "file_path": _rel_posix(resolved),
+            "size_mb": 0.0,
+            "updated_at": "",
+            "sha256": "",
+            "has_backup": bak_path.is_file(),
+        }
+    st = resolved.stat()
+    key = (str(resolved), float(st.st_mtime), int(st.st_size))
+    cached = _META_CACHE.get(key)
+    if cached is not None:
+        out = dict(cached)
+        out["has_backup"] = bak_path.is_file()
+        return out
+    dt = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+    meta = {
+        "exists": True,
+        "file_name": resolved.name,
+        "file_path": _rel_posix(resolved),
+        "size_mb": round(st.st_size / (1024 * 1024), 2),
+        "updated_at": dt,
+        "sha256": _sha256_short(resolved, 12, full=full_hash),
+        "has_backup": bak_path.is_file(),
+    }
+    _META_CACHE[key] = meta
+    return dict(meta)
+
+
+def _rel_posix(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(PROJECT_ROOT).as_posix()
+    except Exception:
+        return path.resolve().as_posix()
+
+
+def resolve_wav2lip_weight_path(variant: str = "wav2lip") -> Path:
+    v = (variant or "wav2lip").strip().lower()
+    if v == "wav2lip_gan":
+        for p in (MODELS_DIR / "wav2lip_gan.pth", MODELS_DIR / "wav2lip" / "wav2lip_gan.pth"):
+            if p.is_file():
+                return p.resolve()
+        return (MODELS_DIR / "wav2lip_gan.pth").resolve()
+    # wav2lip standard (tôn trọng wav2lip256.pth nếu có, mặc định models/wav2lip.pth)
+    for p in (
+        MODELS_DIR / "wav2lip256.pth",
+        MODELS_DIR / "wav2lip" / "wav2lip256.pth",
+        MODELS_DIR / "wav2lip.pth",
+        MODELS_DIR / "wav2lip" / "wav2lip.pth",
+    ):
+        if p.is_file():
+            return p.resolve()
+    return (MODELS_DIR / "wav2lip.pth").resolve()
+
+
+def resolve_ultralight_weight_path(avatar_id: str | None = None) -> tuple[Path | None, str]:
+    aid = _safe_avatar_id(avatar_id)
+    if aid:
+        for p in (
+            AVATARS_DIR / aid / "ultralight.pth",
+            MODELS_DIR / "ultralight" / f"{aid}.pth",
+            MODELS_DIR / "ultralight" / aid / "ultralight.pth",
+        ):
+            if p.is_file():
+                return p.resolve(), "avatar"
+    shared = MODELS_DIR / "ultralight.pth"
+    if shared.is_file():
+        return shared.resolve(), "shared"
+    return None, "none"
+
+
+def resolve_upload_dest(target: str, filename: str, avatar_id: str | None = None) -> tuple[str, Path]:
+    """Xác định đích lưu an toàn tuyệt đối (Path.resolve) theo target."""
+    t = str(target or "").strip().lower()
+    clean_name = sanitize_filename(filename)
+    ext = Path(clean_name).suffix.lower()
+
+    if t == "wav2lip":
+        if ext not in (".pth", ".pt"):
+            raise ValueError("Trọng số Wav2Lip phải có đuôi .pth hoặc .pt.")
+        return "wav2lip", (MODELS_DIR / "wav2lip.pth").resolve()
+    if t == "wav2lip_gan":
+        if ext not in (".pth", ".pt"):
+            raise ValueError("Trọng số Wav2Lip GAN phải có đuôi .pth hoặc .pt.")
+        return "wav2lip_gan", (MODELS_DIR / "wav2lip_gan.pth").resolve()
+    if t == "ultralight":
+        if ext not in (".pth", ".pt"):
+            raise ValueError("Trọng số Ultralight phải có đuôi .pth hoặc .pt.")
+        aid = _safe_avatar_id(avatar_id)
+        if aid:
+            dest_dir = (AVATARS_DIR / aid).resolve()
+            if not dest_dir.is_dir():
+                raise ValueError(f"Không tìm thấy thư mục nhân vật '{aid}'.")
+            return "ultralight", (dest_dir / "ultralight.pth").resolve()
+        return "ultralight", (MODELS_DIR / "ultralight.pth").resolve()
+    if t in ("onnx", "scrfd_onnx"):
+        if ext != ".onnx":
+            raise ValueError("File ONNX phải có đuôi .onnx.")
+        if t == "scrfd_onnx" or clean_name.lower() == "scrfd_2.5g_kps.onnx":
+            return "onnx", (MODELS_DIR / "scrfd_2.5g_kps.onnx").resolve()
+        return "onnx", (MODELS_DIR / clean_name).resolve()
+    raise ValueError(f"Đích tải lên '{target}' không hợp lệ. Chọn: wav2lip, wav2lip_gan, ultralight, hoặc onnx.")
+
+
+def _extract_state_dict(raw: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    meta: dict[str, Any] = {}
+    if isinstance(raw, dict) and "state_dict" in raw and isinstance(raw["state_dict"], dict):
+        meta = {k: v for k, v in raw.items() if k != "state_dict"}
+        state = raw["state_dict"]
+    elif isinstance(raw, dict) and "model" in raw and isinstance(raw["model"], dict):
+        meta = {k: v for k, v in raw.items() if k != "model"}
+        state = raw["model"]
+    elif isinstance(raw, dict):
+        state = raw
+    else:
+        raise ValueError(f"Cấu trúc checkpoint không hợp lệ ({type(raw).__name__}).")
+    clean = {str(k).replace("module.", ""): v for k, v in state.items()}
+    if not clean:
+        raise ValueError("state_dict rỗng.")
+    return clean, meta
+
+
+def _check_tensors_finite(state: dict[str, Any]) -> None:
+    for k, v in state.items():
+        if isinstance(v, torch.Tensor) and v.is_floating_point():
+            if not bool(torch.isfinite(v).all()):
+                raise ValueError(f"Tensor '{k}' chứa giá trị NaN hoặc Inf!")
+
+
+def validate_wav2lip_weight(path: Path, force: bool = False) -> dict[str, Any]:
+    resolved = path.resolve()
+    if not resolved.is_file():
+        return {"ok": False, "status": "missing_weights", "error": f"Không tìm thấy file {resolved.name}."}
+    st = resolved.stat()
+    cache_key = (f"w2l:{resolved}", float(st.st_mtime), int(st.st_size))
+    if not force and cache_key in _VALIDATION_CACHE:
+        return dict(_VALIDATION_CACHE[cache_key])
+
+    try:
+        from avatars.wav2lip.models.wav2lip import Wav2Lip
+
+        raw = torch.load(str(resolved), map_location="cpu", weights_only=False)
+        clean, _ = _extract_state_dict(raw)
+        _check_tensors_finite(clean)
+
+        model = Wav2Lip().eval()
+        model.load_state_dict(clean, strict=True)
+
+        mel = torch.zeros((1, 1, 80, 16), dtype=torch.float32)
+        img = torch.zeros((1, 6, 96, 96), dtype=torch.float32)
+        with torch.inference_mode():
+            t0 = time.perf_counter()
+            out = model(mel, img)
+            cpu_ms = (time.perf_counter() - t0) * 1000.0
+
+        if tuple(out.shape) != (1, 3, 96, 96):
+            raise ValueError(f"Output shape không khớp: {tuple(out.shape)} != (1, 3, 96, 96).")
+        if not bool(torch.isfinite(out).all()):
+            raise ValueError("Output forward pass chứa NaN hoặc Inf.")
+        omin = float(out.min().item())
+        omax = float(out.max().item())
+        if omin < -1e-4 or omax > 1.0 + 1e-4:
+            raise ValueError(f"Output ngoài miền [0, 1]: [{omin:.4f}, {omax:.4f}].")
+
+        bn = resolved.name.lower()
+        variant = "256x256 HD" if "256" in bn else ("96x96 GAN" if "gan" in bn else "96x96 Standard")
+        res = {
+            "ok": True,
+            "status": "ready",
+            "variant": variant,
+            "num_tensors": len(clean),
+            "output_shape": list(out.shape),
+            "out_range": [round(omin, 4), round(omax, 4)],
+            "cpu_ms": round(cpu_ms, 2),
+            "error": "",
+        }
+    except Exception as exc:
+        res = {"ok": False, "status": "invalid_weights", "error": f"Trọng số Wav2Lip không hợp lệ: {exc}"}
+
+    if not force:
+        _VALIDATION_CACHE[cache_key] = res
+    return dict(res)
+
+
+def validate_ultralight_weight(path: Path, force: bool = False) -> dict[str, Any]:
+    resolved = path.resolve()
+    if not resolved.is_file():
+        return {"ok": False, "status": "missing_weights", "error": f"Không tìm thấy file {resolved.name}."}
+    st = resolved.stat()
+    cache_key = (f"ul:{resolved}", float(st.st_mtime), int(st.st_size))
+    if not force and cache_key in _VALIDATION_CACHE:
+        return dict(_VALIDATION_CACHE[cache_key])
+
+    try:
+        from avatars.ultralight.unet import Model as UltralightUNet
+
+        raw = torch.load(str(resolved), map_location="cpu", weights_only=False)
+        clean, meta = _extract_state_dict(raw)
+        _check_tensors_finite(clean)
+
+        model = UltralightUNet(6, mode="hubert").eval()
+        model.load_state_dict(clean, strict=True)
+
+        img = torch.zeros((1, 6, 160, 160), dtype=torch.float32)
+        aud = torch.zeros((1, 16, 32, 32), dtype=torch.float32)
+        with torch.inference_mode():
+            t0 = time.perf_counter()
+            out = model(img, aud)
+            cpu_ms = (time.perf_counter() - t0) * 1000.0
+
+        if tuple(out.shape) != (1, 3, 160, 160):
+            raise ValueError(f"Output shape không khớp: {tuple(out.shape)} != (1, 3, 160, 160).")
+        if not bool(torch.isfinite(out).all()):
+            raise ValueError("Output forward pass chứa NaN hoặc Inf.")
+        omin = float(out.min().item())
+        omax = float(out.max().item())
+        if omin < -1e-4 or omax > 1.0 + 1e-4:
+            raise ValueError(f"Output ngoài miền [0, 1]: [{omin:.4f}, {omax:.4f}].")
+
+        epochs = meta.get("epochs")
+        epochs_int = int(epochs) if epochs is not None else None
+        res = {
+            "ok": True,
+            "status": "ready",
+            "epochs": epochs_int,
+            "coord_mode": str(meta.get("coord_mode") or ""),
+            "num_tensors": len(clean),
+            "output_shape": list(out.shape),
+            "out_range": [round(omin, 4), round(omax, 4)],
+            "cpu_ms": round(cpu_ms, 2),
+            "error": "",
+        }
+    except Exception as exc:
+        res = {"ok": False, "status": "invalid_weights", "error": f"Trọng số Ultralight không hợp lệ: {exc}"}
+
+    if not force:
+        _VALIDATION_CACHE[cache_key] = res
+    return dict(res)
+
+
+def validate_onnx_weight(path: Path, force: bool = False) -> dict[str, Any]:
+    resolved = path.resolve()
+    if not resolved.is_file():
+        return {"ok": False, "status": "missing_weights", "error": f"Không tìm thấy file {resolved.name}."}
+    st = resolved.stat()
+    cache_key = (f"onnx:{resolved}", float(st.st_mtime), int(st.st_size))
+    if not force and cache_key in _VALIDATION_CACHE:
+        return dict(_VALIDATION_CACHE[cache_key])
+
+    try:
+        try:
+            import onnxruntime as ort
+
+            sess = ort.InferenceSession(str(resolved), providers=["CPUExecutionProvider"])
+            inputs = [{"name": i.name, "shape": i.shape} for i in sess.get_inputs()]
+            outputs = [{"name": o.name, "shape": o.shape} for o in sess.get_outputs()]
+            res = {"ok": True, "status": "ready", "backend": "onnxruntime", "inputs": inputs, "outputs": outputs, "error": ""}
+        except ImportError:
+            net = cv2.dnn.readNetFromONNX(str(resolved))
+            if net.empty():
+                raise ValueError("cv2.dnn.readNetFromONNX trả về mạng rỗng.")
+            res = {"ok": True, "status": "ready", "backend": "opencv_dnn", "inputs": [], "outputs": [], "error": ""}
+    except Exception as exc:
+        res = {"ok": False, "status": "invalid_weights", "error": f"File ONNX không hợp lệ: {exc}"}
+
+    if not force:
+        _VALIDATION_CACHE[cache_key] = res
+    return dict(res)
+
+
+def get_avatar_weight_tag(avatar: Any) -> str:
+    """Trả về chuỗi định danh '<basename>@<sha256[:8]>' để gắn vào khóa băm mp4_cache."""
+    ckpt = str(getattr(avatar, "checkpoint_path", "") or "").strip()
+    model_name = str(getattr(avatar, "model_name", "wav2lip") or "wav2lip").strip().lower()
+    if not ckpt:
+        return model_name
+    p = Path(ckpt).resolve()
+    if not p.is_file():
+        return f"{p.name or model_name}@missing"
+    st = p.stat()
+    key = (str(p), float(st.st_mtime), int(st.st_size))
+    cached = _WEIGHT_TAG_CACHE.get(key)
+    if cached:
+        return cached
+    tag = f"{p.name}@{_sha256_short(p, 8)}"
+    _WEIGHT_TAG_CACHE[key] = tag
+    return tag
+
+
+def _list_avatar_ids() -> list[str]:
+    if not AVATARS_DIR.is_dir():
+        return []
+    return sorted(
+        d.name for d in AVATARS_DIR.iterdir()
+        if d.is_dir() and not d.name.startswith(".")
+    )
+
+
+def get_cpu_model_info(avatar_id: str | None = None) -> dict[str, dict[str, Any]]:
+    """Trả về trạng thái trung thực (strict=True, có cache) cho đúng 3 model CPU."""
+    aid = _safe_avatar_id(avatar_id) or str((CONFIG.get("avatar", {}) or {}).get("default_id") or "minhthu")
+    hubert_ok = (MODELS_DIR / "hubert-large-ls960-ft" / "pytorch_model.bin").is_file()
+
+    # 1. wav2lip (Standard)
+    w2l_p = resolve_wav2lip_weight_path("wav2lip")
+    w2l_meta = get_file_meta(w2l_p)
+    w2l_val = validate_wav2lip_weight(w2l_p) if w2l_meta["exists"] else {"ok": False, "status": "missing_weights", "error": ""}
+    w2l_label = "Wav2Lip" if w2l_val.get("ok") else (
+        "Wav2Lip (trọng số lỗi)" if w2l_meta["exists"] else "Wav2Lip (chưa có trọng số)"
+    )
+
+    # 2. wav2lip_gan (GAN)
+    gan_p = resolve_wav2lip_weight_path("wav2lip_gan")
+    gan_meta = get_file_meta(gan_p)
+    gan_val = validate_wav2lip_weight(gan_p) if gan_meta["exists"] else {"ok": False, "status": "missing_weights", "error": ""}
+    gan_label = "Wav2Lip GAN" if gan_val.get("ok") else (
+        "Wav2Lip GAN (trọng số lỗi)" if gan_meta["exists"] else "Wav2Lip GAN (chưa có trọng số)"
+    )
+
+    # 3. ultralight (theo avatar hoặc shared)
+    ul_p, ul_src = resolve_ultralight_weight_path(aid)
+    if ul_p is not None and hubert_ok:
+        ul_meta = get_file_meta(ul_p)
+        ul_val = validate_ultralight_weight(ul_p)
+        if ul_val.get("ok"):
+            ep = ul_val.get("epochs")
+            ul_label = f"Ultralight (thử nghiệm {ep} epoch)" if (ep is not None and ep < 30) else "Ultralight"
+        else:
+            ul_label = "Ultralight (trọng số lỗi)"
+    elif not hubert_ok:
+        ul_meta = get_file_meta(MODELS_DIR / "ultralight.pth")
+        ul_val = {"ok": False, "status": "missing_weights", "error": "Thiếu models/hubert-large-ls960-ft/pytorch_model.bin."}
+        ul_label = "Ultralight (thiếu HuBERT)"
+    else:
+        ul_meta = get_file_meta(AVATARS_DIR / aid / "ultralight.pth")
+        ul_val = {"ok": False, "status": "missing_weights", "error": ""}
+        ul_label = "Ultralight (chưa có trọng số)"
+
+    return {
+        "wav2lip": {
+            "key": "wav2lip",
+            "available": bool(w2l_val.get("ok")),
+            "status": str(w2l_val.get("status") or "missing_weights"),
+            "label": w2l_label,
+            "variant": str(w2l_val.get("variant") or "96x96 Standard"),
+            "cpu_ms": w2l_val.get("cpu_ms"),
+            "error": str(w2l_val.get("error") or ""),
+            **w2l_meta,
+        },
+        "wav2lip_gan": {
+            "key": "wav2lip_gan",
+            "available": bool(gan_val.get("ok")),
+            "status": str(gan_val.get("status") or "missing_weights"),
+            "label": gan_label,
+            "variant": str(gan_val.get("variant") or "96x96 GAN"),
+            "cpu_ms": gan_val.get("cpu_ms"),
+            "error": str(gan_val.get("error") or ""),
+            **gan_meta,
+        },
+        "ultralight": {
+            "key": "ultralight",
+            "available": bool(ul_val.get("ok")),
+            "status": str(ul_val.get("status") or "missing_weights"),
+            "label": ul_label,
+            "source": ul_src,
+            "epochs": ul_val.get("epochs"),
+            "cpu_ms": ul_val.get("cpu_ms"),
+            "error": str(ul_val.get("error") or ""),
+            "checkpoint": ul_meta.get("file_path", "") if ul_meta.get("exists") else "",
+            **ul_meta,
+        },
+    }
+
+
+def get_models_status(avatar_id: str | None = None) -> dict[str, Any]:
+    """Dữ liệu đầy đủ cho GET /api/models/status (chỉ các model CPU)."""
+    avatar_cfg = CONFIG.get("avatar", {}) or {}
+    default_id = _safe_avatar_id(avatar_id) or str(avatar_cfg.get("default_id") or "minhthu")
+    active_model = str(avatar_cfg.get("model") or "wav2lip").strip().lower()
+    if active_model not in CPU_MODEL_KEYS:
+        active_model = "wav2lip"
+
+    models_map = get_cpu_model_info(default_id)
+
+    # Quét trạng thái ultralight cho toàn bộ nhân vật
+    hubert_path = MODELS_DIR / "hubert-large-ls960-ft" / "pytorch_model.bin"
+    hubert_ok = hubert_path.is_file()
+    ul_avatars: dict[str, dict[str, Any]] = {}
+    for aid in _list_avatar_ids():
+        p, src = resolve_ultralight_weight_path(aid)
+        if p is not None:
+            meta = get_file_meta(p)
+            val = validate_ultralight_weight(p) if hubert_ok else {"ok": False, "status": "missing_weights", "error": "Thiếu HuBERT"}
+            ul_avatars[aid] = {
+                "avatar_id": aid,
+                "available": bool(val.get("ok")),
+                "status": str(val.get("status") or "missing_weights"),
+                "source": src,
+                "epochs": val.get("epochs"),
+                "cpu_ms": val.get("cpu_ms"),
+                "error": str(val.get("error") or ""),
+                **meta,
+            }
+        else:
+            ul_avatars[aid] = {
+                "avatar_id": aid,
+                "available": False,
+                "status": "missing_weights",
+                "source": "none",
+                "epochs": None,
+                "cpu_ms": None,
+                "error": "",
+                "exists": False,
+                "file_name": "ultralight.pth",
+                "file_path": f"data/avatars/{aid}/ultralight.pth",
+                "size_mb": 0.0,
+                "updated_at": "",
+                "sha256": "",
+                "has_backup": (AVATARS_DIR / aid / "ultralight.pth.bak").is_file(),
+            }
+    models_map["ultralight"]["avatars"] = ul_avatars
+
+    # Các trọng số phụ trợ CPU (chỉ đọc trạng thái, băm nhanh file >128MB để API không nghẽn)
+    vx_model = MODELS_DIR / "vixtts" / "model.pth"
+    vx_cfg = MODELS_DIR / "vixtts" / "config.json"
+    vx_vocab = MODELS_DIR / "vixtts" / "vocab.json"
+    vx_meta = get_file_meta(vx_model, full_hash=False)
+    vx_ok = vx_model.is_file() and vx_cfg.is_file() and vx_vocab.is_file()
+    try:
+        from tts.local_vixtts import get_status as _vx_status
+        vx_runtime = _vx_status()
+    except Exception:
+        vx_runtime = {}
+
+    s3fd_p = MODELS_DIR / "s3fd.pth"
+    s3fd_meta = get_file_meta(s3fd_p, full_hash=False)
+
+    scrfd_p = MODELS_DIR / "scrfd_2.5g_kps.onnx"
+    scrfd_meta = get_file_meta(scrfd_p, full_hash=True)
+    scrfd_val = validate_onnx_weight(scrfd_p) if scrfd_meta["exists"] else {"ok": False, "status": "missing_weights", "error": ""}
+
+    hubert_meta = get_file_meta(hubert_path, full_hash=False)
+
+    active_info = models_map.get(active_model) or models_map["wav2lip"]
+    return {
+        "status": "ok",
+        "cpu_only": not bool(torch.cuda.is_available()),
+        "default_avatar_id": default_id,
+        "active_model": active_model,
+        "active_weight": active_info.get("file_name") or "",
+        "active_sha256": active_info.get("sha256") or "",
+        "models": models_map,
+        "models_list": [models_map[k] for k in CPU_MODEL_KEYS],
+        "support_weights": {
+            "vixtts": {
+                "name": "viXTTS (Giọng thật in-process)",
+                "status": "ready" if vx_ok else "missing_weights",
+                "config_exists": vx_cfg.is_file(),
+                "vocab_exists": vx_vocab.is_file(),
+                "runtime_ready": bool(vx_runtime.get("ready")),
+                "mode": "in_process",
+                **vx_meta,
+            },
+            "s3fd": {
+                "name": "S3FD (Dò mặt)",
+                "status": "ready" if s3fd_meta["exists"] else "missing_weights",
+                **s3fd_meta,
+            },
+            "scrfd_onnx": {
+                "name": "SCRFD ONNX (Landmark 5 điểm)",
+                "status": str(scrfd_val.get("status") or "missing_weights"),
+                "backend": scrfd_val.get("backend", ""),
+                "error": str(scrfd_val.get("error") or ""),
+                **scrfd_meta,
+            },
+            "hubert": {
+                "name": "HuBERT Large (Đặc trưng âm thanh Ultralight)",
+                "status": "ready" if hubert_ok else "missing_weights",
+                **hubert_meta,
+            },
+        },
+    }
+
+
+def _persist_config_atomic() -> None:
+    cfg_path = Path(CONFIG_PATH).resolve()
+    tmp_path = Path(str(cfg_path) + ".tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(CONFIG, f, allow_unicode=True, sort_keys=False)
+    os.replace(tmp_path, cfg_path)
+
+
+def commit_uploaded_weight_sync(tmp_path: Path, target: str, dest_path: Path) -> dict[str, Any]:
+    """Kiểm tra strict=True trên CPU từ file .tmp, lỗi phải xóa .tmp; hợp lệ mới sao lưu .bak và kích hoạt."""
+    tmp_p = tmp_path.resolve()
+    dest_p = dest_path.resolve()
+    t = str(target or "").strip().lower()
+    if not tmp_p.is_file() or tmp_p.stat().st_size < 1024:
+        if tmp_p.is_file():
+            try:
+                tmp_p.unlink()
+            except OSError:
+                pass
+        raise ValueError("File tải lên quá nhỏ hoặc rỗng, đã hủy và giữ nguyên bản cũ.")
+
+    try:
+        if t in ("wav2lip", "wav2lip_gan"):
+            val = validate_wav2lip_weight(tmp_p, force=True)
+        elif t == "ultralight":
+            val = validate_ultralight_weight(tmp_p, force=True)
+        elif t in ("onnx", "scrfd_onnx"):
+            val = validate_onnx_weight(tmp_p, force=True)
+        else:
+            raise ValueError(f"Target không hợp lệ: {target}")
+
+        if not val.get("ok"):
+            raise ValueError(str(val.get("error") or "Trọng số không vượt qua kiểm tra strict=True trên CPU."))
+    except Exception:
+        if tmp_p.is_file():
+            try:
+                tmp_p.unlink()
+            except OSError:
+                pass
+        raise
+
+    bak_p = Path(str(dest_p) + ".bak")
+    backed_up = False
+    render_lock = _get_render_lock()
+    with _WEIGHT_OP_LOCK, render_lock:
+        dest_p.parent.mkdir(parents=True, exist_ok=True)
+        if dest_p.is_file():
+            shutil.copy2(str(dest_p), str(bak_p))
+            backed_up = True
+        os.replace(str(tmp_p), str(dest_p))
+        _clear_all_caches()
+
+    logger.info(f"[ModelWeights] Đã nạp & xác thực trọng số {t} -> {_rel_posix(dest_p)} (bak={backed_up}, cpu_ms={val.get('cpu_ms')})")
+    return {
+        "status": "ok",
+        "target": t,
+        "file_path": _rel_posix(dest_p),
+        "file_name": dest_p.name,
+        "backed_up": backed_up,
+        "validation": val,
+        "models_status": get_models_status(),
+    }
+
+
+def _hot_swap_active_sessions(model_key: str, avatar_id: str | None = None, apply_all: bool = False) -> int:
+    """Đổi avatar instance nóng trong các phiên đang mở dưới khóa render (không restart server)."""
+    from avatars import create_avatar
+    from server.session_manager import session_manager
+
+    swapped = 0
+    for sess in session_manager.list_sessions():
+        sid = sess.get("session_id") or sess.get("sid")
+        s_aid = str(sess.get("avatar_id") or "").strip()
+        if not apply_all and avatar_id and s_aid != avatar_id:
+            continue
+        vtrack = sess.get("video_track")
+        if vtrack is None:
+            continue
+        fps = int(getattr(vtrack, "fps", 25) or 25)
+        vpath = str(getattr(vtrack, "video_path", "") or "")
+        try:
+            new_av = create_avatar(model=model_key, avatar_id=s_aid, video_path=vpath or None, fps=fps, strict=True)
+            vtrack.avatar = new_av
+            if hasattr(vtrack, "model"):
+                vtrack.model = model_key
+            sess["model"] = model_key
+            sess["requested_model"] = model_key
+            swapped += 1
+        except Exception as exc:
+            logger.warning(f"[ModelWeights] Không thể hot-swap session {sid} ({s_aid} -> {model_key}): {exc}")
+    return swapped
+
+
+def activate_model_sync(model_key: str, avatar_id: str | None = None, apply_all: bool = False) -> dict[str, Any]:
+    """Chuyển đổi model CPU đang dùng an toàn bằng lock; KHÔNG fallback âm thầm nếu thiếu/lỗi trọng số."""
+    key = str(model_key or "").strip().lower()
+    if key == "musetalk":
+        raise ValueError("MuseTalk yêu cầu GPU CUDA, tạm ẩn trên chế độ CPU.")
+    if key not in CPU_MODEL_KEYS:
+        raise ValueError(f"Model '{key}' không hợp lệ. Chỉ hỗ trợ CPU: wav2lip, wav2lip_gan, ultralight.")
+
+    aid = _safe_avatar_id(avatar_id) or str((CONFIG.get("avatar", {}) or {}).get("default_id") or "minhthu")
+    if key in ("wav2lip", "wav2lip_gan"):
+        wpath = resolve_wav2lip_weight_path(key)
+        val = validate_wav2lip_weight(wpath)
+        if not val.get("ok"):
+            raise ValueError(
+                f"Không thể kích hoạt '{key}': {val.get('error') or f'Chưa có file {wpath.name} hợp lệ.'}"
+            )
+    else:
+        hubert_ok = (MODELS_DIR / "hubert-large-ls960-ft" / "pytorch_model.bin").is_file()
+        if not hubert_ok:
+            raise ValueError("Không thể kích hoạt 'ultralight': thiếu models/hubert-large-ls960-ft/pytorch_model.bin.")
+        wpath, _ = resolve_ultralight_weight_path(aid)
+        if wpath is None:
+            raise ValueError(f"Không thể kích hoạt 'ultralight': nhân vật '{aid}' chưa có file ultralight.pth.")
+        val = validate_ultralight_weight(wpath)
+        if not val.get("ok"):
+            raise ValueError(f"Không thể kích hoạt 'ultralight': {val.get('error')}")
+
+    render_lock = _get_render_lock()
+    swapped = 0
+    with _WEIGHT_OP_LOCK, render_lock:
+        av_cfg = CONFIG.setdefault("avatar", {})
+        av_cfg["model"] = key
+        w2l_cfg = av_cfg.setdefault("wav2lip", {})
+        if key == "wav2lip_gan":
+            w2l_cfg["prefer_gan"] = True
+            w2l_cfg["active_weight"] = wpath.name
+            av_cfg["img_size"] = 96
+        elif key == "wav2lip":
+            w2l_cfg["prefer_gan"] = False
+            w2l_cfg["active_weight"] = wpath.name
+            av_cfg["img_size"] = 256 if "256" in wpath.name.lower() else 96
+        else:
+            av_cfg["img_size"] = 160
+        _persist_config_atomic()
+
+        # Cập nhật bảng avatars trong admin.db
+        try:
+            from server.admin_db import list_avatars, upsert_avatar
+            rows = list_avatars()
+            for r in rows:
+                r_aid = str(r.get("avatar_id") or "")
+                if apply_all:
+                    if key == "ultralight":
+                        p_check, _ = resolve_ultralight_weight_path(r_aid)
+                        if p_check is None or not validate_ultralight_weight(p_check).get("ok"):
+                            continue
+                    upsert_avatar(r_aid, str(r.get("name") or r_aid), model=key, img_size=int(av_cfg["img_size"]), description=str(r.get("description") or ""))
+                elif r_aid == aid:
+                    upsert_avatar(r_aid, str(r.get("name") or r_aid), model=key, img_size=int(av_cfg["img_size"]), description=str(r.get("description") or ""))
+        except Exception as exc:
+            logger.warning(f"[ModelWeights] Không cập nhật được admin.db: {exc}")
+
+        _clear_all_caches()
+        swapped = _hot_swap_active_sessions(key, avatar_id=aid, apply_all=apply_all)
+
+    logger.info(f"[ModelWeights] Đã kích hoạt model={key} weight={wpath.name} avatar={aid} swapped_sessions={swapped}")
+    return {
+        "status": "ok",
+        "active_model": key,
+        "active_weight": wpath.name,
+        "swapped_sessions": swapped,
+        "models_status": get_models_status(aid),
+    }
+
+
+def rollback_weight_sync(target: str, avatar_id: str | None = None) -> dict[str, Any]:
+    """Khôi phục trọng số từ bản .bak (kiểm tra strict=True trước khi đổi, có thể đảo ngược)."""
+    t = str(target or "").strip().lower()
+    if t == "wav2lip":
+        dest_p = (MODELS_DIR / "wav2lip.pth").resolve()
+    elif t == "wav2lip_gan":
+        dest_p = (MODELS_DIR / "wav2lip_gan.pth").resolve()
+    elif t == "ultralight":
+        aid = _safe_avatar_id(avatar_id)
+        if aid and (AVATARS_DIR / aid / "ultralight.pth.bak").is_file():
+            dest_p = (AVATARS_DIR / aid / "ultralight.pth").resolve()
+        else:
+            dest_p = (MODELS_DIR / "ultralight.pth").resolve()
+    elif t in ("onnx", "scrfd_onnx"):
+        dest_p = (MODELS_DIR / "scrfd_2.5g_kps.onnx").resolve()
+    else:
+        raise ValueError(f"Target khôi phục '{target}' không hợp lệ.")
+
+    bak_p = Path(str(dest_p) + ".bak")
+    if not bak_p.is_file():
+        raise FileNotFoundError(f"Chưa có bản sao lưu {bak_p.name} để khôi phục.")
+
+    if t in ("wav2lip", "wav2lip_gan"):
+        val = validate_wav2lip_weight(bak_p, force=True)
+    elif t == "ultralight":
+        val = validate_ultralight_weight(bak_p, force=True)
+    else:
+        val = validate_onnx_weight(bak_p, force=True)
+
+    if not val.get("ok"):
+        raise ValueError(f"Bản sao lưu {bak_p.name} không hợp lệ: {val.get('error')}")
+
+    render_lock = _get_render_lock()
+    with _WEIGHT_OP_LOCK, render_lock:
+        if dest_p.is_file():
+            swap_tmp = Path(str(dest_p) + ".bak.swap")
+            shutil.copy2(str(dest_p), str(swap_tmp))
+            os.replace(str(bak_p), str(dest_p))
+            os.replace(str(swap_tmp), str(bak_p))
+        else:
+            os.replace(str(bak_p), str(dest_p))
+        _clear_all_caches()
+
+    logger.info(f"[ModelWeights] Đã khôi phục {_rel_posix(dest_p)} từ {bak_p.name}")
+    return {
+        "status": "ok",
+        "target": t,
+        "file_path": _rel_posix(dest_p),
+        "validation": val,
+        "models_status": get_models_status(avatar_id),
+    }

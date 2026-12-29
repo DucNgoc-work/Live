@@ -662,7 +662,7 @@
                     const saved = localStorage.getItem('tts_config');
                     if (saved) {
                         const config = JSON.parse(saved);
-                        if (config.serverUrl && !/:(8091|8020|8010)\b/.test(config.serverUrl)) {
+                        if (config.serverUrl && !/:(8091|8020|8010|9880)\b/.test(config.serverUrl)) {
                             target = config.serverUrl;
                         }
                     }

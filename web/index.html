@@ -437,7 +437,7 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
           <div class="video-top-controls">
             <div>
               <label for="avatarId">Avatar ID</label>
-              <input type="text" id="avatarId" value="phuongloan" list="avatarOptions" />
+              <input type="text" id="avatarId" value="minhthu" list="avatarOptions" />
               <datalist id="avatarOptions">
                 <option value="chinh"></option>
                 <option value="mai"></option>
@@ -451,9 +451,9 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
             <div>
               <label for="avatarModel">Chọn Model</label>
               <select id="avatarModel">
-                <option value="ultralight" selected>Ultralight</option>
-                <option value="wav2lip">Wav2Lip</option>
-                <option value="musetalk">MuseTalk</option>
+                <option value="wav2lip" selected>Wav2Lip</option>
+                <option value="wav2lip_gan" disabled>Wav2Lip GAN (chưa có trọng số)</option>
+                <option value="ultralight" disabled>Ultralight (chưa có trọng số)</option>
               </select>
             </div>
             <button type="button" class="btn btn-outline btn-sm" id="btnRatioToggle" onclick="togglePortraitMode()">📱 Khung dọc 9:16</button>
@@ -468,6 +468,7 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
             </div>
             <video id="avatarVideo" autoplay playsinline></video>
             <img id="avatarFallback" style="display:none;width:100%;height:100%;object-fit:contain;background:#0f172a;" alt="" />
+            <video id="idleLoopVideo" autoplay loop muted playsinline preload="auto" style="display:none;position:absolute;inset:0;width:100%;height:100%;z-index:6;object-fit:contain;background:#0f172a;border-radius:12px;"></video>
             <video id="muxedVideo" playsinline preload="auto" style="display:none;position:absolute;inset:0;width:100%;height:100%;z-index:8;object-fit:contain;background:#0f172a;border-radius:12px;"></video>
             <div id="muxedCaptionBar" style="display:none;position:absolute;left:12px;right:12px;bottom:14px;z-index:12;pointer-events:none;text-align:center;">
               <span id="muxedCaptionText" style="display:inline-block;background:rgba(15,23,42,0.78);color:#fff;padding:6px 14px;border-radius:10px;font-size:13px;font-weight:600;line-height:1.35;max-width:100%;backdrop-filter:blur(4px);box-shadow:0 4px 12px rgba(0,0,0,0.3);"></span>
@@ -717,7 +718,7 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       const fb = document.getElementById("avatarFallback");
       const wasActive = Boolean(pc || sessionId || (fb && fb.style.display !== "none"));
       const modelEl = document.getElementById("avatarModel");
-      const curModel = (modelEl && modelEl.value) || "ultralight";
+      const curModel = (modelEl && modelEl.value) || "wav2lip";
       if (typeof syncVoiceForAvatar === "function") {
         syncVoiceForAvatar(aid);
       }
@@ -1115,10 +1116,15 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       if (sessionId) {
         try {
           if (interrupt) await interruptTalk(true);
+          if (window.MuxedChunkPlayer) await window.MuxedChunkPlayer.stop();
           if (badgeEl) {
             badgeEl.className = "audio-state-badge loading";
-            badgeEl.textContent = voiceMode === "clone" ? "● Đang clone giọng thật..." : "● Đang tạo giọng nói...";
+            badgeEl.textContent = voiceMode === "clone" ? "● Đang chuẩn bị 1/1..." : "● Đang tạo giọng nói...";
           }
+          const _bt = document.getElementById("linkedBannerText");
+          if (_bt) _bt.textContent = "Đang chuẩn bị giọng thật & khẩu hình...";
+          const _be = document.getElementById("linkedBanner");
+          if (_be) _be.classList.remove("error");
           const reqModel = (document.getElementById("avatarModel") && document.getElementById("avatarModel").value) || "";
           const res = await fetch("/human", {
             method: "POST",
@@ -1362,8 +1368,22 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
           const info = await rd.json();
           if (!isCustom && info.ref_file) refInput.value = info.ref_file;
           if (!isCustom && refTextInput && typeof info.ref_text === "string") refTextInput.value = info.ref_text;
-          if (modelSel && info.model && Array.from(modelSel.options).some((o) => o.value === info.model)) {
-            modelSel.value = info.model;
+          if (modelSel) {
+            const avail = info.available_models || {};
+            Array.from(modelSel.options).forEach((o) => {
+              const m = avail[o.value];
+              if (!m) return;
+              o.disabled = !m.available;
+              if (m.label) o.textContent = m.label;
+            });
+            const targetM = info.effective_model || info.model || "wav2lip";
+            const targetOpt = Array.from(modelSel.options).find((o) => o.value === targetM && !o.disabled);
+            if (targetOpt) {
+              modelSel.value = targetOpt.value;
+            } else {
+              const firstEnabled = Array.from(modelSel.options).find((o) => !o.disabled);
+              if (firstEnabled) modelSel.value = firstEnabled.value;
+            }
           }
           return;
         }
@@ -1593,6 +1613,7 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       function getEls() {
         return {
           muxEl: document.getElementById("muxedVideo"),
+          idleEl: document.getElementById("idleLoopVideo"),
           avatarEl: document.getElementById("avatarVideo"),
           ttsEl: document.getElementById("ttsAudio"),
           capBar: document.getElementById("muxedCaptionBar"),
@@ -1601,34 +1622,60 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         };
       }
 
+      function showIdleClosedLoop() {
+        const { idleEl, avatarEl } = getEls();
+        const fbEl = document.getElementById("avatarFallback");
+        const aid = (document.getElementById("avatarId") && document.getElementById("avatarId").value.trim()) || "minhthu";
+        if (idleEl) {
+          const wantUrl = "/api/idle_video/" + encodeURIComponent(aid);
+          if (idleEl.dataset.avatarId !== aid) {
+            idleEl.dataset.avatarId = aid;
+            idleEl.src = wantUrl;
+            idleEl.load();
+          }
+          idleEl.muted = true;
+          idleEl.style.display = "block";
+          idleEl.play().catch(() => {});
+          if (fbEl) fbEl.style.display = "none";
+          if (avatarEl) avatarEl.style.display = "none";
+          return true;
+        }
+        return false;
+      }
+
+      function hideIdleClosedLoop() {
+        const { idleEl } = getEls();
+        if (idleEl) {
+          try { if (!idleEl.paused) idleEl.pause(); } catch (_) {}
+          idleEl.style.display = "none";
+        }
+      }
+
       function positionCaption(capBar) {
         if (!capBar) return;
         capBar.style.bottom = "14px";
       }
 
-      function hideMuxedOverlay() {
+      function hideMuxedOverlay(finishedText) {
         const { muxEl, capBar, badge } = getEls();
         if (muxEl) {
           try { if (!muxEl.paused) muxEl.pause(); } catch (_) {}
           try { muxEl.removeAttribute("src"); muxEl.load(); } catch (_) {}
           muxEl.style.display = "none";
         }
-        // Khôi phục vòng lặp idle đóng miệng (/video_feed) khi hết hàng đợi nói
-        const fbEl = document.getElementById("avatarFallback");
-        if (fbEl && /video_feed/.test(fbEl.getAttribute("src") || "")) {
-          fbEl.style.display = "block";
-        }
+        // Chuyển ngay về vòng lặp idle ngậm miệng mượt mà (không đứng hình hé miệng)
+        showIdleClosedLoop();
         if (capBar) capBar.style.display = "none";
         clearActiveSubtitle();
         batchTotal = 0;
         if (badge) {
           badge.className = "audio-state-badge paused";
-          badge.textContent = "● Sẵn sàng phát âm thanh";
+          badge.textContent = "● Sẵn sàng";
         }
         const bannerEl = document.getElementById("linkedBanner");
         if (bannerEl) bannerEl.classList.remove("error");
         const bannerTxt = document.getElementById("linkedBannerText");
-        if (bannerTxt) bannerTxt.textContent = "Sẵn sàng phát âm thanh";
+        if (bannerTxt) bannerTxt.textContent = finishedText || "Đã phát xong. Bấm nút Play để nghe lại.";
         if (window.LiveAudioController) window.LiveAudioController.apply();
       }
 
@@ -1661,24 +1708,39 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         const mySeq = ++seq;
         const chunk = queue.shift();
 
-        // Tắt hoàn toàn /video_feed, audio phụ & WebRTC audio trong khi phát 1 thẻ <video> duy nhất đã mux H.264+AAC
+        // Tắt hoàn toàn cả lớp WebRTC nền & /video_feed khi phát duy nhất thẻ #muxedVideo (1 đồng hồ H.264+AAC)
         const fbEl = document.getElementById("avatarFallback");
         if (fbEl) fbEl.style.display = "none";
-        if (avatarEl) { try { avatarEl.muted = true; } catch (_) {} }
+        if (avatarEl) {
+          try { avatarEl.muted = true; } catch (_) {}
+          avatarEl.style.display = "none";
+        }
         if (ttsEl && window.SafeAudioPlayer) {
           await window.SafeAudioPlayer.safeClear(ttsEl);
         }
         if (mySeq !== seq) return;
 
-        // Nếu câu chưa dựng xong (async non-blocking), poll /api/muxed_chunk/<id>/status mỗi 700ms
+        // Nếu câu chưa dựng xong (async non-blocking): ẨN #muxedVideo & CHẠY VÒNG LẶP idle NGẬM MIỆNG (tuyệt đối không đóng băng miệng mở!)
         const displayIdx = chunk._displayIdx || 1;
         const displayTotal = chunk._displayTotal || batchTotal || 1;
         if (!chunk.ready && chunk.status_url) {
+          if (muxEl) {
+            try { if (!muxEl.paused) muxEl.pause(); } catch (_) {}
+            muxEl.style.display = "none";
+          }
+          showIdleClosedLoop();
+          if (capBar) capBar.style.display = "none";
           if (badge) {
             badge.className = "audio-state-badge loading";
             badge.textContent = displayTotal > 1
-              ? `● Đang tạo câu ${displayIdx}/${displayTotal}...`
+              ? `● Đang chuẩn bị ${displayIdx}/${displayTotal}...`
               : "● Đang tạo giọng & ghép khẩu hình...";
+          }
+          const bannerTxtWait = document.getElementById("linkedBannerText");
+          if (bannerTxtWait) {
+            bannerTxtWait.textContent = displayTotal > 1
+              ? `Đang chuẩn bị câu ${displayIdx}/${displayTotal} — tạm chạy nền nghỉ ngậm miệng`
+              : "Đang chuẩn bị giọng thật & khẩu hình...";
           }
           const pollStart = Date.now();
           const pollBackoff = [700, 1200, 2000, 3500, 5000, 7000];
@@ -1765,6 +1827,27 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         muxEl.addEventListener("loadedmetadata", applyRateWithPitch, { once: true });
         muxEl.load();
 
+        // Đợi canplay / loadeddata & đặt currentTime = 0 trước khi gọi play() để KHÔNG mất đầu câu!
+        await new Promise((resolveReady) => {
+          if (muxEl.readyState >= 3) return resolveReady();
+          let done = false;
+          const finishR = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(rt);
+            muxEl.removeEventListener("canplay", finishR);
+            muxEl.removeEventListener("loadeddata", finishR);
+            muxEl.removeEventListener("error", finishR);
+            resolveReady();
+          };
+          const rt = setTimeout(finishR, 10000);
+          muxEl.addEventListener("canplay", finishR, { once: true });
+          muxEl.addEventListener("loadeddata", finishR, { once: true });
+          muxEl.addEventListener("error", finishR, { once: true });
+        });
+        if (mySeq !== seq) return;
+        try { muxEl.currentTime = 0; } catch (_) {}
+
         prewarmNext();
 
         await new Promise((resolve) => {
@@ -1783,6 +1866,10 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
           const onPlayStart = () => {
             if (mySeq !== seq) return;
             applyRateWithPitch();
+            // Đảm bảo chỉ hiển thị duy nhất thẻ #muxedVideo khi đang phát
+            hideIdleClosedLoop();
+            if (fbEl) fbEl.style.display = "none";
+            if (avatarEl) avatarEl.style.display = "none";
             if (badge) {
               badge.className = "audio-state-badge";
               badge.textContent = `● Đang phát câu ${displayIdx}/${displayTotal}`;
@@ -1790,7 +1877,7 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
             const bannerEl = document.getElementById("linkedBanner");
             if (bannerEl) bannerEl.classList.remove("error");
             const bannerTxt = document.getElementById("linkedBannerText");
-            if (bannerTxt) bannerTxt.textContent = "Đang phát video đồng bộ hình & tiếng (.mp4)";
+            if (bannerTxt) bannerTxt.textContent = `Đang phát đồng bộ câu ${displayIdx}/${displayTotal} (.mp4)`;
             if (announced) return;
             announced = true;
             const tag = (currentMode === "chat" ? "AI" : "TTS") + (displayTotal > 1 ? ` (${displayIdx}/${displayTotal})` : "");
@@ -1834,16 +1921,15 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
             p.catch((err) => {
               if (window.SafeAudioPlayer && window.SafeAudioPlayer.isAbortError(err)) return;
               if (err && err.name === "NotAllowedError") {
-                // KHÔNG tự mute làm mất tiếng! Báo rõ & nổi bật nút Play trên thanh điều khiển
                 if (badge) {
                   badge.className = "audio-state-badge paused";
-                  badge.textContent = "● Chờ bấm Play";
+                  badge.textContent = "● Đã sẵn sàng — bấm Play để nghe";
                 }
                 const playBtn = document.querySelector("#live-control-console .cc-play-btn");
                 if (playBtn) playBtn.classList.add("needs-click");
                 const bannerTxt = document.getElementById("linkedBannerText");
-                if (bannerTxt) bannerTxt.textContent = "Trình duyệt chặn tự phát — bấm nút Play màu xanh ở thanh phía trên để nghe tiếng";
-                if (typeof addSubtitle === "function") addSubtitle("Bấm nút Play màu xanh ở thanh điều khiển phía trên để phát tiếng.");
+                if (bannerTxt) bannerTxt.textContent = "Đã sẵn sàng — bấm nút Play màu xanh ở thanh phía trên để nghe";
+                if (typeof addSubtitle === "function") addSubtitle("Đã sẵn sàng — bấm nút Play màu xanh ở thanh phía trên để nghe.");
               } else {
                 onError();
               }
@@ -1854,6 +1940,83 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         if (mySeq === seq) {
           await playNext();
         }
+      }
+
+      async function prebufferChunks(targetCount, mySeq) {
+        const { muxEl, badge } = getEls();
+        const fbEl = document.getElementById("avatarFallback");
+        const pollBackoff = [700, 1200, 2000, 3500, 5000, 7000];
+        const total = batchTotal || queue.length;
+        const count = Math.min(targetCount, queue.length);
+        for (let i = 0; i < count; i++) {
+          if (mySeq !== seq) return false;
+          const item = queue[i];
+          if (!item || item.ready || !item.status_url) continue;
+          // Giữ vòng lặp nghỉ ngậm miệng mượt mà (idle_closed.mp4) trong lúc chờ prebuffer
+          if (muxEl) {
+            try { if (!muxEl.paused) muxEl.pause(); } catch (_) {}
+            muxEl.style.display = "none";
+          }
+          showIdleClosedLoop();
+          const dispIdx = item._displayIdx || (i + 1);
+          if (badge) {
+            badge.className = "audio-state-badge loading";
+            badge.textContent = `● Đang chuẩn bị ${dispIdx}/${total}...`;
+          }
+          const bannerTxt = document.getElementById("linkedBannerText");
+          if (bannerTxt) {
+            bannerTxt.textContent = `Đang chuẩn bị trước ${dispIdx}/${total} câu để phát liền mạch không giật...`;
+          }
+          const pollStart = Date.now();
+          let netErrCount = 0;
+          let ready = false;
+          while (mySeq === seq && (Date.now() - pollStart) < 300000) {
+            try {
+              const sr = await fetch(item.status_url, { cache: "no-store" });
+              netErrCount = 0;
+              if (sr.ok) {
+                const st = await sr.json();
+                if (st.ready) {
+                  item.ready = true;
+                  ready = true;
+                  break;
+                }
+                if (st.state === "error") {
+                  if (typeof addSubtitle === "function") {
+                    addSubtitle(`[GET ${item.status_url}] Lỗi dựng giọng/khẩu hình: ` + (st.error || "không rõ"));
+                  }
+                  if (badge) {
+                    badge.className = "audio-state-badge error";
+                    badge.textContent = "● Lỗi Voice Cloning (viXTTS)";
+                  }
+                  return false;
+                }
+              } else {
+                netErrCount += 1;
+                if (netErrCount >= 6) {
+                  if (badge) {
+                    badge.className = "audio-state-badge error";
+                    badge.textContent = "● Mất kết nối server";
+                  }
+                  return false;
+                }
+              }
+            } catch (_) {
+              netErrCount += 1;
+              if (netErrCount >= 6) {
+                if (badge) {
+                  badge.className = "audio-state-badge error";
+                  badge.textContent = "● Mất kết nối server";
+                }
+                return false;
+              }
+            }
+            const waitMs = pollBackoff[Math.min(Math.max(0, netErrCount - 1), pollBackoff.length - 1)];
+            await new Promise((r) => setTimeout(r, netErrCount > 0 ? waitMs : 700));
+          }
+          if (!ready || mySeq !== seq) return false;
+        }
+        return true;
       }
 
       async function enqueue(chunks, opts = {}) {
@@ -1869,7 +2032,16 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
           queue.push({ ...c, _displayIdx: startIdx + i + 1, _displayTotal: total });
         });
         if (!playing) {
-          playNext();
+          playing = true;
+          const mySeq = ++seq;
+          // Pre-buffer đủ 2-3 câu đầu (hoặc cả đoạn nếu ngắn <= 3 câu) rồi mới phát
+          const prebufTarget = (total <= 3) ? total : 2;
+          const ok = await prebufferChunks(prebufTarget, mySeq);
+          if (ok && mySeq === seq) {
+            playNext();
+          } else if (mySeq === seq) {
+            playing = false;
+          }
         }
       }
 
@@ -2464,7 +2636,7 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
           const modelSel = document.getElementById("avatarModel");
           if (modelSel && av.model) {
             const targetModel = String(av.model).trim().toLowerCase();
-            if (Array.from(modelSel.options).some((o) => o.value === targetModel)) {
+            if (Array.from(modelSel.options).some((o) => o.value === targetModel && !o.disabled)) {
               modelSel.value = targetModel;
             }
           }

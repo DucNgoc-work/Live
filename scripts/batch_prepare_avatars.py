@@ -14,7 +14,11 @@ import shutil
 import subprocess
 import sys
 import time
+import wave
 from pathlib import Path
+
+import cv2
+import numpy as np
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -23,6 +27,134 @@ if str(PROJECT_ROOT) not in sys.path:
 from avatars.ultralight.genavatar import generate_avatar as generate_ultralight_avatar
 from server.admin_db import upsert_avatar
 from utils.audio import extract_ref_wav_from_video
+
+
+def _probe_video_fps(video_path: Path) -> tuple[str, str, int]:
+    """Trả về (r_frame_rate, avg_frame_rate, nb_frames) từ ffprobe."""
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin or not video_path.is_file():
+        return "?", "?", 0
+    try:
+        pr = subprocess.run(
+            [
+                ffprobe_bin, "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=r_frame_rate,avg_frame_rate,nb_frames",
+                "-of", "json", str(video_path),
+            ],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+        )
+        if pr.returncode == 0 and pr.stdout.strip():
+            streams = (json.loads(pr.stdout) or {}).get("streams") or []
+            if streams:
+                s = streams[0]
+                return str(s.get("r_frame_rate") or "?"), str(s.get("avg_frame_rate") or "?"), int(s.get("nb_frames") or 0)
+    except Exception:
+        pass
+    return "?", "?", 0
+
+
+def _ensure_video_cfr_25(video_path: Path, target_fps: int = 25) -> tuple[bool, str]:
+    """Chuẩn hóa video nguồn source.mp4 về đúng 25fps CFR (dùng -fps_mode cfr cho FFmpeg 8.x)."""
+    rfps, afps, nb = _probe_video_fps(video_path)
+    want = f"{int(target_fps)}/1"
+    if rfps == want and afps == want:
+        return False, f"{rfps} (ok, {nb}f)"
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return False, f"{rfps}/{afps} (no ffmpeg)"
+    tmp_out = video_path.parent / "source_cfr25_tmp.mp4"
+    cmd = [
+        ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(video_path),
+        "-r", str(int(target_fps)),
+        "-fps_mode", "cfr",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-ar", "24000", "-ac", "1", "-b:a", "128k",
+        "-movflags", "+faststart",
+        str(tmp_out),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+    if proc.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size <= 4096:
+        if tmp_out.is_file():
+            tmp_out.unlink(missing_ok=True)
+        return False, f"ERR converting {rfps}->{want}: {proc.stderr.strip()}"
+    os.replace(str(tmp_out), str(video_path))
+    rfps2, afps2, nb2 = _probe_video_fps(video_path)
+    return True, f"{rfps}->{rfps2} CFR ({nb2}f)"
+
+
+def _validate_ref_voice(wav_path: Path) -> tuple[bool, str]:
+    if not wav_path.is_file() or wav_path.stat().st_size <= 1024:
+        return False, "missing"
+    try:
+        with wave.open(str(wav_path), "rb") as wf:
+            sr, ch, sw, nf = wf.getframerate(), wf.getnchannels(), wf.getsampwidth(), wf.getnframes()
+        dur = nf / float(sr) if sr else 0.0
+        if sr == 24000 and ch == 1 and sw == 2 and 5.0 <= dur <= 12.0:
+            return True, f"24kHz/1ch/{dur:.1f}s"
+        return False, f"{sr}Hz/{ch}ch/{dur:.1f}s"
+    except Exception as exc:
+        return False, f"err:{exc}"
+
+
+def _build_idle_indices(avatar_dir: Path, count: int = 45) -> int:
+    """Lọc đoạn khung hình gốc sắc nét (ngậm miệng tự nhiên nhất) -> lưu idle_indices.json."""
+    frames_dir = avatar_dir / "frames"
+    coords_path = avatar_dir / "coords.json"
+    img_paths = sorted(frames_dir.glob("*.jpg"))
+    if not img_paths:
+        return 0
+    coords = []
+    if coords_path.is_file():
+        try:
+            coords = json.loads(coords_path.read_text(encoding="utf-8"))
+        except Exception:
+            coords = []
+
+    scores: list[float] = []
+    for i, p in enumerate(img_paths):
+        fr = cv2.imread(str(p))
+        if fr is None:
+            scores.append(1e6)
+            continue
+        H, W = fr.shape[:2]
+        if i < len(coords) and isinstance(coords[i], list) and len(coords[i]) == 4:
+            x, y, w, h = [int(v) for v in coords[i]]
+            x1, y1 = max(0, x), max(0, y)
+            x2, y2 = min(W, x + w), min(H, y + h)
+        else:
+            y1, y2, x1, x2 = int(H * 0.15), int(H * 0.78), int(W * 0.25), int(W * 0.75)
+        fh, fw = max(1, y2 - y1), max(1, x2 - x1)
+        my1 = y1 + int(round(fh * 0.66))
+        my2 = y1 + int(round(fh * 0.86))
+        mx1 = x1 + int(round(fw * 0.32))
+        mx2 = x1 + int(round(fw * 0.68))
+        roi = fr[my1:my2, mx1:mx2]
+        if roi.size < 16:
+            scores.append(1e6)
+            continue
+        lab = cv2.cvtColor(roi, cv2.COLOR_BGR2LAB)
+        l_ch = lab[:, :, 0].astype(np.float32)
+        dark_ratio = float(np.mean(l_ch < 55.0))
+        gy = float(np.mean(np.abs(np.diff(l_ch, axis=0)))) if l_ch.shape[0] > 1 else 0.0
+        ab = np.abs(lab[:, :, 1].astype(np.float32) - 128.0) + np.abs(lab[:, :, 2].astype(np.float32) - 128.0)
+        teeth_ratio = float(np.mean((l_ch > 180.0) & (ab < 18.0)))
+        scores.append(dark_ratio * 100.0 + teeth_ratio * 60.0 + gy * 0.25)
+
+    n_total = len(img_paths)
+    win_len = max(1, min(int(count), n_total))
+    best_start, best_avg = 0, float("inf")
+    for s in range(0, n_total - win_len + 1):
+        avg = sum(scores[s : s + win_len]) / float(win_len)
+        if avg < best_avg:
+            best_avg = avg
+            best_start = s
+    if best_avg >= 1e5:
+        indices = sorted(range(n_total), key=lambda k: scores[k])[: max(1, min(16, n_total))]
+    else:
+        indices = list(range(best_start, best_start + win_len))
+    (avatar_dir / "idle_indices.json").write_text(json.dumps(indices), encoding="utf-8")
+    return len(indices)
 
 
 def _extract_clean_voice_ffmpeg(
@@ -158,8 +290,11 @@ def main():
             continue
 
         print(f"\n[{idx}/{len(target_ids)}] Đang xử lý nhân vật: {aid}")
+        converted, fps_note = _ensure_video_cfr_25(video_path, target_fps=int(args.fps))
+        print(f"  - Video source.mp4 FPS: {fps_note}")
+
         n_frames = 0
-        if not args.skip_frames:
+        if not args.skip_frames or converted:
             res = generate_ultralight_avatar(
                 video_path=str(video_path),
                 avatar_id=aid,
@@ -174,27 +309,40 @@ def main():
                 img_size=int(args.img_size),
                 description=f"Ultralight {args.fps}fps + Giọng thật ref_voice.wav",
             )
-        elif (avatar_dir / "coords.pkl").is_file():
-            upsert_avatar(
-                avatar_id=aid,
-                name=aid,
-                model="ultralight",
-                img_size=int(args.img_size),
-                description=f"Ultralight {args.fps}fps + Giọng thật ref_voice.wav",
-            )
+        else:
+            n_frames = len(list((avatar_dir / "frames").glob("*.jpg")))
+            if (avatar_dir / "coords.pkl").is_file():
+                upsert_avatar(
+                    avatar_id=aid,
+                    name=aid,
+                    model="ultralight",
+                    img_size=int(args.img_size),
+                    description=f"Ultralight {args.fps}fps + Giọng thật ref_voice.wav",
+                )
+
+        n_idle = _build_idle_indices(avatar_dir, count=45)
+        n_faces = len(list((avatar_dir / "face_imgs").glob("*.jpg")))
+        has_pkl = (avatar_dir / "coords.pkl").is_file()
+        has_json = (avatar_dir / "coords.json").is_file()
+        has_own_ckpt = (avatar_dir / "ultralight.pth").is_file()
 
         voice_status = "skipped"
         ref_wav_path = avatar_dir / "ref_voice.wav"
+        ok_existing, existing_info = _validate_ref_voice(ref_wav_path)
         if not args.skip_voice:
-            ok, method = _extract_clean_voice_ffmpeg(
-                video_path=video_path,
-                out_wav=ref_wav_path,
-                sample_rate=int(args.sample_rate),
-                max_sec=float(args.voice_sec),
-            )
-            voice_status = f"OK ({method}, {ref_wav_path.stat().st_size // 1024} KB)" if ok else "FAIL"
-            if ok and not (avatar_dir / "ref.wav").is_file():
-                shutil.copy2(ref_wav_path, avatar_dir / "ref.wav")
+            if ok_existing:
+                voice_status = f"OK ({existing_info})"
+            else:
+                ok, method = _extract_clean_voice_ffmpeg(
+                    video_path=video_path,
+                    out_wav=ref_wav_path,
+                    sample_rate=int(args.sample_rate),
+                    max_sec=float(args.voice_sec),
+                )
+                _, info2 = _validate_ref_voice(ref_wav_path)
+                voice_status = f"OK ({method}, {info2})" if ok else "FAIL"
+                if ok and not (avatar_dir / "ref.wav").is_file():
+                    shutil.copy2(ref_wav_path, avatar_dir / "ref.wav")
 
         ref_txt_path = _ensure_ref_text(avatar_dir)
         _update_avatar_voices_json(
@@ -203,18 +351,21 @@ def main():
             f"data/avatars/{aid}/ref_voice.wav",
             f"data/avatars/{aid}/ref_text.txt",
         )
+        rfps_final, _, _ = _probe_video_fps(video_path)
         elapsed = time.perf_counter() - t0
-        summary.append((aid, n_frames, voice_status, ref_txt_path.name, elapsed))
+        summary.append((aid, rfps_final, n_frames, n_faces, has_pkl, has_json, n_idle, voice_status, "own" if has_own_ckpt else "shared:tam", elapsed))
         print(
-            f"  -> Xong '{aid}' trong {elapsed:.1f}s | frames={n_frames} ({args.fps}fps) | "
-            f"voice={voice_status} | text={ref_txt_path.name}"
+            f"  -> Xong '{aid}' trong {elapsed:.1f}s | fps={rfps_final} | frames={n_frames} | face_imgs={n_faces} | "
+            f"pkl={has_pkl} json={has_json} | idle={n_idle} | voice={voice_status}"
         )
 
     voices_path.write_text(json.dumps(voices_map, ensure_ascii=False, indent=2), encoding="utf-8")
     total_sec = time.perf_counter() - t_all
-    print(f"\n=== HOÀN TẤT BÓC TÁCH {len(summary)} NHÂN VẬT TRONG {total_sec:.1f}s ===")
-    for aid, nf, vs, tn, el in summary:
-        print(f"  - {aid:12s} | model=ultralight | frames={nf:4d} | ref_voice={vs} | {tn} | {el:.1f}s")
+    print(f"\n=== BẢNG TRẠNG THÁI {len(summary)} NHÂN VẬT ({total_sec:.1f}s) ===")
+    print(f"{'Avatar':12s} | {'FPS':6s} | {'Frames':6s} | {'Faces':5s} | {'PKL':5s} | {'JSON':5s} | {'Idle':4s} | {'CKPT':10s} | {'RefVoice':24s}")
+    print("-" * 102)
+    for aid, fps_s, nf, nfa, hp, hj, ni, vs, ck, el in summary:
+        print(f"{aid:12s} | {fps_s:6s} | {nf:6d} | {nfa:5d} | {str(hp):5s} | {str(hj):5s} | {ni:4d} | {ck:10s} | {vs}")
 
 
 if __name__ == "__main__":

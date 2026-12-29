@@ -3,20 +3,21 @@
     "vi": "vi-VN-NamMinhNeural",
     "en": "en-US-GuyNeural",
     "zh": "zh-CN-YunxiNeural",
-    "model": "ultralight",
+    "model": "wav2lip",
     "ref_voice": "data/avatars/chinh/ref_voice.wav",
     "ref_text_file": "data/avatars/chinh/ref_text.txt"
   },
   "cong": {
     "vi": "vi-VN-NamMinhNeural",
     "en": "en-US-GuyNeural",
-    "zh": "zh-CN-YunxiNeural"
+    "zh": "zh-CN-YunxiNeural",
+    "model": "wav2lip"
   },
   "mai": {
     "vi": "vi-VN-HoaiMyNeural",
     "en": "en-US-JennyNeural",
     "zh": "zh-CN-XiaoxiaoNeural",
-    "model": "ultralight",
+    "model": "wav2lip",
     "ref_voice": "data/avatars/mai/ref_voice.wav",
     "ref_text_file": "data/avatars/mai/ref_text.txt"
   },
@@ -24,7 +25,7 @@
     "vi": "vi-VN-HoaiMyNeural",
     "en": "en-US-JennyNeural",
     "zh": "zh-CN-XiaoxiaoNeural",
-    "model": "ultralight",
+    "model": "wav2lip",
     "ref_voice": "data/avatars/minhthu/ref_voice.wav",
     "ref_text_file": "data/avatars/minhthu/ref_text.txt"
   },
@@ -32,7 +33,7 @@
     "vi": "vi-VN-HoaiMyNeural",
     "en": "en-US-JennyNeural",
     "zh": "zh-CN-XiaoxiaoNeural",
-    "model": "ultralight",
+    "model": "wav2lip",
     "ref_voice": "data/avatars/ngoclinh/ref_voice.wav",
     "ref_text_file": "data/avatars/ngoclinh/ref_text.txt"
   },
@@ -40,7 +41,7 @@
     "vi": "vi-VN-HoaiMyNeural",
     "en": "en-US-JennyNeural",
     "zh": "zh-CN-XiaoxiaoNeural",
-    "model": "ultralight",
+    "model": "wav2lip",
     "ref_voice": "data/avatars/phuongloan/ref_voice.wav",
     "ref_text_file": "data/avatars/phuongloan/ref_text.txt"
   },
@@ -48,7 +49,7 @@
     "vi": "vi-VN-HoaiMyNeural",
     "en": "en-US-JennyNeural",
     "zh": "zh-CN-XiaoxiaoNeural",
-    "model": "ultralight",
+    "model": "wav2lip",
     "ref_voice": "data/avatars/tam/ref_voice.wav",
     "ref_text_file": "data/avatars/tam/ref_text.txt"
   },
@@ -56,7 +57,7 @@
     "vi": "vi-VN-HoaiMyNeural",
     "en": "en-US-JennyNeural",
     "zh": "zh-CN-XiaoxiaoNeural",
-    "model": "ultralight",
+    "model": "wav2lip",
     "ref_voice": "data/avatars/thu/ref_voice.wav",
     "ref_text_file": "data/avatars/thu/ref_text.txt"
   }
