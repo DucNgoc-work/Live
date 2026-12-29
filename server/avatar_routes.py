@@ -1,6 +1,7 @@
 import os
 import re
 import shutil
+import subprocess
 
 from aiohttp import web
 
@@ -35,6 +36,36 @@ def _count_images(folder: str) -> int:
         if filename.lower().endswith(IMAGE_EXTS)
         and os.path.isfile(os.path.join(folder, filename))
     )
+
+
+def _extract_clean_ref_voice_wav(video_path: str, out_wav: str, max_seconds: float = 9.5) -> bool:
+    """Trích xuất đoạn giọng mẫu sạch 24kHz mono PCM WAV bằng FFmpeg (fallback PyAV)."""
+    os.makedirs(os.path.dirname(os.path.abspath(out_wav)), exist_ok=True)
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin and os.path.isfile(video_path):
+        cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel", "error",
+            "-ss", "0",
+            "-t", f"{max_seconds:.1f}",
+            "-i", video_path,
+            "-vn",
+            "-ac", "1",
+            "-ar", "24000",
+            "-af", "highpass=f=80,lowpass=f=11000,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11",
+            "-c:a", "pcm_s16le",
+            out_wav,
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if proc.returncode == 0 and os.path.isfile(out_wav) and os.path.getsize(out_wav) >= 1024:
+                return True
+            logger.warning(f"FFmpeg tách giọng mẫu lỗi ({proc.returncode}): {proc.stderr.strip()}")
+        except Exception as exc:
+            logger.warning(f"FFmpeg tách giọng mẫu exception: {exc}")
+    return extract_ref_wav_from_video(video_path, out_wav)
 
 
 def _valid_avatar_id(avatar_id: str) -> bool:
@@ -172,22 +203,45 @@ async def handle_upload_avatar(request: web.Request) -> web.Response:
         description=description,
     )
 
-    ref_wav_path = os.path.join(AVATARS_DIR, avatar_id, "ref.wav")
+    avatar_dir = os.path.join(AVATARS_DIR, avatar_id)
+    ref_voice_path = os.path.join(avatar_dir, "ref_voice.wav")
+    ref_wav_path = os.path.join(avatar_dir, "ref.wav")
+    ref_text_path = os.path.join(avatar_dir, "ref_text.txt")
+
     extracted_ref = await run_in_thread(
-        extract_ref_wav_from_video,
+        _extract_clean_ref_voice_wav,
         saved_path,
-        ref_wav_path,
+        ref_voice_path,
     )
+    if extracted_ref and os.path.isfile(ref_voice_path):
+        try:
+            shutil.copyfile(ref_voice_path, ref_wav_path)
+        except Exception as exc:
+            logger.warning(f"Không copy được ref_voice.wav -> ref.wav: {exc}")
+    else:
+        extracted_ref = await run_in_thread(
+            extract_ref_wav_from_video,
+            saved_path,
+            ref_wav_path,
+        )
+
+    if not os.path.isfile(ref_text_path):
+        try:
+            with open(ref_text_path, "w", encoding="utf-8") as f:
+                f.write("")
+        except Exception as exc:
+            logger.warning(f"Không tạo được ref_text.txt cho '{avatar_id}': {exc}")
 
     logger.info(
         f"Đã tạo nhân vật '{avatar_id}' "
-        f"(model={model}, img_size={img_size}, ref_wav={extracted_ref})"
+        f"(model={model}, img_size={img_size}, ref_voice={extracted_ref})"
     )
 
     return web.json_response({
         "message": f"Đã tải video cho nhân vật {avatar_id} thành công!",
         "avatar_id": avatar_id,
         "has_ref_audio": extracted_ref,
+        "ref_voice_path": ref_voice_path.replace("\\", "/") if (extracted_ref and os.path.isfile(ref_voice_path)) else "",
     })
 
 

@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import pickle
 import shutil
 import uuid
 
@@ -144,11 +145,53 @@ def compute_smooth_coords_for_frames(frame_paths: list[str], s3fd_pack=None, str
     return _smooth_coords(coords, window=9)
 
 
-def generate_avatar(video_path: str, avatar_id: str = "mai"):
+def _extract_frames_at_fps(cap: cv2.VideoCapture, temp_frames: str, target_fps: int = 25) -> list[str]:
+    """Tách khung hình chuẩn hóa đúng target_fps (mặc định 25fps) để đồng bộ tuyệt đối với bộ chia âm thanh."""
+    src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+    if src_fps <= 1.0 or abs(src_fps - float(target_fps)) < 0.2:
+        frame_paths = []
+        idx = 0
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+            frame_path = os.path.join(temp_frames, f"{idx:05d}.jpg")
+            if not cv2.imwrite(frame_path, frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95]):
+                raise IOError(f"Không ghi được khung hình: {frame_path}")
+            frame_paths.append(frame_path)
+            idx += 1
+        return frame_paths
+
+    # Lấy mẫu lại theo trục thời gian thực để chuẩn hóa 24fps/30fps/60fps -> đúng 25fps
+    frame_paths = []
+    src_idx = 0
+    out_idx = 0
+    next_t = 0.0
+    dt = 1.0 / float(target_fps)
+    last_frame = None
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+        cur_t = src_idx / src_fps
+        last_frame = frame
+        while cur_t + (0.5 / src_fps) >= next_t:
+            frame_path = os.path.join(temp_frames, f"{out_idx:05d}.jpg")
+            if not cv2.imwrite(frame_path, last_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95]):
+                raise IOError(f"Không ghi được khung hình: {frame_path}")
+            frame_paths.append(frame_path)
+            out_idx += 1
+            next_t = out_idx * dt
+        src_idx += 1
+    return frame_paths
+
+
+def generate_avatar(video_path: str, avatar_id: str = "mai", target_fps: int = 25):
     """
-    Tạo dữ liệu avatar từ video:
-    - frames/*.jpg
+    Tạo dữ liệu avatar từ video chuẩn 25 FPS:
+    - frames/*.jpg (chuẩn hóa đúng 25fps, JPEG chất lượng 95)
     - coords.json (chuẩn S3FD + lọc mượt chống rung cằm/môi)
+    - coords.pkl (tọa độ (x1, y1, x2, y2) tương thích mở rộng)
 
     Dữ liệu cũ chỉ được thay thế sau khi xử lý video thành công.
     """
@@ -170,16 +213,20 @@ def generate_avatar(video_path: str, avatar_id: str = "mai"):
     token = uuid.uuid4().hex
     temp_frames = os.path.join(avatar_dir, f".frames_build_{token}")
     temp_coords = os.path.join(avatar_dir, f".coords_build_{token}.json")
+    temp_coords_pkl = os.path.join(avatar_dir, f".coords_build_{token}.pkl")
 
     frames_dir = os.path.join(avatar_dir, "frames")
     coords_path = os.path.join(avatar_dir, "coords.json")
+    coords_pkl_path = os.path.join(avatar_dir, "coords.pkl")
 
     old_frames = os.path.join(avatar_dir, f".frames_previous_{token}")
     old_coords = os.path.join(avatar_dir, f".coords_previous_{token}")
+    old_coords_pkl = os.path.join(avatar_dir, f".coords_previous_{token}.pkl")
 
     cap = None
     frames_backed_up = False
     coords_backed_up = False
+    coords_pkl_backed_up = False
     new_frames_installed = False
     new_coords_installed = False
 
@@ -189,17 +236,8 @@ def generate_avatar(video_path: str, avatar_id: str = "mai"):
         if not cap.isOpened():
             raise FileNotFoundError(f"Không mở được video: {video_path}")
 
-        frame_paths = []
-        idx = 0
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
-            frame_path = os.path.join(temp_frames, f"{idx:05d}.jpg")
-            if not cv2.imwrite(frame_path, frame):
-                raise IOError(f"Không ghi được khung hình: {frame_path}")
-            frame_paths.append(frame_path)
-            idx += 1
+        frame_paths = _extract_frames_at_fps(cap, temp_frames, target_fps=max(10, int(target_fps)))
+        idx = len(frame_paths)
 
         cap.release()
         cap = None
@@ -208,9 +246,12 @@ def generate_avatar(video_path: str, avatar_id: str = "mai"):
             raise ValueError("Video không có khung hình hợp lệ.")
 
         coords = compute_smooth_coords_for_frames(frame_paths, stride=5)
+        coords_xyxy = [(int(x), int(y), int(x + w), int(y + h)) for (x, y, w, h) in coords]
 
         with open(temp_coords, "w", encoding="utf-8") as f:
             json.dump(coords, f)
+        with open(temp_coords_pkl, "wb") as f:
+            pickle.dump(coords_xyxy, f)
 
         if os.path.isdir(frames_dir):
             os.replace(frames_dir, old_frames)
@@ -220,11 +261,16 @@ def generate_avatar(video_path: str, avatar_id: str = "mai"):
             os.replace(coords_path, old_coords)
             coords_backed_up = True
 
+        if os.path.isfile(coords_pkl_path):
+            os.replace(coords_pkl_path, old_coords_pkl)
+            coords_pkl_backed_up = True
+
         try:
             os.replace(temp_frames, frames_dir)
             new_frames_installed = True
             os.replace(temp_coords, coords_path)
             new_coords_installed = True
+            os.replace(temp_coords_pkl, coords_pkl_path)
         except Exception:
             if new_frames_installed and os.path.isdir(frames_dir):
                 shutil.rmtree(frames_dir)
@@ -234,20 +280,26 @@ def generate_avatar(video_path: str, avatar_id: str = "mai"):
                 os.remove(coords_path)
             if coords_backed_up and os.path.isfile(old_coords):
                 os.replace(old_coords, coords_path)
+            if coords_pkl_backed_up and os.path.isfile(old_coords_pkl):
+                os.replace(old_coords_pkl, coords_pkl_path)
             raise
 
         if os.path.isdir(old_frames):
             shutil.rmtree(old_frames)
         if os.path.isfile(old_coords):
             os.remove(old_coords)
+        if os.path.isfile(old_coords_pkl):
+            os.remove(old_coords_pkl)
 
-        print(f"Hoàn tất tạo avatar '{avatar_id}' (S3FD mượt): {idx} khung hình -> {frames_dir}")
+        print(f"Hoàn tất tạo avatar '{avatar_id}' (S3FD mượt @ {target_fps}fps): {idx} khung hình -> {frames_dir}")
 
         return {
             "avatar_id": avatar_id,
             "frames": idx,
+            "fps": target_fps,
             "frames_dir": frames_dir,
             "coords_path": coords_path,
+            "coords_pkl_path": coords_pkl_path,
         }
 
     except Exception:
@@ -257,6 +309,9 @@ def generate_avatar(video_path: str, avatar_id: str = "mai"):
         if coords_backed_up and not os.path.exists(coords_path):
             if os.path.isfile(old_coords):
                 os.replace(old_coords, coords_path)
+        if coords_pkl_backed_up and not os.path.exists(coords_pkl_path):
+            if os.path.isfile(old_coords_pkl):
+                os.replace(old_coords_pkl, coords_pkl_path)
         raise
 
     finally:
@@ -266,6 +321,8 @@ def generate_avatar(video_path: str, avatar_id: str = "mai"):
             shutil.rmtree(temp_frames, ignore_errors=True)
         if os.path.isfile(temp_coords):
             os.remove(temp_coords)
+        if os.path.isfile(temp_coords_pkl):
+            os.remove(temp_coords_pkl)
 
 
 if __name__ == "__main__":

@@ -43,3 +43,8 @@ data/avatars/*/*.pkl
 backup/
 data/tts_cache/
 .avatar-script*.js
+
+# Virtual envs & runtime data
+venv_xtts/
+data/muxed_cache/
+data/recordings/

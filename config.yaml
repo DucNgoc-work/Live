@@ -11,28 +11,69 @@ server:
   cors_origins: "*"
 
 avatar:
-  name: "phuongloan"
-  default_id: "phuongloan"
-  video_path: "data/avatars/phuongloan/source.mp4"
-  model: "wav2lip"
+  name: "minhthu"
+  default_id: "minhthu"
+  video_path: "data/avatars/minhthu/source.mp4"
+  model: "ultralight"
   data_dir: "data/avatars"
   models_dir: "models"
   fps: 25
   img_size: 96
-  batch_size: 16
+  batch_size: 2
   device: "auto"
+  gesture_speed: 1.0 # Tốc độ cử chỉ đầu/vai (1.0 = chuẩn 25fps tự nhiên, giới hạn 0.5-1.5)
   face_enhance: "none" # "none" | "auto" (GFPGAN khi có GPU + models/gfpgan/GFPGANv1.4.pth) | "gfpgan"
+  mouth_only_enhance: true # Chỉ chạy GFPGAN/CodeFormer trên vùng crop miệng để giữ ổn định >= 25 FPS
+  use_mouth_face_parsing: true # Bật mặt nạ động BiSeNet bám sát môi + cằm dưới
+  blend_mode: "feather" # "feather" (Gaussian outer feather mặc định) | "poisson" (cv2.seamlessClone)
+  # Căn chỉnh độ trễ khẩu hình (ms):
+  #   Dương (+) => lấy cửa sổ âm thanh sớm hơn (dùng khi miệng chạy TRỄ hơn tiếng)
+  #   Âm    (-) => lấy cửa sổ âm thanh lùi lại (dùng khi miệng chạy SỚM hơn tiếng)
+  audio_video_offset_ms: 0
+  audio_lip_offset_frames: 0 # Tinh chỉnh khẩu hình -3..+3 frame (@25fps, ghi đè qua biến môi trường AUDIO_LIP_OFFSET_FRAMES)
+  model_offsets_ms:
+    ultralight: 20
+    musetalk: 60
+    wav2lip: 0
+  ultralight:
+    img_size: 168
+    unsharp_strength: 0.40
+    temporal_smooth: 0.0 # Tắt trung bình ảnh môi giữa 2 frame để giữ nét âm b, p, m
+  musetalk:
+    audio_padding_length_left: 2
+    audio_padding_length_right: 2
+    batch_size: 4
+    use_fp16: true
+    use_face_parsing: true
+    parsing_mode: "jaw" # "jaw" | "raw" | "neck"
+    unsharp_strength: 0.30
+    temporal_smooth: 0.0
+  wav2lip:
+    pads: [0, 10, 0, 0] # [top, bottom, left, right] chuẩn crop cằm Wav2Lip
+    mel_step_size: 16
+    prefer_gan: true # Ưu tiên models/wav2lip256.pth -> wav2lip_gan.pth -> wav2lip.pth
+    unsharp_strength: 0.40 # Unsharp Mask hệ số 1.4 và -0.4
+    detail_unsharp: 0.12
+    temporal_smooth: 0.0 # Tắt trung bình ảnh môi giữa 2 frame để không trễ khẩu hình âm b, p, m
 
 tts:
-  engine: "edgetts"
-  voice: "vi-VN-HoaiMyNeural"
+  engine: "xtts" # "xtts" (viXTTS in-process ngay tren cong 8030) | "sovits" | "edgetts"
+  voice: "data/avatars/phuongloan/ref_voice.wav"
+  ref_file: "data/avatars/phuongloan/ref_voice.wav"
+  ref_text: "Xin chào tất cả mọi người, mình là Mai, rất vui được gặp các bạn. Chúc mọi người một ngày mới tràn đầy năng lượng và luôn luôn hạnh phúc nhé."
+  xtts_mode: "in_process"
+  sovits_url: "http://127.0.0.1:9880"
   fallback_voices:
+    - "vi-VN-HoaiMyNeural"
     - "vi-VN-NamMinhNeural"
   sample_rate: 16000
   rate: "+0%"
   pitch: "+0Hz"
   volume: "+0%"
   max_retries: 3
+  trim_silence: true
+  strict_voice_clone: true # Mặc định bắt buộc dùng giọng thật ref_voice.wav, TẮT tự động fallback EdgeTTS/Google TTS
+  allow_google_fallback: false # Không tự nhảy sang giọng nữ Google TTS
 
 webrtc:
   ice_servers:
@@ -41,6 +82,15 @@ webrtc:
         - "stun:stun1.l.google.com:19302"
   audio_sample_rate: 48000
   video_fps: 25
+  width: 512
+  height: 512
+  video_min_bitrate_bps: 2500000 # 2.5 Mbps (chống vỡ hạt trên WebRTC VP8/H264)
+  video_bitrate_bps: 3000000 # 3.0 Mbps mặc định
+  video_max_bitrate_bps: 4000000 # 4.0 Mbps tối đa
+  mjpeg_quality: 90 # Chất lượng nén JPEG cho luồng fallback /video_feed (0-100)
+  audio_video_offset_ms: 0 # Offset tổng pipeline WebRTC (ms), cộng dồn với avatar.model_offsets_ms
+  silence_rms_threshold: 0.008 # Ngưỡng RMS vùng trung tâm để ngắt nhép môi khi hết tiếng
+  silence_fade_frames: 5 # Số frame khép miệng mượt về khung gốc khi kết thúc câu
   ice_gather_timeout: 3.0
 
 llm:

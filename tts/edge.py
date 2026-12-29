@@ -55,12 +55,21 @@ class EdgeTTS(BaseTTS):
             wf.writeframes(pcm.tobytes())
         return out.getvalue()
 
-    async def synthesize_pcm(self, text: str) -> np.ndarray:
+    async def synthesize_pcm(self, text: str, trim_silence: bool = True) -> np.ndarray:
         raw = await self.synthesize(text)
         if not raw:
             return np.zeros(0, dtype=np.int16)
         try:
+            from utils.audio import decode_bytes_to_pcm16
+
+            pcm = decode_bytes_to_pcm16(raw, target_rate=self.sample_rate, trim_silence=trim_silence)
+            if pcm.size > 0:
+                return pcm
+        except Exception:
+            pass
+        try:
             import av  # type: ignore
+
             container = av.open(io.BytesIO(raw))
             resampler = av.AudioResampler(format="s16", layout="mono", rate=self.sample_rate)
             chunks = []
@@ -68,6 +77,10 @@ class EdgeTTS(BaseTTS):
                 for rframe in resampler.resample(frame):
                     arr = rframe.to_ndarray()
                     chunks.append(arr.reshape(-1).astype(np.int16))
+            for rframe in resampler.resample(None):
+                arr = rframe.to_ndarray()
+                chunks.append(arr.reshape(-1).astype(np.int16))
+            container.close()
             if chunks:
                 return np.concatenate(chunks)
         except Exception:

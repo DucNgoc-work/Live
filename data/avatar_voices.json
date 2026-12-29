@@ -2,7 +2,10 @@
   "chinh": {
     "vi": "vi-VN-NamMinhNeural",
     "en": "en-US-GuyNeural",
-    "zh": "zh-CN-YunxiNeural"
+    "zh": "zh-CN-YunxiNeural",
+    "model": "ultralight",
+    "ref_voice": "data/avatars/chinh/ref_voice.wav",
+    "ref_text_file": "data/avatars/chinh/ref_text.txt"
   },
   "cong": {
     "vi": "vi-VN-NamMinhNeural",
@@ -12,31 +15,49 @@
   "mai": {
     "vi": "vi-VN-HoaiMyNeural",
     "en": "en-US-JennyNeural",
-    "zh": "zh-CN-XiaoxiaoNeural"
+    "zh": "zh-CN-XiaoxiaoNeural",
+    "model": "ultralight",
+    "ref_voice": "data/avatars/mai/ref_voice.wav",
+    "ref_text_file": "data/avatars/mai/ref_text.txt"
   },
   "minhthu": {
     "vi": "vi-VN-HoaiMyNeural",
     "en": "en-US-JennyNeural",
-    "zh": "zh-CN-XiaoxiaoNeural"
+    "zh": "zh-CN-XiaoxiaoNeural",
+    "model": "ultralight",
+    "ref_voice": "data/avatars/minhthu/ref_voice.wav",
+    "ref_text_file": "data/avatars/minhthu/ref_text.txt"
   },
   "ngoclinh": {
     "vi": "vi-VN-HoaiMyNeural",
     "en": "en-US-JennyNeural",
-    "zh": "zh-CN-XiaoxiaoNeural"
+    "zh": "zh-CN-XiaoxiaoNeural",
+    "model": "ultralight",
+    "ref_voice": "data/avatars/ngoclinh/ref_voice.wav",
+    "ref_text_file": "data/avatars/ngoclinh/ref_text.txt"
   },
   "phuongloan": {
     "vi": "vi-VN-HoaiMyNeural",
     "en": "en-US-JennyNeural",
-    "zh": "zh-CN-XiaoxiaoNeural"
+    "zh": "zh-CN-XiaoxiaoNeural",
+    "model": "ultralight",
+    "ref_voice": "data/avatars/phuongloan/ref_voice.wav",
+    "ref_text_file": "data/avatars/phuongloan/ref_text.txt"
   },
   "tam": {
     "vi": "vi-VN-HoaiMyNeural",
     "en": "en-US-JennyNeural",
-    "zh": "zh-CN-XiaoxiaoNeural"
+    "zh": "zh-CN-XiaoxiaoNeural",
+    "model": "ultralight",
+    "ref_voice": "data/avatars/tam/ref_voice.wav",
+    "ref_text_file": "data/avatars/tam/ref_text.txt"
   },
   "thu": {
     "vi": "vi-VN-HoaiMyNeural",
     "en": "en-US-JennyNeural",
-    "zh": "zh-CN-XiaoxiaoNeural"
+    "zh": "zh-CN-XiaoxiaoNeural",
+    "model": "ultralight",
+    "ref_voice": "data/avatars/thu/ref_voice.wav",
+    "ref_text_file": "data/avatars/thu/ref_text.txt"
   }
 }

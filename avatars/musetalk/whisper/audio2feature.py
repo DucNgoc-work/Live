@@ -37,21 +37,24 @@ class Audio2Feature():
         length = len(feature_array)
         selected_feature = []
         selected_idx = []
-        
-        center_idx = int(vid_idx*50/fps) 
-        left_idx = center_idx; #-audio_feat_length[0]*2
-        right_idx = center_idx + (audio_feat_length[0]+audio_feat_length[1]+1)*2
-        
-        for idx in range(left_idx,right_idx):
+
+        # Căn đúng tâm cửa sổ Whisper 50Hz quanh vid_idx với padding trái/phải chuẩn MuseTalk
+        pad_left = int(audio_feat_length[0])
+        pad_right = int(audio_feat_length[1])
+        center_idx = int(round(vid_idx * 50.0 / float(fps)))
+        left_idx = center_idx - pad_left * 2
+        right_idx = center_idx + (pad_right + 1) * 2
+
+        for idx in range(left_idx, right_idx):
             idx = max(0, idx)
-            idx = min(length-1, idx)
+            idx = min(length - 1, idx)
             x = feature_array[idx]
             selected_feature.append(x)
             selected_idx.append(idx)
-        
+
         selected_feature = np.concatenate(selected_feature, axis=0)
-        selected_feature = selected_feature.reshape(-1, 384)# 50*384
-        return selected_feature,selected_idx
+        selected_feature = selected_feature.reshape(-1, 384)  # 50*384
+        return selected_feature, selected_idx
 
     def get_sliced_feature_sparse(self,feature_array, vid_idx, audio_feat_length= [2,2],fps = 25):
         """

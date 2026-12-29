@@ -68,6 +68,12 @@ class VAE():
                 window.append(img)
         else:
             img = cv2.cvtColor(img_name, cv2.COLOR_BGR2RGB)
+            if img.shape[0] != self._resized_img or img.shape[1] != self._resized_img:
+                img = cv2.resize(
+                    img,
+                    (self._resized_img, self._resized_img),
+                    interpolation=cv2.INTER_LANCZOS4,
+                )
             window.append(img)
             
         x = np.asarray(window) / 255.
@@ -84,28 +90,30 @@ class VAE():
 
     def encode_latents(self,image):
         """
-        Encode an image into latent variables.
+        Encode an image into latent variables (dùng .mode() xác định thay vì .sample() để tránh nhiễu ngẫu nhiên).
 
         :param image: The image tensor to encode.
         :return: The encoded latent variables.
         """
         with torch.no_grad():
             init_latent_dist = self.vae.encode(image.to(self.vae.dtype)).latent_dist
-        init_latents = self.scaling_factor * init_latent_dist.sample()
+            latent_base = init_latent_dist.mode() if hasattr(init_latent_dist, "mode") else init_latent_dist.sample()
+        init_latents = self.scaling_factor * latent_base
         return init_latents
     
     def decode_latents(self, latents):
         """
-        Decode latent variables back into an image.
+        Decode latent variables back into a contiguous BGR uint8 image.
         :param latents: The latent variables to decode.
-        :return: A NumPy array representing the decoded image.
+        :return: A NumPy array representing the decoded BGR image.
         """
-        latents = (1/  self.scaling_factor) * latents
-        image = self.vae.decode(latents.to(self.vae.dtype)).sample
-        image = (image / 2 + 0.5).clamp(0, 1)
+        with torch.no_grad():
+            latents = (1.0 / self.scaling_factor) * latents
+            image = self.vae.decode(latents.to(self.vae.dtype)).sample
+        image = (image / 2.0 + 0.5).clamp(0, 1)
         image = image.detach().cpu().permute(0, 2, 3, 1).float().numpy()
-        image = (image * 255).round().astype("uint8")
-        image = image[...,::-1] # RGB to BGR
+        image = (image * 255.0).round().astype(np.uint8)
+        image = np.ascontiguousarray(image[..., ::-1])  # RGB -> BGR contiguous
         return image
     
     def get_latents_for_unet(self,img):

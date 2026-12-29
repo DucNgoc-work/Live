@@ -64,10 +64,41 @@ def _resample_int16(samples: np.ndarray, src_rate: int, dst_rate: int) -> np.nda
     return np.clip(out, -32768.0, 32767.0).astype(np.int16)
 
 
-def decode_bytes_to_pcm16(data: bytes, target_rate: int = 48000) -> np.ndarray:
+def trim_edge_silence(
+    pcm: np.ndarray,
+    sample_rate: int = 48000,
+    threshold: int = 180,
+    keep_lead_ms: int = 20,
+    keep_tail_ms: int = 60,
+) -> np.ndarray:
+    """
+    Cắt khoảng lặng chết ở đầu/cuối luồng MP3 từ Edge TTS (encoder delay ~30-80ms đầu
+    và padding cuối) nhưng giữ lại một khoảng đệm ngắn tự nhiên để miệng mở ngay khi có tiếng
+    và khép gọn ngay khi dứt câu.
+    """
+    arr = np.asarray(pcm, dtype=np.int16).reshape(-1)
+    if arr.size == 0:
+        return arr
+    active = np.flatnonzero(np.abs(arr) >= int(threshold))
+    if active.size == 0:
+        return arr
+    lead_samples = max(0, int(round(sample_rate * keep_lead_ms / 1000.0)))
+    tail_samples = max(0, int(round(sample_rate * keep_tail_ms / 1000.0)))
+    start = max(0, int(active[0]) - lead_samples)
+    end = min(arr.size, int(active[-1]) + 1 + tail_samples)
+    return arr[start:end].copy()
+
+
+def decode_bytes_to_pcm16(
+    data: bytes,
+    target_rate: int = 48000,
+    trim_silence: bool = False,
+) -> np.ndarray:
     """Giải mã mọi định dạng âm thanh/video (wav, mp3, m4a, ogg, mp4...) sang PCM int16 mono ở target_rate."""
     if not data:
         return np.zeros(0, dtype=np.int16)
+
+    pcm = np.zeros(0, dtype=np.int16)
 
     # 1. Ưu tiên PyAV (đã cài sẵn cùng aiortc, hỗ trợ đa định dạng không cần ffmpeg.exe)
     try:
@@ -84,37 +115,43 @@ def decode_bytes_to_pcm16(data: bytes, target_rate: int = 48000) -> np.ndarray:
                 chunks.append(rframe.to_ndarray().reshape(-1).astype(np.int16))
             container.close()
             if chunks:
-                return np.concatenate(chunks)
+                pcm = np.concatenate(chunks)
         else:
             container.close()
     except Exception:
         pass
 
     # 2. Dự phòng WAV chuẩn
-    try:
-        with wave.open(io.BytesIO(data), "rb") as wf:
-            src_rate = wf.getframerate()
-            n_channels = wf.getnchannels()
-            raw = wf.readframes(wf.getnframes())
-        arr = np.frombuffer(raw, dtype=np.int16)
-        if n_channels > 1:
-            arr = arr.reshape(-1, n_channels).mean(axis=1).astype(np.int16)
-        return _resample_int16(arr, src_rate, target_rate)
-    except Exception:
-        pass
+    if pcm.size == 0:
+        try:
+            with wave.open(io.BytesIO(data), "rb") as wf:
+                src_rate = wf.getframerate()
+                n_channels = wf.getnchannels()
+                raw = wf.readframes(wf.getnframes())
+            arr = np.frombuffer(raw, dtype=np.int16)
+            if n_channels > 1:
+                arr = arr.reshape(-1, n_channels).mean(axis=1).astype(np.int16)
+            pcm = _resample_int16(arr, src_rate, target_rate)
+        except Exception:
+            pass
 
     # 3. Dự phòng cuối: FFmpeg CLI
-    try:
-        import subprocess
+    if pcm.size == 0:
+        try:
+            import subprocess
 
-        cmd = [
-            "ffmpeg", "-v", "error", "-i", "pipe:0",
-            "-f", "s16le", "-ac", "1", "-ar", str(int(target_rate)), "-"
-        ]
-        proc = subprocess.run(cmd, input=data, capture_output=True, check=True)
-        return np.frombuffer(proc.stdout, dtype=np.int16).copy()
-    except Exception:
-        return np.zeros(0, dtype=np.int16)
+            cmd = [
+                "ffmpeg", "-v", "error", "-i", "pipe:0",
+                "-f", "s16le", "-ac", "1", "-ar", str(int(target_rate)), "-"
+            ]
+            proc = subprocess.run(cmd, input=data, capture_output=True, check=True)
+            pcm = np.frombuffer(proc.stdout, dtype=np.int16).copy()
+        except Exception:
+            return np.zeros(0, dtype=np.int16)
+
+    if trim_silence and pcm.size > 0:
+        pcm = trim_edge_silence(pcm, sample_rate=int(target_rate))
+    return pcm
 
 
 def extract_ref_wav_from_video(

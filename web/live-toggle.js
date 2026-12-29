@@ -189,7 +189,8 @@
         refAudio.label.textContent = t.refAudioLabel;
       }
       const cur = (refAudio.input.value || "").trim();
-      const canReplace = !cur || DEFAULT_VOICES.has(cur.toLowerCase());
+      const isWavRef = /\.wav$/i.test(cur) || cur.includes("/") || cur.includes("\\");
+      const canReplace = !isWavRef && (!cur || DEFAULT_VOICES.has(cur.toLowerCase()));
       if (forceValue && canReplace && cur !== t.refAudio) {
         refAudio.input.value = t.refAudio;
         refAudio.input.dispatchEvent(new Event("input", { bubbles: true }));

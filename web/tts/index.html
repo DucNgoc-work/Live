@@ -333,8 +333,8 @@
       <div class="server-row">
         <div class="server-input-wrap">
           <label for="serverUrl" data-i18n="serverUrlLabel">Địa chỉ máy chủ TTS</label>
-          <input id="serverUrl" type="url" value="http://localhost:8091" />
-          <div class="hint" data-i18n="serverUrlHint">URL cơ sở của dịch vụ vLLM Omni (ví dụ: http://your-server:8091)</div>
+          <input id="serverUrl" type="url" value="" placeholder="Tự động dùng cùng cổng với LiveTalking" />
+          <div class="hint" data-i18n="serverUrlHint">Tự động dùng chung máy chủ nội bộ với LiveTalking (không cần cổng phụ)</div>
         </div>
         <div class="server-actions">
           <button class="btn btn-primary" onclick="checkConnection()">
@@ -493,7 +493,7 @@
         appTitle: "Quản lý giọng nói TTS", home: "Trang chủ",
         disconnected: "Đã ngắt kết nối", connected: "Đã kết nối",
         serverConfig: "Cấu hình máy chủ", serverUrlLabel: "Địa chỉ máy chủ TTS",
-        serverUrlHint: "URL cơ sở của dịch vụ vLLM Omni (ví dụ: http://your-server:8091)",
+        serverUrlHint: "Tự động dùng chung máy chủ nội bộ với LiveTalking (không cần cổng phụ)",
         testConn: "Kiểm tra kết nối", voiceList: "Danh sách giọng nói", refresh: "Làm mới",
         voiceUnit: "giọng nói", selectLabel: "Chọn",
         emptyVoices: "Vui lòng kết nối với máy chủ trước, sau đó nhấp vào \"Làm mới\" để nhận danh sách thoại.",
@@ -524,7 +524,7 @@
         appTitle: "TTS Voice Management", home: "Home",
         disconnected: "Disconnected", connected: "Connected",
         serverConfig: "Server Configuration", serverUrlLabel: "TTS Server URL",
-        serverUrlHint: "Base URL of vLLM Omni service (e.g. http://your-server:8091)",
+        serverUrlHint: "Automatically uses the same integrated LiveTalking server",
         testConn: "Test Connection", voiceList: "Voice List", refresh: "Refresh",
         voiceUnit: "voices", selectLabel: "Select",
         emptyVoices: "Please connect to the server first, then click \"Refresh\" to load voices.",
@@ -555,7 +555,7 @@
         appTitle: "TTS 语音管理", home: "首页",
         disconnected: "未连接", connected: "已连接",
         serverConfig: "服务器配置", serverUrlLabel: "TTS 服务器地址",
-        serverUrlHint: "vLLM Omni 服务基础 URL（例如：http://your-server:8091）",
+        serverUrlHint: "自动使用当前 LiveTalking 内置服务（无需额外端口）",
         testConn: "测试连接", voiceList: "语音列表", refresh: "刷新",
         voiceUnit: "个语音", selectLabel: "选择",
         emptyVoices: "请先连接服务器，然后点击“刷新”获取语音列表。",
@@ -646,7 +646,11 @@
       document.getElementById("speedRange").value = v;
       document.getElementById("speedInput").value = v;
     }
-    function getBaseUrl() { return document.getElementById("serverUrl").value.trim().replace(/\/+$/, ""); }
+    function getBaseUrl() {
+      const v = document.getElementById("serverUrl").value.trim().replace(/\/+$/, "");
+      return v || window.location.origin;
+    }
+    let lastSynthBlobUrl = "";
     function saveServerUrl() { localStorage.setItem("tts_server_url", getBaseUrl()); alertMsg("savedUrl"); }
     function setStatus(ok) {
       isConnected = ok;
@@ -667,9 +671,10 @@
     async function refreshVoices() {
       const container = document.getElementById("voiceListContainer");
       const select = document.getElementById("selectedVoice");
-      const fallback = ["vi-VN-HoaiMyNeural", "vi-VN-NamMinhNeural"];
+      const fallback = ["vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"];
       try {
-        const res = await fetch(getBaseUrl() + "/v1/voices");
+        let res = await fetch(getBaseUrl() + "/api/tts/voices");
+        if (!res.ok) res = await fetch(getBaseUrl() + "/v1/voices");
         if (!res.ok) throw new Error();
         const data = await res.json();
         const list = Array.isArray(data) ? data : (data.voices || fallback);
@@ -682,36 +687,79 @@
         currentVoiceCount = list.length;
         document.getElementById("voiceCount").textContent = currentVoiceCount + " " + dict.voiceUnit;
         select.innerHTML = list.map(v => {
-          const n = typeof v === "string" ? v : (v.name || v.id);
-          return `<option value="${n}">${n}</option>`;
+          const val = typeof v === "string" ? v : (v.id || v.ref_file || v.name);
+          const lbl = typeof v === "string" ? v : (v.name || v.id);
+          return `<option value="${val}">${lbl}</option>`;
         }).join("");
         container.className = "voice-list";
         container.innerHTML = list.map(v => {
-          const n = typeof v === "string" ? v : (v.name || v.id);
-          return `<div class="voice-item" onclick="document.getElementById('selectedVoice').value='${n}'"><span><i class="fa-solid fa-volume-low"></i>${n}</span><span style="color:#64748b;font-size:12px;">${dict.selectLabel}</span></div>`;
+          const val = typeof v === "string" ? v : (v.id || v.ref_file || v.name);
+          const lbl = typeof v === "string" ? v : (v.name || v.id);
+          return `<div class="voice-item" onclick="document.getElementById('selectedVoice').value='${val}'"><span><i class="fa-solid fa-volume-low"></i>${lbl}</span><span style="color:#64748b;font-size:12px;">${dict.selectLabel}</span></div>`;
         }).join("");
       }
     }
-    function uploadClone() {
+    async function uploadClone() {
+      const fileInput = document.getElementById("audioSample");
       const name = document.getElementById("voiceName").value.trim();
+      const refText = document.getElementById("refText").value.trim();
       if (!name) return alert(I18N[currentUiLang].voiceName + " *");
-      alert("OK: " + name);
+      if (!fileInput || !fileInput.files || !fileInput.files[0]) return alert(I18N[currentUiLang].audioSample + " *");
+      const fd = new FormData();
+      fd.append("audioSample", fileInput.files[0]);
+      fd.append("voiceName", name);
+      fd.append("refText", refText);
+      try {
+        const res = await fetch(getBaseUrl() + "/api/tts/clone", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || res.status);
+        alert("OK: " + (data.ref_file || name));
+        refreshVoices();
+      } catch (e) {
+        alert("Upload lỗi: " + e.message);
+      }
     }
-    function testSynthesize() {
+    async function testSynthesize() {
       const text = document.getElementById("ttsText").value.trim();
-      if (!text || !("speechSynthesis" in window)) return;
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.rate = parseFloat(document.getElementById("speedRange").value) || 1;
-      const langKey = document.getElementById("langSelect").value;
-      u.lang = SPEECH_LOCALES[langKey] || "vi-VN";
-      window.speechSynthesis.speak(u);
+      const voice = document.getElementById("selectedVoice").value;
+      const lang = document.getElementById("langSelect").value;
+      const rate = parseFloat(document.getElementById("speedRange").value) || 1.0;
+      if (!text) return;
+      try {
+        const res = await fetch(getBaseUrl() + "/api/tts/synthesize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, voice, language: lang, speed: rate }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || res.status);
+        }
+        const blob = await res.blob();
+        if (lastSynthBlobUrl) URL.revokeObjectURL(lastSynthBlobUrl);
+        lastSynthBlobUrl = URL.createObjectURL(blob);
+        const audio = new Audio(lastSynthBlobUrl);
+        audio.preservesPitch = true;
+        audio.playbackRate = Math.max(0.5, Math.min(2.0, rate));
+        audio.play().catch(() => {});
+      } catch (e) {
+        alert("Tổng hợp lỗi: " + e.message);
+      }
     }
-    function downloadAudio() { alertMsg("noAudioDl"); }
+    function downloadAudio() {
+      if (!lastSynthBlobUrl) return alertMsg("noAudioDl");
+      const a = document.createElement("a");
+      a.href = lastSynthBlobUrl;
+      a.download = "tts_output_" + Date.now() + ".wav";
+      a.click();
+    }
 
     const saved = localStorage.getItem("tts_server_url");
-    if (saved) document.getElementById("serverUrl").value = saved;
+    const migrated = (!saved || /:(8091|8020|8010)\b/.test(saved)) ? window.location.origin : saved;
+    document.getElementById("serverUrl").value = migrated;
+    localStorage.setItem("tts_server_url", migrated);
     applyUiLang();
+    refreshVoices();
   </script>
 
 

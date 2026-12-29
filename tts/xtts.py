@@ -1,3 +1,4 @@
+import asyncio
 import os
 from pathlib import Path
 from typing import Optional
@@ -11,7 +12,11 @@ from utils.audio import decode_bytes_to_pcm16
 
 
 class XTTSTTS:
-    """Kết nối server ViXTTS / Coqui XTTS cục bộ hoặc Colab GPU (XTTS_URL)."""
+    """
+    Voice Cloning viXTTS:
+    - Mặc định chạy trực tiếp IN-PROCESS ngay trong app.py (cổng 8030), không cần server rời.
+    - Chỉ gọi HTTP khi người dùng chủ động truyền remote URL (khác localhost/127.0.0.1).
+    """
 
     def __init__(
         self,
@@ -21,7 +26,7 @@ class XTTSTTS:
         language: str = "auto",
         sample_rate: int = 24000,
     ):
-        self.server_url = (server_url or os.getenv("XTTS_URL", "http://127.0.0.1:8020")).rstrip("/")
+        self.server_url = (server_url or os.getenv("XTTS_REMOTE_URL", "")).rstrip("/")
         self.speaker_wav = speaker_wav or voice
         self.voice = self.speaker_wav
         self.language = language
@@ -31,12 +36,15 @@ class XTTSTTS:
         candidate = (voice or self.speaker_wav or "").strip()
         if candidate and Path(candidate).is_file():
             return str(Path(candidate).resolve())
-        avatar_wav = Path("data/avatars") / candidate / "ref.wav"
-        if candidate and avatar_wav.is_file():
-            return str(avatar_wav.resolve())
+        for fname in ("ref_voice.wav", "ref.wav"):
+            avatar_wav = Path("data/avatars") / candidate / fname
+            if candidate and avatar_wav.is_file():
+                return str(avatar_wav.resolve())
         return candidate
 
     def _is_remote_server(self) -> bool:
+        if not self.server_url:
+            return False
         host = (urlparse(self.server_url).hostname or "").lower()
         return host not in ("", "127.0.0.1", "localhost", "::1")
 
@@ -45,11 +53,17 @@ class XTTSTTS:
 
         lang = detect_lang(text) if self.language == "auto" else self.language
         wav_path = self._resolve_wav(voice)
-        timeout = aiohttp.ClientTimeout(total=60)
 
+        # Chế độ mặc định: chạy trực tiếp IN-PROCESS trong cổng 8030
+        if not self._is_remote_server():
+            from tts.local_vixtts import synthesize_wav_bytes
+
+            return await asyncio.to_thread(synthesize_wav_bytes, text, wav_path, lang)
+
+        # Tùy chọn nâng cao: gọi remote GPU server nếu người dùng đặt XTTS_REMOTE_URL
+        timeout = aiohttp.ClientTimeout(total=120.0, connect=5.0)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            # Nếu server XTTS ở máy khác (VD: Google Colab GPU), upload trực tiếp tệp ref.wav
-            if self._is_remote_server() and wav_path and Path(wav_path).is_file():
+            if wav_path and Path(wav_path).is_file():
                 form = aiohttp.FormData()
                 form.add_field("text", text)
                 form.add_field("language", lang)

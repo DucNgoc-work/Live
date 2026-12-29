@@ -384,9 +384,9 @@
                     <div class="col-md-9">
                         <label class="form-label">TTS Server URL</label>
                         <input type="text" class="form-control" id="serverUrl"
-                        placeholder="http://localhost:8091"
-                        value="http://localhost:8091">
-                        <div class="param-hint mt-1">Base URL of the vLLM Omni service (e.g. http://your-server:8091)</div>
+                        placeholder="Auto (same LiveTalking server)"
+                        value="">
+                        <div class="param-hint mt-1">Automatically uses the integrated LiveTalking server (no separate TTS port needed)</div>
                     </div>
                     <div class="col-md-3 d-flex gap-2">
                         <button class="btn-primary-custom flex-grow-1" onclick="checkServer()">
@@ -609,7 +609,8 @@
 
             // ==================== Utilities ====================
             function getBaseUrl() {
-                return document.getElementById('serverUrl').value.replace(/\/+$/, '');
+                const v = (document.getElementById('serverUrl').value || '').trim().replace(/\/+$/, '');
+                return v || window.location.origin;
             }
 
             function showSpinner(text = 'Processing...') {
@@ -656,13 +657,17 @@
             }
 
             function loadConfig() {
+                let target = window.location.origin;
                 try {
                     const saved = localStorage.getItem('tts_config');
                     if (saved) {
                         const config = JSON.parse(saved);
-                        if (config.serverUrl) document.getElementById('serverUrl').value = config.serverUrl;
+                        if (config.serverUrl && !/:(8091|8020|8010)\b/.test(config.serverUrl)) {
+                            target = config.serverUrl;
+                        }
                     }
                 } catch (e) { /* ignore */ }
+                document.getElementById('serverUrl').value = target;
             }
 
             // ==================== Server Check ====================

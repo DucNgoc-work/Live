@@ -37,16 +37,24 @@ class SoVITSTTS:
         if candidate and Path(candidate).is_file():
             wav_path = Path(candidate).resolve()
             ref_wav = str(wav_path)
-            txt_path = wav_path.with_name("ref.txt")
-            if not ref_txt and txt_path.exists():
-                ref_txt = txt_path.read_text(encoding="utf-8").strip()
-        elif candidate:
-            wav_path = Path("data/avatars") / candidate / "ref.wav"
-            if wav_path.is_file():
-                ref_wav = str(wav_path.resolve())
-                txt_path = wav_path.with_name("ref.txt")
+            for txt_name in (wav_path.with_suffix(".txt").name, "ref_text.txt", "ref_voice.txt", "ref.txt"):
+                txt_path = wav_path.with_name(txt_name)
                 if not ref_txt and txt_path.exists():
                     ref_txt = txt_path.read_text(encoding="utf-8").strip()
+                    if ref_txt:
+                        break
+        elif candidate:
+            for wav_name in ("ref_voice.wav", "ref.wav"):
+                wav_path = Path("data/avatars") / candidate / wav_name
+                if wav_path.is_file():
+                    ref_wav = str(wav_path.resolve())
+                    for txt_name in ("ref_text.txt", "ref_voice.txt", "ref.txt"):
+                        txt_path = wav_path.with_name(txt_name)
+                        if not ref_txt and txt_path.exists():
+                            ref_txt = txt_path.read_text(encoding="utf-8").strip()
+                            if ref_txt:
+                                break
+                    break
         return ref_wav, ref_txt
 
     async def synthesize_bytes(self, text: str, voice: str = "") -> bytes:
@@ -62,7 +70,7 @@ class SoVITSTTS:
             "prompt_lang": self.prompt_lang,
             "media_type": "wav",
         }
-        timeout = aiohttp.ClientTimeout(total=60)
+        timeout = aiohttp.ClientTimeout(total=120, connect=3.0)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(f"{self.server_url}/tts", json=payload) as resp:
                 if resp.status != 200:

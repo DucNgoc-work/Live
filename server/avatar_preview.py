@@ -24,7 +24,7 @@ def _extract_preview_jpeg(avatar_dir: Path) -> bytes:
                 if files:
                     img = cv2.imread(str(files[0]))
                     if img is not None:
-                        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+                        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
                         if ok:
                             return buf.tobytes()
 
@@ -34,7 +34,7 @@ def _extract_preview_jpeg(avatar_dir: Path) -> bytes:
         ok, frame = cap.read()
         cap.release()
         if ok and frame is not None:
-            ok_enc, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+            ok_enc, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
             if ok_enc:
                 return buf.tobytes()
     return b""
@@ -52,11 +52,17 @@ async def api_avatar_previews(request: web.Request) -> web.Response:
             if not d.is_dir() or d.name.startswith("."):
                 continue
             meta = meta_map.get(d.name, {})
-            model_name = str(meta.get("model") or "wav2lip").strip().lower()
+            raw_model = str(meta.get("model") or "").strip().lower()
+            if not raw_model:
+                if (d / "coords.pkl").is_file() and (d / "face_imgs").is_dir():
+                    raw_model = "ultralight"
+                else:
+                    raw_model = "wav2lip"
             items.append({
                 "id": d.name,
                 "name": meta.get("name") or d.name,
-                "model": model_name,
+                "model": raw_model,
+                "has_ref_voice": (d / "ref_voice.wav").is_file() or (d / "ref.wav").is_file(),
                 "thumb": f"/api/avatar_preview/{d.name}",
                 "has_media": (d / "frames").is_dir() or (d / "full_imgs").is_dir() or (d / "source.mp4").is_file(),
             })

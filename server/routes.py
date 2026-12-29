@@ -2,11 +2,14 @@
 _PENDING_AUDIO = {}
 _LIVESTREAM_SCRIPTS = {}
 _TTS_CACHE = {}
+_SERVER_STARTED_AT = __import__("time").time()
+_HUMAN_REQ_COUNT = 0
 
 from server.avatar_preview import register_avatar_preview_routes
 import hashlib
 import os
 import time as _time
+import traceback
 import urllib.parse
 import uuid
 import aiohttp
@@ -32,6 +35,15 @@ from server.livestream_store import (
 )
 from streamout.rtmp import rtmp_streamer
 from streamout.virtualcam import virtualcam_streamer
+from server.muxed_renderer import (
+    cleanup_muxed_cache,
+    clear_muxed_cache,
+    get_chunk_status,
+    make_chunk_id,
+    render_or_get_chunk,
+    schedule_background_chunks,
+    wait_for_chunk,
+)
 from utils.audio import decode_bytes_to_pcm16, extract_ref_wav_from_video, pcm16_to_wav_bytes
 from utils.logger import get_logger
 
@@ -50,18 +62,228 @@ tts_engine = tts_cls(voice=tts_voice)
 llm_client = LLMClient()
 
 
+_SILENT_IDLE_WAV: bytes | None = None
+
+
+def _get_silent_idle_wav() -> bytes:
+    """Trả về WAV 0.1s 48kHz mono hợp lệ để /audio_feed luôn trả 200 OK khi phiên vừa khởi tạo."""
+    global _SILENT_IDLE_WAV
+    if _SILENT_IDLE_WAV is None:
+        import numpy as _np
+
+        _SILENT_IDLE_WAV = pcm16_to_wav_bytes(_np.zeros(4800, dtype=_np.int16), sample_rate=48000)
+    return _SILENT_IDLE_WAV
+
+
+def _is_valid_audio_header(data: bytes) -> bool:
+    """Kiểm tra header WAV (RIFF..WAVE) hoặc MP3 (ID3 / MPEG frame sync) và dung lượng > 256 bytes."""
+    if not data or len(data) <= 256:
+        return False
+    if data[:4] == b"RIFF" and len(data) >= 12 and data[8:12] == b"WAVE":
+        return True
+    if data[:3] == b"ID3":
+        return True
+    if data[0] == 0xFF and (data[1] & 0xE0) == 0xE0:
+        return True
+    return False
+
+
+def _ensure_playable_audio(audio_bytes: bytes, pcm_48k, content_type: str = "audio/wav") -> tuple[bytes, str]:
+    """Đảm bảo dữ liệu âm thanh trả về trình duyệt luôn có header hợp lệ và > 256 bytes."""
+    if _is_valid_audio_header(audio_bytes):
+        return audio_bytes, (content_type or "audio/wav")
+    if pcm_48k is not None and len(pcm_48k) > 0:
+        wav_bytes = pcm16_to_wav_bytes(pcm_48k, sample_rate=48000)
+        return wav_bytes, "audio/wav"
+    return _get_silent_idle_wav(), "audio/wav"
+
+
+def _serve_audio_with_range(request: web.Request, data: bytes, content_type: str, extra_headers: dict | None = None) -> web.Response:
+    """Trả dữ liệu âm thanh chuẩn hỗ trợ HTTP Range (206 Partial Content) + CORS đầy đủ cho Chrome/Edge."""
+    total = len(data)
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Expose-Headers": "Content-Length, Content-Range, X-Audio-State, X-TTS-Engine",
+    }
+    if extra_headers:
+        headers.update(extra_headers)
+
+    range_hdr = (request.headers.get("Range") or "").strip()
+    if range_hdr.startswith("bytes="):
+        spec = range_hdr[6:].split(",", 1)[0].strip()
+        if "-" in spec:
+            start_s, end_s = spec.split("-", 1)
+            try:
+                start = int(start_s) if start_s else 0
+                end = int(end_s) if end_s else total - 1
+            except ValueError:
+                start, end = 0, total - 1
+            start = max(0, min(start, total - 1))
+            end = max(start, min(end, total - 1))
+            chunk = data[start : end + 1]
+            headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+            headers["Content-Length"] = str(len(chunk))
+            return web.Response(status=206, body=chunk, content_type=content_type, headers=headers)
+
+    headers["Content-Length"] = str(total)
+    return web.Response(status=200, body=data, content_type=content_type, headers=headers)
+
+
+async def audio_feed(request: web.Request) -> web.Response:
+    """Endpoint HTTP chuyên dụng trả về âm thanh WAV/MP3 cho phiên khi chuyển sang /video_feed."""
+    if request.method == "OPTIONS":
+        return web.Response(
+            status=204,
+            headers={
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Allow-Methods": "GET, OPTIONS",
+                "Access-Control-Allow-Headers": "Range, Content-Type",
+            },
+        )
+    sid = (request.query.get("sessionid") or request.query.get("session_id") or "").strip()
+    if sid:
+        session_manager.touch(sid)
+    item = _PENDING_AUDIO.get(sid) if sid else None
+    if not item:
+        idle_wav = _get_silent_idle_wav()
+        return _serve_audio_with_range(
+            request,
+            idle_wav,
+            "audio/wav",
+            extra_headers={"X-Audio-State": "idle", "X-TTS-Engine": "idle"},
+        )
+    if isinstance(item, dict):
+        raw_bytes = item.get("bytes") or b""
+        ctype = item.get("content_type") or "audio/wav"
+        pcm_arr = item.get("pcm")
+        eng = str(item.get("engine") or "")
+    else:
+        raw_bytes, ctype = item
+        pcm_arr = None
+        eng = ""
+    safe_bytes, safe_ctype = _ensure_playable_audio(raw_bytes, pcm_arr, ctype)
+    state_hdr = str(item.get("state") or "ready") if isinstance(item, dict) else "ready"
+    if state_hdr == "ready":
+        logger.info(
+            f"[AudioFeed] sid={sid} bytes={len(safe_bytes)} content_type={safe_ctype} state={state_hdr} engine={eng}"
+        )
+    return _serve_audio_with_range(
+        request,
+        safe_bytes,
+        safe_ctype,
+        extra_headers={"X-Audio-State": state_hdr, "X-TTS-Engine": eng},
+    )
+
+
+def _ensure_avatar_ref_voice_wav(avatar_id: str) -> tuple[bool, str, str]:
+    """Tự kiểm tra & sửa lại ref_voice.wav (24000Hz, 1ch, PCM WAV) bằng FFmpeg nếu thiếu hoặc sai định dạng."""
+    import shutil as _shutil
+    import subprocess as _sp
+
+    aid = (avatar_id or "").strip()
+    if not aid:
+        return False, "", "avatar_id trống"
+    avatar_dir = os.path.join("data", "avatars", aid)
+    ref_voice_path = os.path.join(avatar_dir, "ref_voice.wav")
+    ok, info = _validate_wav_file(ref_voice_path)
+    if ok:
+        return True, ref_voice_path, info
+
+    ffmpeg_bin = _shutil.which("ffmpeg")
+    sources = [os.path.join(avatar_dir, "source.mp4"), os.path.join(avatar_dir, "ref.wav")]
+    for src in sources:
+        if not os.path.isfile(src):
+            continue
+        os.makedirs(avatar_dir, exist_ok=True)
+        if ffmpeg_bin:
+            cmd = [
+                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                "-i", src, "-vn", "-t", "9.5",
+                "-af", "highpass=f=80,lowpass=f=11000,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11",
+                "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", ref_voice_path,
+            ]
+            try:
+                proc = _sp.run(cmd, capture_output=True, text=True, timeout=45)
+                if proc.returncode == 0:
+                    ok2, info2 = _validate_wav_file(ref_voice_path)
+                    if ok2:
+                        logger.info(f"[RefVoice AutoHeal] Đã tách lại {ref_voice_path} từ {os.path.basename(src)}: {info2}")
+                        return True, ref_voice_path, info2
+            except Exception as exc:
+                logger.warning(f"[RefVoice AutoHeal] FFmpeg lỗi cho '{aid}': {exc}")
+        if extract_ref_wav_from_video(src, ref_voice_path, sample_rate=24000, max_sec=9.5):
+            ok2, info2 = _validate_wav_file(ref_voice_path)
+            if ok2:
+                logger.info(f"[RefVoice AutoHeal] Đã tách lại (PyAV) {ref_voice_path}: {info2}")
+                return True, ref_voice_path, info2
+
+    return False, ref_voice_path, info
+
+
+def _validate_wav_file(path: str) -> tuple[bool, str]:
+    """Kiểm tra file giọng mẫu .wav tồn tại, đủ kích thước và đúng định dạng PCM WAV."""
+    if not path or not os.path.isfile(path):
+        return False, f"không tìm thấy file '{path}'"
+    size = os.path.getsize(path)
+    if size < 1024:
+        return False, f"file '{path}' quá nhỏ ({size} bytes)"
+    try:
+        import wave
+
+        with wave.open(path, "rb") as wf:
+            ch = wf.getnchannels()
+            sr = wf.getframerate()
+            n_frames = wf.getnframes()
+        if sr not in (8000, 16000, 22050, 24000, 32000, 44100, 48000) or n_frames < sr // 4:
+            return False, f"file '{path}' sai thông số WAV (sr={sr}, ch={ch}, frames={n_frames})"
+        return True, f"OK ({sr}Hz, {ch}ch, {n_frames / float(sr):.1f}s)"
+    except Exception as exc:
+        return False, f"file '{path}' lỗi đọc WAV: {exc}"
+
+
 def _resolve_avatar_ref_wav(avatar_id: str, voice: str = "") -> str:
     v = (voice or "").strip()
     if v and v.lower().endswith(".wav") and os.path.isfile(v):
         return v
     if avatar_id:
-        ref = os.path.join("data", "avatars", avatar_id, "ref.wav")
-        if os.path.isfile(ref):
-            return ref
+        for fname in ("ref_voice.wav", "ref.wav"):
+            ref = os.path.join("data", "avatars", avatar_id, fname)
+            if os.path.isfile(ref):
+                return ref
+        ref_default = os.path.join("data", "avatars", avatar_id, "ref.wav")
         vid = os.path.join("data", "avatars", avatar_id, "source.mp4")
-        if os.path.isfile(vid) and extract_ref_wav_from_video(vid, ref):
-            return ref
+        if os.path.isfile(vid) and extract_ref_wav_from_video(vid, ref_default):
+            return ref_default
+    cfg_ref = str((CONFIG.get("tts", {}) or {}).get("ref_file") or "").strip()
+    if cfg_ref and os.path.isfile(cfg_ref):
+        return cfg_ref
     return ""
+
+
+def _resolve_avatar_ref_text(avatar_id: str, ref_wav: str = "", explicit_text: str = "") -> str:
+    txt = (explicit_text or "").strip()
+    if txt:
+        return txt
+    if ref_wav and os.path.isfile(ref_wav):
+        base = os.path.splitext(ref_wav)[0] + ".txt"
+        if os.path.isfile(base):
+            try:
+                return open(base, "r", encoding="utf-8").read().strip()
+            except Exception:
+                pass
+    if avatar_id:
+        for fname in ("ref_text.txt", "ref_voice.txt", "ref.txt"):
+            p = os.path.join("data", "avatars", avatar_id, fname)
+            if os.path.isfile(p):
+                try:
+                    content = open(p, "r", encoding="utf-8").read().strip()
+                    if content:
+                        return content
+                except Exception:
+                    pass
+    return str((CONFIG.get("tts", {}) or {}).get("ref_text") or "").strip()
 
 
 async def _synthesize_google_tts_mp3(text: str, lang: str = "vi") -> bytes:
@@ -97,6 +319,10 @@ async def _synthesize_google_tts_mp3(text: str, lang: str = "vi") -> bytes:
     return bytes(out)
 
 
+class VoiceCloningUnavailableError(RuntimeError):
+    """Ném ra khi chế độ giọng thật (strict clone) không thể tổng hợp qua XTTS/Voice Cloning."""
+
+
 async def _synthesize_edge_mp3(text: str, avatar_id: str = "", voice: str = "", lang: str = "auto") -> bytes:
     from auto_tts_lang import get_voice_for_text, split_text_by_lang, VOICE_MAP
 
@@ -126,22 +352,25 @@ async def _synthesize_edge_mp3(text: str, avatar_id: str = "", voice: str = "", 
     last_err = None
     for attempt in range(2):
         try:
-            fallback_v = "" if attempt == 0 else "vi-VN-HoaiMyNeural"
-            data = await _asyncio.wait_for(_run(force_voice=fallback_v), timeout=10.0)
+            # Không bao giờ tự đổi sang giọng nữ HoaiMyNeural nếu avatar đã cấu hình giọng riêng (VD: chinh -> NamMinhNeural)
+            avatar_lang_voice = avatar_voices.get("vi") if avatar_voices else ""
+            fallback_v = "" if (attempt == 0 or explicit_edge_voice or avatar_lang_voice) else "vi-VN-HoaiMyNeural"
+            data = await _asyncio.wait_for(_run(force_voice=fallback_v), timeout=12.0)
             if data:
                 return data
         except Exception as exc:
             last_err = exc
             await _asyncio.sleep(0.3)
 
-    # Dự phòng Google TTS tiếng Việt để Livestream 24/7 không bao giờ bị ngắt
-    try:
-        g_data = await _synthesize_google_tts_mp3(text, lang=lang)
-        if g_data:
-            logger.info(f"EdgeTTS bận -> đã tự chuyển mượt sang Google TTS ({len(g_data)} bytes).")
-            return g_data
-    except Exception as g_exc:
-        logger.warning(f"Google TTS dự phòng lỗi: {g_exc}")
+    # Chỉ fallback Google TTS nếu được bật rõ ràng trong config.yaml (mặc định FALSE -> không nhảy giọng nam/nữ)
+    if bool((CONFIG.get("tts", {}) or {}).get("allow_google_fallback", False)):
+        try:
+            g_data = await _synthesize_google_tts_mp3(text, lang=lang)
+            if g_data:
+                logger.info(f"EdgeTTS bận -> Google TTS ({len(g_data)} bytes).")
+                return g_data
+        except Exception as g_exc:
+            logger.warning(f"Google TTS dự phòng lỗi: {g_exc}")
 
     if last_err is not None:
         raise last_err
@@ -154,84 +383,160 @@ def _tts_disk_cache_path(cache_key: tuple, ext: str) -> str:
     return os.path.join("data", "tts_cache", f"{digest}.{ext}")
 
 
+def _voice_clone_cache_path(avatar_id: str, text: str, ref_wav: str = "") -> str:
+    cache_dir = os.path.join("data", "tts_cache", "voice_clone")
+    os.makedirs(cache_dir, exist_ok=True)
+    norm_ref = os.path.abspath(ref_wav) if ref_wav else ""
+    raw_key = f"{(avatar_id or '').strip().lower()}|{norm_ref}|{(text or '').strip()}"
+    digest = hashlib.sha1(raw_key.encode("utf-8")).hexdigest()
+    return os.path.join(cache_dir, f"{digest}.wav")
+
+
+def _save_voice_clone_cache(avatar_id: str, text: str, wav_bytes: bytes, ref_wav: str = "") -> None:
+    if not avatar_id or not text or not wav_bytes or len(wav_bytes) <= 256:
+        return
+    try:
+        with open(_voice_clone_cache_path(avatar_id, text, ref_wav=ref_wav), "wb") as f:
+            f.write(wav_bytes)
+    except Exception:
+        pass
+
+
 async def _synthesize_for_avatar(
     text: str,
     avatar_id: str = "",
     voice: str = "",
     lang: str = "auto",
+    ref_text: str = "",
+    voice_mode: str = "clone",
 ) -> tuple[bytes, str, str]:
     """
-    Tổng hợp giọng nói ưu tiên giọng nhân vật (XTTS_URL / SOVITS_URL + ref.wav),
-    có bộ nhớ đệm RAM + ổ đĩa data/tts_cache/ cho kịch bản Livestream 24/7
-    và tự dự phòng EdgeTTS -> Google TTS để không bao giờ ngắt sóng.
+    Tổng hợp giọng nói theo 2 chế độ rõ ràng:
+    - voice_mode == "clone" (MẶC ĐỊNH · STRICT): bắt buộc dùng giọng thật data/avatars/<avatar_id>/ref_voice.wav
+      qua Voice Cloning (viXTTS nội bộ trên cổng 8030 / SoVITS). TẮT hoàn toàn tự động fallback EdgeTTS / Google TTS.
+    - voice_mode == "custom" (TÙY CHỌN): chỉ khi người dùng chủ động chọn giọng EdgeTTS hoặc tải file .wav khác.
     Trả về: (audio_bytes, content_type, engine_used)
     """
-    ref_wav = _resolve_avatar_ref_wav(avatar_id, voice)
-    xtts_url = os.getenv("XTTS_URL", "").strip()
-    sovits_url = os.getenv("SOVITS_URL", "").strip()
-    cache_key = (avatar_id, voice, lang, text, xtts_url, sovits_url)
+    tts_cfg = CONFIG.get("tts", {}) or {}
+    cfg_engine = str(tts_cfg.get("engine") or "xtts").strip().lower()
+    mode = (voice_mode or "clone").strip().lower()
+    strict_clone = bool(tts_cfg.get("strict_voice_clone", True))
+    explicit_wav = bool(voice and voice.strip().lower().endswith(".wav"))
+    # === CHẾ ĐỘ 1 (MẶC ĐỊNH · STRICT): GIỌNG THẬT CỦA NHÂN VẬT (IN-PROCESS viXTTS TRÊN CỔNG 8030) ===
+    use_clone_pipeline = (mode != "custom") or explicit_wav
+    sovits_url = os.getenv("SOVITS_URL", "").strip() or (
+        str(tts_cfg.get("sovits_url") or "").strip() if cfg_engine == "sovits" else ""
+    )
+
+    # === CHẾ ĐỘ 2 (TÙY CHỌN): NGƯỜI DÙNG CHỦ ĐỘNG CHỌN GIỌNG PRESET (EdgeTTS) ===
+    if not use_clone_pipeline:
+        cache_key = ("custom_edge", avatar_id, voice, lang, text)
+        cached = _TTS_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        dp = _tts_disk_cache_path(cache_key, "mp3")
+        if os.path.isfile(dp) and os.path.getsize(dp) > 256:
+            with open(dp, "rb") as f:
+                raw = f.read()
+            res = (raw, "audio/mpeg", "edge_custom")
+            _TTS_CACHE[cache_key] = res
+            return res
+        mp3_bytes = await _synthesize_edge_mp3(text, avatar_id=avatar_id, voice=voice, lang=lang)
+        res = (mp3_bytes, "audio/mpeg", "edge_custom")
+        if mp3_bytes:
+            if len(_TTS_CACHE) > 128:
+                _TTS_CACHE.clear()
+            _TTS_CACHE[cache_key] = res
+            try:
+                with open(dp, "wb") as f:
+                    f.write(mp3_bytes)
+            except Exception:
+                pass
+        return res
+
+    # === CHẾ ĐỘ 1 (MẶC ĐỊNH · STRICT): GIỌNG THẬT CỦA NHÂN VẬT (KHÔNG FALLBACK EdgeTTS / Google TTS) ===
+    # Khi voice_mode == "clone", LUÔN khóa đúng data/avatars/<avatar_id>/ref_voice.wav (bỏ qua đường dẫn cũ của avatar khác)
+    explicit_ref_override = voice if (mode == "custom" and explicit_wav) else ""
+    ref_wav = _resolve_avatar_ref_wav(avatar_id, explicit_ref_override)
+    ok_wav, wav_info = _validate_wav_file(ref_wav)
+    if not ok_wav:
+        msg = f"Nhân vật '{avatar_id}' chưa có file giọng thật hợp lệ ({wav_info})."
+        logger.error(f"[VoiceCloning STRICT] {msg}")
+        raise VoiceCloningUnavailableError(msg)
+
+    resolved_ref_text = _resolve_avatar_ref_text(avatar_id, ref_wav=ref_wav, explicit_text=ref_text)
+    cache_key = ("clone", avatar_id, os.path.abspath(ref_wav), lang, text, resolved_ref_text)
     cached = _TTS_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
-    # Kiểm tra cache ổ đĩa (tốc độ <2ms khi lặp lại sau khi khởi động lại server)
-    for ext, ctype, eng in (("wav", "audio/wav", "xtts"), ("mp3", "audio/mpeg", "edge")):
-        dp = _tts_disk_cache_path(cache_key, ext)
-        if os.path.isfile(dp) and os.path.getsize(dp) > 256:
-            with open(dp, "rb") as f:
+    # Kiểm tra cache giọng thật bền vững theo hash (avatar_id + ref_voice + text)
+    vc_path = _voice_clone_cache_path(avatar_id, text, ref_wav=ref_wav)
+    if os.path.isfile(vc_path) and os.path.getsize(vc_path) > 256:
+        try:
+            with open(vc_path, "rb") as f:
                 raw = f.read()
-            res = (raw, ctype, eng)
-            _TTS_CACHE[cache_key] = res
-            return res
-
-    if xtts_url and ref_wav:
-        try:
-            xtts_client = TTS_REGISTRY.get("xtts")(server_url=xtts_url, speaker_wav=ref_wav)
-            wav_bytes = await xtts_client.synthesize_bytes(text, voice=ref_wav)
-            if wav_bytes:
-                res = (wav_bytes, "audio/wav", "xtts")
+            if _is_valid_audio_header(raw):
+                res = (raw, "audio/wav", "xtts_cache")
                 if len(_TTS_CACHE) > 128:
                     _TTS_CACHE.clear()
                 _TTS_CACHE[cache_key] = res
-                try:
-                    with open(_tts_disk_cache_path(cache_key, "wav"), "wb") as f:
-                        f.write(wav_bytes)
-                except Exception:
-                    pass
                 return res
-        except Exception as exc:
-            logger.warning(f"XTTS ({xtts_url}) lỗi với '{avatar_id}' -> fallback EdgeTTS: {exc}")
-
-    if sovits_url and ref_wav:
-        try:
-            sovits_client = TTS_REGISTRY.get("sovits")(server_url=sovits_url, ref_audio_path=ref_wav)
-            wav_bytes = await sovits_client.synthesize_bytes(text, voice=ref_wav)
-            if wav_bytes:
-                res = (wav_bytes, "audio/wav", "sovits")
-                if len(_TTS_CACHE) > 128:
-                    _TTS_CACHE.clear()
-                _TTS_CACHE[cache_key] = res
-                try:
-                    with open(_tts_disk_cache_path(cache_key, "wav"), "wb") as f:
-                        f.write(wav_bytes)
-                except Exception:
-                    pass
-                return res
-        except Exception as exc:
-            logger.warning(f"SoVITS ({sovits_url}) lỗi với '{avatar_id}' -> fallback EdgeTTS: {exc}")
-
-    mp3_bytes = await _synthesize_edge_mp3(text, avatar_id=avatar_id, voice=voice, lang=lang)
-    res = (mp3_bytes, "audio/mpeg", "edge")
-    if mp3_bytes:
-        if len(_TTS_CACHE) > 128:
-            _TTS_CACHE.clear()
-        _TTS_CACHE[cache_key] = res
-        try:
-            with open(_tts_disk_cache_path(cache_key, "mp3"), "wb") as f:
-                f.write(mp3_bytes)
         except Exception:
             pass
-    return res
+
+    last_err = None
+
+    # Ưu tiên SoVITS nếu người dùng chủ động chọn --tts sovits
+    if cfg_engine == "sovits" and sovits_url:
+        try:
+            sovits_client = TTS_REGISTRY.get("sovits")(
+                server_url=sovits_url,
+                ref_audio_path=ref_wav,
+                prompt_text=resolved_ref_text,
+            )
+            wav_bytes = await sovits_client.synthesize_bytes(text, voice=ref_wav)
+            if wav_bytes and len(wav_bytes) > 256:
+                res = (wav_bytes, "audio/wav", "sovits")
+                _TTS_CACHE[cache_key] = res
+                _save_voice_clone_cache(avatar_id, text, wav_bytes, ref_wav=ref_wav)
+                return res
+        except Exception as exc:
+            last_err = exc
+            logger.warning(f"[VoiceCloning STRICT] SoVITS ({sovits_url}) lỗi cho '{avatar_id}': {exc}")
+
+    # Gọi trực tiếp viXTTS IN-PROCESS ngay bên trong cổng 8030 (không còn HTTP 8020/8091)
+    try:
+        from tts.local_vixtts import synthesize_wav_bytes
+
+        wav_bytes = await _asyncio.to_thread(synthesize_wav_bytes, text, ref_wav, lang)
+        if wav_bytes and len(wav_bytes) > 256:
+            res = (wav_bytes, "audio/wav", "vixtts_inprocess")
+            if len(_TTS_CACHE) > 128:
+                _TTS_CACHE.clear()
+            _TTS_CACHE[cache_key] = res
+            _save_voice_clone_cache(avatar_id, text, wav_bytes, ref_wav=ref_wav)
+            return res
+        last_err = RuntimeError("viXTTS nội bộ trả về dữ liệu rỗng.")
+    except Exception as exc:
+        last_err = exc
+        try:
+            traceback.print_exc()
+        except Exception:
+            pass
+        logger.error(
+            f"[VoiceCloning STRICT] viXTTS nội bộ lỗi cho '{avatar_id}' (ref={ref_wav}, {wav_info}): {exc}\n{traceback.format_exc()}"
+        )
+
+    if strict_clone or mode == "clone":
+        raise VoiceCloningUnavailableError(
+            f"Lỗi Voice Cloning viXTTS nội bộ ({last_err}). "
+            f"Đã TẮT tự động fallback sang EdgeTTS/Google TTS để giữ nguyên giọng thật của '{avatar_id}' ({ref_wav}). "
+            f"Bạn có thể chủ động chuyển sang mục 'Đổi giọng khác' trên giao diện nếu muốn dùng giọng có sẵn."
+        )
+
+    mp3_bytes = await _synthesize_edge_mp3(text, avatar_id=avatar_id, voice=voice, lang=lang)
+    return (mp3_bytes, "audio/mpeg", "edge")
 
 
 async def index(request):
@@ -261,10 +566,11 @@ async def virtualcam_page(request):
 async def offer(request):
     try:
         params = await request.json()
+        aid = (params.get("avatar_id") or CONFIG.get("avatar", {}).get("default_id") or "chinh").strip()
         answer = await handle_offer(
             params["sdp"],
             params["type"],
-            avatar_id=params.get("avatar_id"),
+            avatar_id=aid,
             model=params.get("model"),
             voice=params.get("voice") or tts_voice,
             session_id=params.get("sessionid"),
@@ -278,6 +584,30 @@ async def offer(request):
                 or uuid.uuid4().hex[:8]
             )
             answer["sessionid"] = sid
+            # Tự kiểm tra & tự tách lại ref_voice.wav nếu nhân vật thiếu/lỗi file giọng thật
+            ok_ref, _ref_p, ref_info = await _asyncio.to_thread(_ensure_avatar_ref_voice_wav, aid)
+            # Khởi tạo ngay bộ đệm âm thanh WAV hợp lệ cho sessionid mới (tránh tuyệt đối 404 / no supported sources)
+            idle_wav = _get_silent_idle_wav()
+            _PENDING_AUDIO[sid] = {
+                "bytes": idle_wav,
+                "content_type": "audio/wav",
+                "pcm": None,
+                "engine": "session_init",
+                "avatar_id": aid,
+                "state": "idle",
+            }
+            while len(_PENDING_AUDIO) > 16:
+                _PENDING_AUDIO.pop(next(iter(_PENDING_AUDIO)), None)
+            audio_url = f"/audio_feed?sessionid={urllib.parse.quote(sid)}&t={int(_time.time() * 1000)}"
+            answer["avatar_id"] = aid
+            answer["audio_url"] = audio_url
+            answer["audio_ready"] = True
+            answer["ref_voice_ok"] = ok_ref
+            answer["ref_voice_info"] = ref_info
+            logger.info(
+                f"[SessionInit] sid={sid} avatar={aid} audio_url={audio_url} "
+                f"audio_bytes={len(idle_wav)} ref_voice={ref_info}"
+            )
         return web.json_response(answer)
     except FileNotFoundError as exc:
         logger.error(f"Thiếu file video avatar: {exc}")
@@ -287,7 +617,166 @@ async def offer(request):
         return web.json_response({"error": str(exc)}, status=500)
 
 
+def _split_sentences(text: str, soft_words: int = 20, hard_words: int = 45) -> list[str]:
+    """
+    Cắt văn bản thành từng câu tự nhiên (CHỈ theo dấu câu, tuyệt đối không cắt giữa từ):
+    - Tách theo dấu `. ? ! ; : … 。！？；：`
+    - Chỉ khi câu dài hơn soft_words (20 từ) mới tách mềm theo dấu `, ， 、`
+    - Chỉ dự phòng tách theo ranh giới từ khi câu hoàn toàn không có dấu câu và vượt quá hard_words (45 từ).
+    """
+    import re as _re
+
+    cleaned = " ".join((text or "").replace("\r", "\n").splitlines()).strip()
+    cleaned = _re.sub(r"\s+", " ", cleaned)
+    if not cleaned:
+        return []
+    raw_parts = [p.strip() for p in _re.split(r"(?<=[.!?;:… 。！？；：])\s+", cleaned) if p.strip()]
+    sentences: list[str] = []
+    for part in raw_parts:
+        words = part.split()
+        if len(words) <= soft_words:
+            sentences.append(part)
+            continue
+        # Câu dài (> 20 từ) -> tách mềm theo dấu phẩy
+        comma_parts = [c.strip() for c in _re.split(r"(?<=[,，、])\s+", part) if c.strip()]
+        if len(comma_parts) > 1:
+            buf = ""
+            for seg in comma_parts:
+                cand = (buf + " " + seg).strip() if buf else seg
+                if buf and len(cand.split()) > soft_words:
+                    sentences.append(buf)
+                    buf = seg
+                else:
+                    buf = cand
+            if buf:
+                if len(buf.split()) > hard_words:
+                    wbuf = ""
+                    for w in buf.split():
+                        wcand = (wbuf + " " + w).strip() if wbuf else w
+                        if wbuf and len(wcand.split()) > soft_words:
+                            sentences.append(wbuf)
+                            wbuf = w
+                        else:
+                            wbuf = wcand
+                    if wbuf:
+                        sentences.append(wbuf)
+                else:
+                    sentences.append(buf)
+        elif len(words) > hard_words:
+            wbuf = ""
+            for w in words:
+                wcand = (wbuf + " " + w).strip() if wbuf else w
+                if wbuf and len(wcand.split()) > soft_words:
+                    sentences.append(wbuf)
+                    wbuf = w
+                else:
+                    wbuf = wcand
+            if wbuf:
+                sentences.append(wbuf)
+        else:
+            sentences.append(part)
+    return sentences or [cleaned]
+
+
+def _analyze_expression_audiotype(text: str) -> int:
+    """Phân tích từ khóa & dấu câu để tự chọn biểu cảm/cử chỉ (0=tĩnh, 1=tự nhiên, 2=sôi nổi)."""
+    t = (text or "").strip().lower()
+    if not t:
+        return 0
+    lively_keywords = (
+        "chốt đơn", "freeship", "giảm giá", "siêu sale", "ưu đãi", "tuyệt vời",
+        "cảm ơn", "nhanh tay", "flash sale", "voucher", "deal", "hot", "wow",
+        "miễn phí", "tặng kèm", "đặc biệt", "khuyến mãi", "xin chào",
+    )
+    if "!" in t or "！" in t or any(kw in t for kw in lively_keywords):
+        return 2
+    return 1
+
+
+def cleanup_temp_media_files(
+    max_cache_files: int = 150,
+    max_cache_age_sec: int = 21600,
+    max_rec_age_sec: int = 86400,
+    max_clone_files: int = 300,
+    max_clone_age_sec: int = 7 * 86400,
+) -> dict:
+    """Dọn dẹp định kỳ file tạm (.wav/.mp3/.mp4) và RAM cache để chạy ổn định liên tục 24/7."""
+    import gc as _gc
+
+    now = _time.time()
+    removed_cache = 0
+    removed_rec = 0
+
+    cache_dir = "data/tts_cache"
+    if os.path.isdir(cache_dir):
+        files = []
+        for fn in os.listdir(cache_dir):
+            fp = os.path.join(cache_dir, fn)
+            if os.path.isfile(fp) and fn.lower().endswith((".wav", ".mp3", ".tmp")):
+                try:
+                    files.append((os.path.getmtime(fp), fp))
+                except OSError:
+                    continue
+        files.sort(key=lambda x: x[0], reverse=True)
+        for idx, (mtime, fp) in enumerate(files):
+            if idx >= max_cache_files or (now - mtime) > max_cache_age_sec:
+                try:
+                    os.remove(fp)
+                    removed_cache += 1
+                except OSError:
+                    pass
+
+    clone_dir = os.path.join(cache_dir, "voice_clone")
+    if os.path.isdir(clone_dir):
+        cfiles = []
+        for fn in os.listdir(clone_dir):
+            fp = os.path.join(clone_dir, fn)
+            if os.path.isfile(fp) and fn.lower().endswith((".wav", ".tmp")):
+                try:
+                    cfiles.append((os.path.getmtime(fp), fp))
+                except OSError:
+                    continue
+        cfiles.sort(key=lambda x: x[0], reverse=True)
+        for idx, (mtime, fp) in enumerate(cfiles):
+            if idx >= max_clone_files or (now - mtime) > max_clone_age_sec:
+                try:
+                    os.remove(fp)
+                    removed_cache += 1
+                except OSError:
+                    pass
+
+    rec_dir = "data/recordings"
+    if os.path.isdir(rec_dir):
+        for fn in os.listdir(rec_dir):
+            fp = os.path.join(rec_dir, fn)
+            if os.path.isfile(fp) and fn.lower().endswith((".mp4", ".tmp")):
+                try:
+                    if (now - os.path.getmtime(fp)) > max_rec_age_sec:
+                        os.remove(fp)
+                        removed_rec += 1
+                except OSError:
+                    pass
+
+    while len(_TTS_CACHE) > 64:
+        _TTS_CACHE.pop(next(iter(_TTS_CACHE)), None)
+    while len(_PENDING_AUDIO) > 16:
+        _PENDING_AUDIO.pop(next(iter(_PENDING_AUDIO)), None)
+
+    removed_muxed = cleanup_muxed_cache()
+    _gc.collect()
+    return {
+        "removed_cache_files": removed_cache,
+        "removed_recordings": removed_rec,
+        "removed_muxed_mp4": removed_muxed,
+        "tts_cache_items": len(_TTS_CACHE),
+        "pending_audio_items": len(_PENDING_AUDIO),
+    }
+
+
 async def human(request):
+    import gc as _gc
+
+    global _HUMAN_REQ_COUNT
     params = await request.json()
     session_id = params.get("sessionid")
     text = (params.get("text") or "").strip()
@@ -296,6 +785,7 @@ async def human(request):
     session = session_manager.get(session_id)
     if not session:
         return web.json_response({"error": "Chưa kết nối WebRTC"}, status=400)
+    session_manager.touch(session_id)
     if not text:
         return web.json_response({"error": "Thiếu nội dung"}, status=400)
 
@@ -305,34 +795,252 @@ async def human(request):
     system_prompt = (params.get("system_prompt") or "").strip()
     reply = await llm_client.chat(text, system_prompt=system_prompt) if mode == "chat" else text
     avatar_id = (params.get("avatar_id") or session.get("avatar_id") or "").strip()
-    voice = (params.get("voice") or session.get("voice") or "").strip()
-
-    audio_bytes, content_type, used_engine = await _synthesize_for_avatar(
-        reply,
-        avatar_id=avatar_id,
-        voice=voice,
-    )
-    pcm = decode_bytes_to_pcm16(audio_bytes, target_rate=48000) if audio_bytes else await edge_fallback_engine.synthesize_pcm(reply)
+    voice = (params.get("voice") or params.get("ref_file") or session.get("voice") or "").strip()
+    ref_text = (params.get("ref_text") or "").strip()
+    voice_mode = str(params.get("voice_mode") or "clone").strip().lower()
+    if voice_mode != "custom" and avatar_id:
+        voice = _resolve_avatar_ref_wav(avatar_id, "")
+        session["voice"] = voice
     defer_play = bool(params.get("defer_play", False))
-    audio_track = session.get("audio_track")
-    if audio_track is not None and hasattr(audio_track, "put_pcm") and len(pcm):
-        audio_track.clear()
-        if not defer_play:
-            audio_track.put_pcm(pcm)
+    use_muxed = bool(params.get("muxed", True))
+    should_trim = bool(CONFIG.get("tts", {}).get("trim_silence", True)) and (not defer_play)
 
-    audio_url = ""
-    if audio_bytes:
-        _PENDING_AUDIO[session_id] = {
-            "bytes": audio_bytes,
-            "content_type": content_type,
-            "pcm": pcm,
-        }
-        audio_url = f"/api/session_audio/{session_id}?t={int(_time.time() * 1000)}"
+    # Tự động liên kết biểu cảm (audiotype) theo từ khóa/dấu câu của câu trả lời
+    auto_audiotype = _analyze_expression_audiotype(reply)
+    session["audiotype"] = auto_audiotype
+    vtrack = session.get("video_track")
+    if vtrack is not None and hasattr(vtrack, "avatar") and hasattr(vtrack.avatar, "set_audiotype"):
+        try:
+            vtrack.avatar.set_audiotype(auto_audiotype)
+        except Exception:
+            pass
+
+    audio_track = session.get("audio_track")
+    if audio_track is not None and hasattr(audio_track, "clear"):
+        audio_track.clear()
+
+    # === CHẾ ĐỘ ĐÓNG GÓI ĐỒNG BỘ TỪNG CÂU (ASYNC NON-BLOCKING: trả 200 OK ngay, worker nền dựng cuốn chiếu) ===
+    if use_muxed and vtrack is not None and hasattr(vtrack, "avatar"):
+        import numpy as _np
+
+        avatar = vtrack.avatar
+        actual_model = str(getattr(avatar, "model_name", "ultralight"))
+        requested_model = str(params.get("model") or session.get("requested_model") or session.get("model") or actual_model).strip().lower()
+        model_fallback_note = ""
+        if requested_model and requested_model != actual_model.lower():
+            model_fallback_note = f"Model yêu cầu '{requested_model}' khác model phiên '{actual_model}'."
+        fps_cfg = 25
+        voice_key = voice or _resolve_avatar_ref_wav(avatar_id, voice)
+
+        # Kiểm tra nhanh (< 2ms) file giọng thật khi ở chế độ clone
+        if voice_mode != "custom":
+            ok_wav, wav_info = _validate_wav_file(voice_key)
+            if not ok_wav:
+                msg = f"Nhân vật '{avatar_id}' chưa có file giọng thật hợp lệ ({wav_info})."
+                return web.json_response(
+                    {"error": msg, "code": "VOICE_CLONING_UNAVAILABLE", "voice_mode": voice_mode},
+                    status=503,
+                )
+
+        sentences = _split_sentences(reply, soft_words=20)
+        if not sentences:
+            sentences = [reply]
+        logger.info(f"[SentenceSplit] count={len(sentences)} chunks={sentences}")
+
+        def _make_synth_factory(sent_text: str):
+            async def _factory():
+                seg_bytes, _seg_ctype, seg_engine = await _synthesize_for_avatar(
+                    sent_text,
+                    avatar_id=avatar_id,
+                    voice=voice,
+                    ref_text=ref_text,
+                    voice_mode=voice_mode,
+                )
+                seg_pcm = decode_bytes_to_pcm16(seg_bytes, target_rate=48000, trim_silence=True) if seg_bytes and len(seg_bytes) > 256 else _np.zeros(0, dtype=_np.int16)
+                if seg_pcm is None or len(seg_pcm) == 0:
+                    if voice_mode != "custom":
+                        raise VoiceCloningUnavailableError(f"Không giải mã được âm thanh giọng thật cho '{avatar_id}'.")
+                    seg_pcm = _np.zeros(24000, dtype=_np.int16)
+                return seg_pcm, (seg_engine or "vixtts_inprocess")
+            return _factory
+
+        chunk_specs = []
+        chunks_out = []
+        for idx_s, sent_s in enumerate(sentences):
+            is_last_chunk = (idx_s == len(sentences) - 1)
+            cid = make_chunk_id(
+                avatar_id,
+                actual_model,
+                sent_s,
+                voice_key,
+                fps=fps_cfg,
+                tail_idle_crossfade=is_last_chunk,
+            )
+            mp4_fp = os.path.join("data", "muxed_cache", f"{cid}.mp4")
+            is_cached = os.path.isfile(mp4_fp) and os.path.getsize(mp4_fp) > 4096
+            chunk_specs.append({
+                "index": idx_s,
+                "chunk_id": cid,
+                "text": sent_s,
+                "avatar": avatar,
+                "fps": fps_cfg,
+                "is_last_chunk": is_last_chunk,
+                "synth_coro_factory": _make_synth_factory(sent_s),
+            })
+            chunks_out.append({
+                "index": idx_s,
+                "chunk_id": cid,
+                "text": sent_s,
+                "is_last_chunk": is_last_chunk,
+                "video_url": f"/api/muxed_chunk/{cid}",
+                "status_url": f"/api/muxed_chunk/{cid}/status",
+                "ready": bool(is_cached),
+                "cached": bool(is_cached),
+            })
+
+        # Đẩy TOÀN BỘ câu chưa cache sang worker nền -> trả HTTP 200 OK NGAY LẬP TỨC (0% Failed to fetch!)
+        pending_specs = [sp for sp, co in zip(chunk_specs, chunks_out) if not co["cached"]]
+        if pending_specs:
+            schedule_background_chunks(pending_specs)
+
+        cached_first = bool(chunks_out[0]["cached"])
+        used_engine = "mp4_cache" if cached_first else ("vixtts_inprocess" if voice_mode != "custom" else "edge_custom")
+        audio_feed_url = f"/audio_feed?sessionid={urllib.parse.quote(session_id)}&t={int(_time.time() * 1000)}"
+
+        _HUMAN_REQ_COUNT += 1
+        if _HUMAN_REQ_COUNT % 20 == 0:
+            _gc.collect()
+
+        hist = session.setdefault("history", [])
+        if mode == "chat":
+            hist.append({"role": "user", "content": text})
+            hist.append({"role": "assistant", "content": reply})
+            if len(hist) > 40:
+                del hist[:-40]
+        if hasattr(admin_db, "add_log"):
+            try:
+                admin_db.add_log(session_id, mode, text, reply)
+            except Exception:
+                pass
+
+        logger.info(
+            f"[POST /human ASYNC_MUXED] sid={session_id} avatar={avatar_id} "
+            f"requested_model={requested_model} actual_model={actual_model} "
+            f"engine={used_engine} chunks={len(chunks_out)} pending={len(pending_specs)} cached_first={cached_first}"
+        )
+        return web.json_response({
+            "status": "ok",
+            "mode": "muxed",
+            "async_render": True,
+            "sessionid": session_id,
+            "reply": reply,
+            "requested_model": requested_model,
+            "model": actual_model,
+            "model_fallback_note": model_fallback_note,
+            "tts_engine": used_engine,
+            "audiotype": auto_audiotype,
+            "cached_first": cached_first,
+            "audio_url": audio_feed_url,
+            "chunks": chunks_out,
+            "has_ref_audio": bool(_resolve_avatar_ref_wav(avatar_id, voice)),
+        })
+
+    sentences = _split_sentences(reply, soft_words=20)
+    logger.info(f"[SentenceSplit] count={len(sentences)} chunks={sentences}")
+    pcm_parts = []
+    first_bytes = b""
+    first_ctype = "audio/wav"
+    used_engine = ""
+
+    for s_idx, sent in enumerate(sentences):
+        try:
+            seg_bytes, seg_ctype, seg_engine = await _synthesize_for_avatar(
+                sent,
+                avatar_id=avatar_id,
+                voice=voice,
+                ref_text=ref_text,
+                voice_mode=voice_mode,
+            )
+        except VoiceCloningUnavailableError as vc_exc:
+            return web.json_response(
+                {"error": str(vc_exc), "code": "VOICE_CLONING_UNAVAILABLE", "voice_mode": voice_mode},
+                status=503,
+            )
+        except Exception as exc:
+            if voice_mode != "custom":
+                return web.json_response(
+                    {"error": f"Lỗi tổng hợp giọng thật: {exc}", "code": "VOICE_CLONING_UNAVAILABLE", "voice_mode": voice_mode},
+                    status=503,
+                )
+            logger.warning(f"[TTS custom] Lỗi tổng hợp câu {s_idx + 1}/{len(sentences)}: {exc}")
+            seg_bytes, seg_ctype, seg_engine = b"", "audio/wav", "error"
+
+        if not used_engine and seg_engine:
+            used_engine = seg_engine
+        if s_idx == 0:
+            first_bytes, first_ctype = seg_bytes, seg_ctype
+
+        seg_pcm = (
+            decode_bytes_to_pcm16(seg_bytes, target_rate=48000, trim_silence=should_trim)
+            if seg_bytes and len(seg_bytes) > 256
+            else (await edge_fallback_engine.synthesize_pcm(sent, trim_silence=should_trim) if voice_mode == "custom" else None)
+        )
+        if seg_pcm is not None and len(seg_pcm) > 0:
+            pcm_parts.append(seg_pcm)
+            # Đẩy ngay từng câu vào luồng WebRTC (streaming giảm độ trễ câu đầu)
+            if not defer_play and audio_track is not None and hasattr(audio_track, "put_pcm"):
+                audio_track.put_pcm(seg_pcm)
+
+    import numpy as _np
+
+    pcm = _np.concatenate(pcm_parts) if pcm_parts else _np.zeros(0, dtype=_np.int16)
+
+    # Ở chế độ /video_feed (defer_play=True): mồi sẵn đồng hồ phát để /video_feed ghép khẩu hình ngay,
+    # sau đó tự khóa lại chính xác khi trình duyệt gọi /api/session_audio/{sid}/sync
+    if defer_play and len(pcm) > 0 and audio_track is not None and hasattr(audio_track, "start_clock_playback"):
+        audio_track.start_clock_playback(pcm, offset_sec=0.0, playback_rate=1.0)
+    logger.info(
+        f"[POST /human] sid={session_id} avatar={avatar_id} engine={used_engine} "
+        f"pcm_sec={len(pcm) / 48000.0:.2f}s sentences={len(sentences)} mode={'video_feed' if defer_play else 'webrtc'}"
+    )
+
+    if len(sentences) == 1 and first_bytes and len(first_bytes) > 256:
+        audio_bytes, content_type = first_bytes, first_ctype
+    elif len(pcm) > 0:
+        audio_bytes = pcm16_to_wav_bytes(pcm, sample_rate=48000)
+        content_type = "audio/wav"
+        used_engine = used_engine or "fallback_wav"
+    else:
+        audio_bytes, content_type = b"", "audio/wav"
+
+    safe_bytes, safe_ctype = _ensure_playable_audio(audio_bytes, pcm, content_type)
+    _PENDING_AUDIO[session_id] = {
+        "bytes": safe_bytes,
+        "content_type": safe_ctype,
+        "pcm": pcm,
+        "engine": used_engine,
+    }
+    while len(_PENDING_AUDIO) > 16:
+        _PENDING_AUDIO.pop(next(iter(_PENDING_AUDIO)), None)
+    audio_url = f"/audio_feed?sessionid={urllib.parse.quote(session_id)}&t={int(_time.time() * 1000)}"
+    logger.info(
+        f"[AudioCheck] sid={session_id} bytes={len(safe_bytes)} "
+        f"valid_header={_is_valid_audio_header(safe_bytes)} content_type={safe_ctype}"
+    )
+
+    while len(_TTS_CACHE) > 64:
+        _TTS_CACHE.pop(next(iter(_TTS_CACHE)), None)
+
+    _HUMAN_REQ_COUNT += 1
+    if _HUMAN_REQ_COUNT % 20 == 0:
+        _gc.collect()
 
     hist = session.setdefault("history", [])
     if mode == "chat":
         hist.append({"role": "user", "content": text})
         hist.append({"role": "assistant", "content": reply})
+        if len(hist) > 40:
+            del hist[:-40]
     if hasattr(admin_db, "add_log"):
         try:
             admin_db.add_log(session_id, mode, text, reply)
@@ -343,6 +1051,8 @@ async def human(request):
         "sessionid": session_id,
         "reply": reply,
         "tts_engine": used_engine,
+        "audiotype": auto_audiotype,
+        "sentences": len(sentences),
         "audio_url": audio_url,
         "has_ref_audio": bool(_resolve_avatar_ref_wav(avatar_id, voice)),
     })
@@ -418,7 +1128,10 @@ async def humanaudio(request):
     audio_track = session.get("audio_track")
     if audio_track is not None and hasattr(audio_track, "put_pcm"):
         audio_track.clear()
-        if not defer_play:
+        if defer_play:
+            if len(pcm) > 0 and hasattr(audio_track, "start_clock_playback"):
+                audio_track.start_clock_playback(pcm, offset_sec=0.0, playback_rate=1.0)
+        else:
             audio_track.put_pcm(pcm)
 
     wav_out = pcm16_to_wav_bytes(pcm, sample_rate=48000)
@@ -446,16 +1159,30 @@ async def api_session_audio(request):
     sid = request.match_info.get("session_id", "").strip()
     item = _PENDING_AUDIO.get(sid)
     if not item:
-        return web.json_response({"error": "Không có âm thanh phiên hiện tại."}, status=404)
+        idle_wav = _get_silent_idle_wav()
+        return _serve_audio_with_range(
+            request,
+            idle_wav,
+            "audio/wav",
+            extra_headers={"X-Audio-State": "idle", "X-TTS-Engine": "idle"},
+        )
     if isinstance(item, dict):
         data = item["bytes"]
         content_type = item["content_type"]
+        pcm_arr = item.get("pcm")
+        eng = str(item.get("engine") or "")
+        state_hdr = str(item.get("state") or "ready")
     else:
         data, content_type = item
-    return web.Response(
-        body=data,
-        content_type=content_type,
-        headers={"Cache-Control": "no-store"},
+        pcm_arr = None
+        eng = ""
+        state_hdr = "ready"
+    safe_data, safe_ctype = _ensure_playable_audio(data, pcm_arr, content_type)
+    return _serve_audio_with_range(
+        request,
+        safe_data,
+        safe_ctype,
+        extra_headers={"X-Audio-State": state_hdr, "X-TTS-Engine": eng},
     )
 
 
@@ -534,15 +1261,75 @@ async def api_detach_webrtc(request):
 
 async def record_video(request):
     params = await request.json() if request.can_read_body else {}
-    return web.json_response({"status": "ok", "action": params.get("action", "toggle")})
+    sid = str(params.get("sessionid") or "").strip()
+    action = str(params.get("type") or params.get("action") or "start").strip().lower()
+    session = session_manager.get(sid) if sid else None
+    vtrack = session.get("video_track") if session else None
+
+    if action == "start":
+        if vtrack is None or not hasattr(vtrack, "start_recording"):
+            return web.json_response({"error": "Chưa có luồng video đang chạy để quay."}, status=400)
+        os.makedirs("data/recordings", exist_ok=True)
+        filename = f"live_{sid}_{int(_time.time())}.mp4"
+        out_path = os.path.join("data", "recordings", filename)
+        vtrack.start_recording(out_path)
+        session["recording_path"] = out_path
+        return web.json_response({
+            "status": "ok",
+            "action": "start",
+            "filename": filename,
+            "message": f"Đang quay video -> {filename}",
+        })
+
+    if action in ("stop", "end", "download"):
+        rec_path = ""
+        if vtrack is not None and hasattr(vtrack, "stop_recording"):
+            rec_path = vtrack.stop_recording()
+        if not rec_path and session:
+            rec_path = session.get("recording_path", "")
+        if not rec_path or not os.path.isfile(rec_path):
+            return web.json_response({"error": "Chưa có bản ghi video. Hãy bấm 'Bắt đầu quay' trước."}, status=404)
+        filename = os.path.basename(rec_path)
+        return web.json_response({
+            "status": "ok",
+            "action": action,
+            "filename": filename,
+            "download_url": f"/api/record/{sid}?t={int(_time.time() * 1000)}",
+            "message": f"Đã dừng quay và sẵn sàng tải: {filename}",
+        })
+
+    return web.json_response({"status": "ok", "action": action})
+
+
+async def api_record_download(request):
+    sid = request.match_info.get("session_id", "").strip()
+    session = session_manager.get(sid)
+    rec_path = session.get("recording_path", "") if session else ""
+    if not rec_path or not os.path.isfile(rec_path):
+        return web.json_response({"error": "Không tìm thấy tệp video đã quay."}, status=404)
+    return web.FileResponse(
+        rec_path,
+        headers={
+            "Content-Disposition": f'attachment; filename="{os.path.basename(rec_path)}"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 async def set_audiotype(request):
     params = await request.json() if request.can_read_body else {}
-    sid = params.get("sessionid")
-    audiotype = params.get("audiotype", 1)
-    session_manager.register(sid=sid or "default", model=f"audiotype:{audiotype}") if sid else None
-    return web.json_response({"status": "ok", "audiotype": audiotype})
+    sid = str(params.get("sessionid") or "").strip()
+    try:
+        audiotype = int(params.get("audiotype", 1))
+    except (TypeError, ValueError):
+        audiotype = 1
+    session = session_manager.get(sid) if sid else None
+    if session is not None:
+        session["audiotype"] = audiotype
+        vtrack = session.get("video_track")
+        if vtrack is not None and hasattr(vtrack, "avatar") and hasattr(vtrack.avatar, "set_audiotype"):
+            vtrack.avatar.set_audiotype(audiotype)
+    return web.json_response({"status": "ok", "sessionid": sid, "audiotype": audiotype})
 
 
 async def rtmp_start(request):
@@ -576,8 +1363,10 @@ import edge_tts as _edge_tts
 
 async def video_feed(request):
     sid = (request.query.get("sessionid") or "").strip()
-    avatar_id = (request.query.get("avatar_id") or "chinh").strip()
+    avatar_id = (request.query.get("avatar_id") or "minhthu").strip()
     raw_model = (request.query.get("model") or "").strip().lower()
+    if sid:
+        session_manager.touch(sid)
     session = session_manager.get(sid) if sid else None
     vtrack = session.get("video_track") if session else None
 
@@ -596,6 +1385,10 @@ async def video_feed(request):
                 video_track=vtrack,
                 audio_track=atrack,
             )
+    logger.info(
+        f"[/video_feed] Gắn luồng khẩu hình sid={sid or 'anon'} avatar={avatar_id} "
+        f"model={getattr(getattr(vtrack, 'avatar', None), 'model_name', raw_model or 'auto')}"
+    )
 
     resp = web.StreamResponse(
         status=200,
@@ -605,27 +1398,68 @@ async def video_feed(request):
         },
     )
     await resp.prepare(request)
-    last_ts = _time.perf_counter()
+    jpeg_quality = max(70, min(98, int((CONFIG.get("webrtc", {}) or {}).get("mjpeg_quality", 90) or 90)))
+    target_fps = max(10, min(60, int((CONFIG.get("webrtc", {}) or {}).get("video_fps", 25) or 25)))
+    frame_interval = 1.0 / float(target_fps)
+    next_frame_at = _time.perf_counter()
+    last_ts = next_frame_at
+    first_frame = True
     try:
         while True:
-            t_start = _time.perf_counter()
-            dt = max(0.02, min(0.16, t_start - last_ts))
-            last_ts = t_start
-            n_chunks = max(1, int(round(dt / 0.02)))
-            frame = await _asyncio.to_thread(vtrack.next_synced_frame, True, n_chunks)
-            ok, buf = _cv2.imencode(".jpg", frame, [int(_cv2.IMWRITE_JPEG_QUALITY), 88])
-            if ok:
-                await resp.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + buf.tobytes() + b"\r\n")
-            render_dt = _time.perf_counter() - t_start
-            await _asyncio.sleep(max(0.004, 0.04 - render_dt))
+            if not first_frame:
+                now = _time.perf_counter()
+                wait = next_frame_at - now
+                if wait > 0:
+                    await _asyncio.sleep(wait)
+                elif wait < -(frame_interval * 2.0):
+                    # Tránh dồn khung tua nhanh khi CPU trễ hơn 2 khung hình
+                    next_frame_at = _time.perf_counter()
+            else:
+                first_frame = False
+            next_frame_at += frame_interval
+
+            t_frame = _time.perf_counter()
+            try:
+                dt = max(frame_interval * 0.5, min(0.16, t_frame - last_ts))
+                last_ts = t_frame
+                n_chunks = max(1, int(round(dt / 0.02)))
+                try:
+                    frame = await _asyncio.to_thread(vtrack.next_synced_frame, True, n_chunks)
+                except Exception:
+                    frame = vtrack.avatar.next_idle_frame()
+                ok, buf = _cv2.imencode(".jpg", frame, [int(_cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
+                if ok:
+                    jpg = buf.tobytes()
+                    header = (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        b"Content-Length: " + str(len(jpg)).encode("ascii") + b"\r\n\r\n"
+                    )
+                    await resp.write(header + jpg + b"\r\n")
+            except (_asyncio.CancelledError, ConnectionResetError):
+                raise
+            except Exception as frame_exc:
+                logger.warning(f"[/video_feed] Bỏ qua lỗi 1 khung hình: {frame_exc}")
+                await _asyncio.sleep(0.05)
+                continue
     except (_asyncio.CancelledError, ConnectionResetError):
         pass
+    finally:
+        if sid:
+            sess = session_manager.get(sid)
+            if sess is not None and sess.get("pc") is None:
+                if sid.startswith("verify_"):
+                    session_manager.remove(sid)
+                else:
+                    sess["mjpeg_disconnected_at"] = _time.time()
     return resp
 
 
 async def api_tts_play(request):
     text = ""
     voice = ""
+    ref_text = ""
+    voice_mode = "clone"
     lang = "auto"
     avatar_id = ""
     session_id = ""
@@ -634,6 +1468,8 @@ async def api_tts_play(request):
             body = await request.json()
             text = (body.get("text") or "").strip()
             voice = (body.get("voice") or "").strip()
+            ref_text = (body.get("ref_text") or "").strip()
+            voice_mode = str(body.get("voice_mode") or "clone").strip().lower()
             lang = (body.get("lang") or "auto").strip()
             avatar_id = (body.get("avatar_id") or "").strip()
             session_id = (body.get("sessionid") or body.get("session_id") or "").strip()
@@ -643,6 +1479,8 @@ async def api_tts_play(request):
         text = (request.query.get("text") or "").strip()
     if not voice:
         voice = (request.query.get("voice") or "").strip()
+    if request.query.get("voice_mode"):
+        voice_mode = str(request.query.get("voice_mode")).strip().lower()
     if lang == "auto":
         lang = (request.query.get("lang") or "auto").strip()
     if not avatar_id:
@@ -659,6 +1497,8 @@ async def api_tts_play(request):
             avatar_id=avatar_id,
             voice=voice,
             lang=lang,
+            ref_text=ref_text,
+            voice_mode=voice_mode,
         )
         if not audio_bytes:
             return web.json_response(
@@ -670,11 +1510,22 @@ async def api_tts_play(request):
                 "bytes": audio_bytes,
                 "content_type": content_type,
                 "pcm": pcm,
+                "engine": used_engine,
             }
         return web.Response(
             body=audio_bytes,
             content_type=content_type,
-            headers={"Cache-Control": "no-store", "X-TTS-Engine": used_engine},
+            headers={
+                "Cache-Control": "no-store",
+                "X-TTS-Engine": used_engine,
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Expose-Headers": "X-TTS-Engine, Content-Length",
+            },
+        )
+    except VoiceCloningUnavailableError as vc_exc:
+        return web.json_response(
+            {"error": str(vc_exc), "code": "VOICE_CLONING_UNAVAILABLE", "voice_mode": voice_mode},
+            status=503,
         )
     except Exception as exc:
         logger.warning(f"Lỗi /api/tts_play ({voice}): {exc}")
@@ -917,11 +1768,10 @@ async def api_livestream_comment(request):
         audio_track = session.get("audio_track")
         if audio_track is not None and hasattr(audio_track, "put_pcm") and len(pcm):
             audio_track.clear()
-            if not defer_play:
-                if hasattr(audio_track, "start_clock_playback"):
-                    audio_track.start_clock_playback(pcm, offset_sec=0.0)
-                else:
-                    audio_track.put_pcm(pcm)
+            if hasattr(audio_track, "start_clock_playback"):
+                audio_track.start_clock_playback(pcm, offset_sec=0.0, playback_rate=1.0)
+            elif not defer_play:
+                audio_track.put_pcm(pcm)
         if audio_bytes:
             _PENDING_AUDIO[sid] = {
                 "bytes": audio_bytes,
@@ -948,10 +1798,106 @@ async def api_livestream_comment(request):
     })
 
 
+async def api_muxed_chunk_status(request):
+    """Kiểm tra trạng thái dựng bất đồng bộ của chunk .mp4 (trả JSON ngay < 2ms)."""
+    import re as _re
+
+    chunk_id = request.match_info.get("chunk_id", "").strip().lower()
+    if not _re.fullmatch(r"[a-f0-9]{8,40}", chunk_id):
+        return web.json_response({"error": "chunk_id không hợp lệ."}, status=400)
+    return web.json_response(
+        get_chunk_status(chunk_id),
+        headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"},
+    )
+
+
+async def api_muxed_chunk(request):
+    """Phục vụ tệp video .mp4 (H.264 + AAC) đã ghép cứng đồng bộ tuyệt đối cho từng câu."""
+    import re as _re
+
+    chunk_id = request.match_info.get("chunk_id", "").strip().lower()
+    if not _re.fullmatch(r"[a-f0-9]{8,40}", chunk_id):
+        return web.json_response({"error": "chunk_id không hợp lệ."}, status=400)
+    mp4_path = await wait_for_chunk(chunk_id, timeout=240.0)
+    if not mp4_path or not os.path.isfile(mp4_path):
+        return web.json_response({"error": "Đoạn video chưa sẵn sàng hoặc đã hết hạn."}, status=404)
+    return web.FileResponse(
+        mp4_path,
+        headers={
+            "Content-Type": "video/mp4",
+            "Cache-Control": "public, max-age=86400",
+            "Access-Control-Allow-Origin": "*",
+        },
+    )
+
+
+async def api_upload_ref_voice(request: web.Request) -> web.Response:
+    """Tải lên file giọng mẫu tùy chọn -> chuẩn hóa 24kHz mono PCM WAV để dùng cho Voice Cloning."""
+    import re as _re
+    import shutil as _shutil
+    import subprocess as _sp
+
+    reader = await request.multipart()
+    raw_bytes = b""
+    orig_name = "custom_ref.wav"
+    while True:
+        part = await reader.next()
+        if part is None:
+            break
+        if part.name in ("file", "audio"):
+            orig_name = part.filename or orig_name
+            raw_bytes = await part.read(decode=False)
+
+    if not raw_bytes:
+        return web.json_response({"error": "Thiếu tệp âm thanh."}, status=400)
+
+    out_dir = os.path.join("data", "custom_voices")
+    os.makedirs(out_dir, exist_ok=True)
+    stem = _re.sub(r"[^A-Za-z0-9_-]+", "_", os.path.splitext(os.path.basename(orig_name))[0]).strip("_") or "voice"
+    out_wav = os.path.join(out_dir, f"{stem}_{int(_time.time())}.wav")
+    tmp_in = out_wav + ".in"
+    with open(tmp_in, "wb") as f:
+        f.write(raw_bytes)
+    try:
+        ffmpeg_bin = _shutil.which("ffmpeg")
+        ok = False
+        if ffmpeg_bin:
+            proc = _sp.run(
+                [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-i", tmp_in, "-t", "12", "-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", out_wav],
+                capture_output=True, text=True, timeout=30,
+            )
+            ok = proc.returncode == 0 and os.path.isfile(out_wav) and os.path.getsize(out_wav) > 1024
+        if not ok:
+            pcm = decode_bytes_to_pcm16(raw_bytes, target_rate=24000)
+            if pcm.size == 0:
+                return web.json_response({"error": "Không giải mã được tệp giọng mẫu."}, status=400)
+            with open(out_wav, "wb") as f:
+                f.write(pcm16_to_wav_bytes(pcm, sample_rate=24000))
+        valid, info = _validate_wav_file(out_wav)
+        if not valid:
+            return web.json_response({"error": f"File giọng mẫu không hợp lệ: {info}"}, status=400)
+        return web.json_response({
+            "status": "ok",
+            "ref_file": out_wav.replace("\\", "/"),
+            "info": info,
+        })
+    finally:
+        if os.path.isfile(tmp_in):
+            try:
+                os.remove(tmp_in)
+            except OSError:
+                pass
+
+
 def setup_routes(app: web.Application):
     register_avatar_preview_routes(app)
     app.router.add_get("/", index)
     app.router.add_get("/video_feed", video_feed)
+    app.router.add_get("/audio_feed", audio_feed)
+    app.router.add_options("/audio_feed", audio_feed)
+    app.router.add_post("/api/upload_ref_voice", api_upload_ref_voice)
+    app.router.add_get("/api/muxed_chunk/{chunk_id}/status", api_muxed_chunk_status)
+    app.router.add_get("/api/muxed_chunk/{chunk_id}", api_muxed_chunk)
     app.router.add_get("/api/tts_play", api_tts_play)
     app.router.add_post("/api/tts_play", api_tts_play)
     app.router.add_get("/api/session_audio/{session_id}", api_session_audio)
@@ -1008,6 +1954,7 @@ def _load_avatar_voices_map():
 
 
 async def api_sessions_list(request):
+    session_manager.prune_stale()
     items = []
     for s in session_manager.list_sessions():
         items.append({
@@ -1019,8 +1966,57 @@ async def api_sessions_list(request):
             "transport": s.get("transport"),
             "muted": s.get("muted", False),
             "started_at": s.get("started_at"),
+            "last_seen": s.get("last_seen"),
+            "pc_state": getattr(s.get("pc"), "connectionState", "none") if s.get("pc") is not None else "none",
         })
     return web.json_response({"sessions": items, "count": len(items)})
+
+
+async def api_sessions_cleanup(request: web.Request) -> web.Response:
+    body = {}
+    if request.can_read_body:
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+    all_inactive = bool((body or {}).get("all_inactive", True))
+    removed = session_manager.prune_stale(max_idle_sec=30.0, all_inactive=all_inactive)
+    return web.json_response({
+        "status": "ok",
+        "removed": removed,
+        "removed_count": len(removed),
+        "remaining": len(session_manager.list_sessions()),
+    })
+
+
+async def api_global_config(request: web.Request) -> web.Response:
+    """Single Source of Truth cho Bảng điều khiển / Phòng điều khiển."""
+    from config import get_audio_lip_offset_frames, get_gesture_speed
+    from tts.local_vixtts import get_status as _vixtts_status
+
+    avatar_cfg = CONFIG.get("avatar", {}) or {}
+    tts_cfg = CONFIG.get("tts", {}) or {}
+    server_cfg = CONFIG.get("server", {}) or {}
+    webrtc_cfg = CONFIG.get("webrtc", {}) or {}
+    stream_cfg = CONFIG.get("stream", {}) or {}
+    raw_engine = str(tts_cfg.get("engine") or "xtts").strip().lower()
+    display_tts = "vixtts (in-process)" if raw_engine in ("xtts", "vixtts") else raw_engine
+    vx = _vixtts_status()
+    return web.json_response({
+        "avatar_model": str(avatar_cfg.get("model") or "ultralight").strip().lower(),
+        "default_avatar_id": str(avatar_cfg.get("default_id") or avatar_cfg.get("name") or "minhthu").strip(),
+        "tts_engine": display_tts,
+        "tts_engine_raw": raw_engine,
+        "ref_voice": str(tts_cfg.get("ref_file") or tts_cfg.get("voice") or "").replace("\\", "/"),
+        "transport": str(server_cfg.get("transport") or "webrtc"),
+        "port": int(server_cfg.get("port") or 8030),
+        "batch_size": int(avatar_cfg.get("batch_size") or 2),
+        "fps": int(webrtc_cfg.get("video_fps") or avatar_cfg.get("fps") or 25),
+        "push_url": str(stream_cfg.get("push_url") or ""),
+        "audio_lip_offset_frames": get_audio_lip_offset_frames(),
+        "gesture_speed": get_gesture_speed(),
+        "vixtts_ready": bool(vx.get("ready")),
+    })
 
 
 async def api_tasks_list(request):
@@ -1079,7 +2075,268 @@ async def virtualcam_start_fixed(request):
         return web.json_response({"running": False, "error": str(exc)}, status=400)
 
 
+async def api_sync_offset(request):
+    """Đọc hoặc cập nhật nhanh offset_ms (căn chỉnh độ trễ khẩu hình) trực tiếp không cần khởi động lại server."""
+    from config import get_model_offset_ms, set_model_offset_ms
+
+    if request.method == "POST":
+        body = await request.json() if request.can_read_body else {}
+        if "audio_video_offset_ms" in body:
+            set_model_offset_ms("global", float(body["audio_video_offset_ms"]))
+        if "model" in body and "offset_ms" in body:
+            set_model_offset_ms(str(body["model"]), float(body["offset_ms"]))
+        if isinstance(body.get("model_offsets_ms"), dict):
+            for mdl, val in body["model_offsets_ms"].items():
+                set_model_offset_ms(str(mdl), float(val))
+
+    return web.json_response({
+        "status": "ok",
+        "webrtc_offset_ms": float(CONFIG.get("webrtc", {}).get("audio_video_offset_ms", 0.0) or 0.0),
+        "effective_offsets_ms": {
+            "ultralight": get_model_offset_ms("ultralight"),
+            "musetalk": get_model_offset_ms("musetalk"),
+            "wav2lip": get_model_offset_ms("wav2lip"),
+        },
+    })
+
+
+async def api_tts_defaults(request):
+    """Trả về cấu hình Auto-mapping (model Ultralight + file giọng thật ref_voice.wav + ref_text.txt) theo từng Avatar ID."""
+    from avatars import _has_ultralight_weights
+    from server.webrtc import _resolve_avatar_model
+
+    avatar_cfg = CONFIG.get("avatar", {}) or {}
+    tts_cfg = CONFIG.get("tts", {}) or {}
+    aid = (request.query.get("avatar_id") or avatar_cfg.get("default_id") or "phuongloan").strip()
+    ref_wav = _resolve_avatar_ref_wav(aid)
+    ref_txt = _resolve_avatar_ref_text(aid, ref_wav=ref_wav)
+    # Tự chọn đúng model Ultralight nếu avatar đã được bóc tách landmark (coords.pkl / DB)
+    resolved_model = _resolve_avatar_model(aid, None)
+    if os.path.isfile(os.path.join("data", "avatars", aid, "coords.pkl")) and os.path.isdir(os.path.join("data", "avatars", aid, "face_imgs")):
+        resolved_model = "ultralight"
+    has_ul_weights = _has_ultralight_weights(aid)
+    effective_model = (
+        "ultralight"
+        if (resolved_model == "ultralight" and has_ul_weights)
+        else ("wav2lip" if resolved_model == "ultralight" else resolved_model)
+    )
+    return web.json_response({
+        "avatar_id": aid,
+        "model": resolved_model,
+        "effective_model": effective_model,
+        "has_ultralight_weights": has_ul_weights,
+        "voice_mode": "clone",
+        "strict_voice_clone": bool(tts_cfg.get("strict_voice_clone", True)),
+        "tts_engine": str(tts_cfg.get("engine") or "xtts").strip().lower(),
+        "tts_mode": "in_process",
+        "tts_endpoint": "/api/tts/clone",
+        "ref_file": ref_wav.replace("\\", "/") if ref_wav else str(tts_cfg.get("voice") or "vi-VN-HoaiMyNeural"),
+        "ref_text": ref_txt,
+        "sovits_url": os.getenv("SOVITS_URL") or str(tts_cfg.get("sovits_url") or ""),
+    })
+
+
+async def api_tts_status(request: web.Request) -> web.Response:
+    from tts.local_vixtts import get_status
+
+    return web.json_response(get_status(), headers={"Access-Control-Allow-Origin": "*"})
+
+
+async def api_tts_voices(request: web.Request) -> web.Response:
+    """Trả về toàn bộ danh sách giọng ngay trên cổng 8030 (giọng thật avatar + giọng upload + EdgeTTS)."""
+    voices: list[dict] = []
+    avatars_root = os.path.join("data", "avatars")
+    if os.path.isdir(avatars_root):
+        for name in sorted(os.listdir(avatars_root)):
+            p = os.path.join(avatars_root, name, "ref_voice.wav")
+            if os.path.isfile(p):
+                voices.append({
+                    "id": p.replace("\\", "/"),
+                    "name": f"{name} (Giọng thật)",
+                    "avatar_id": name,
+                    "type": "clone",
+                    "ref_file": p.replace("\\", "/"),
+                })
+
+    uploads_root = os.path.join("data", "uploads", "ref_voices")
+    if os.path.isdir(uploads_root):
+        for fname in sorted(os.listdir(uploads_root)):
+            if fname.lower().endswith(".wav"):
+                full = os.path.join(uploads_root, fname).replace("\\", "/")
+                stem = os.path.splitext(fname)[0]
+                voices.append({
+                    "id": full,
+                    "name": f"{stem} (Đã tải lên)",
+                    "type": "clone_upload",
+                    "ref_file": full,
+                })
+
+    for preset in ("vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", "en-US-JennyNeural", "zh-CN-XiaoxiaoNeural"):
+        voices.append({"id": preset, "name": preset, "type": "edgetts"})
+
+    return web.json_response({"voices": voices, "total": len(voices)}, headers={"Access-Control-Allow-Origin": "*"})
+
+
+async def api_tts_clone_unified(request: web.Request) -> web.Response:
+    """
+    Endpoint hợp nhất /api/tts/clone ngay trên cổng 8030:
+      - JSON: {text, speaker_wav|avatar_id, language} -> audio/wav (in-process viXTTS).
+      - Multipart: upload mẫu giọng (audioSample|audio_sample|file, voiceName|name, refText|ref_text) -> lưu WAV 24kHz.
+    """
+    import re as _re
+    import shutil as _shutil
+    import subprocess as _sp
+
+    ctype = (request.content_type or "").lower()
+    if "multipart/" in ctype:
+        reader = await request.multipart()
+        voice_name = ""
+        ref_text = ""
+        file_bytes = b""
+        orig_ext = ".wav"
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            pname = part.name or ""
+            if pname in ("voiceName", "name", "voice_name"):
+                voice_name = (await part.text()).strip()
+            elif pname in ("refText", "ref_text"):
+                ref_text = (await part.text()).strip()
+            elif pname in ("audioSample", "audio_sample", "file", "speaker_wav"):
+                fname = part.filename or "sample.wav"
+                orig_ext = os.path.splitext(fname)[1] or ".wav"
+                file_bytes = await part.read(decode=False)
+
+        if not file_bytes:
+            return web.json_response({"error": "Thiếu tệp âm thanh mẫu."}, status=400)
+        safe_name = _re.sub(r"[^a-zA-Z0-9_-]+", "_", voice_name or "custom_voice").strip("_") or "custom_voice"
+        out_dir = os.path.join("data", "uploads", "ref_voices")
+        os.makedirs(out_dir, exist_ok=True)
+        tmp_in = os.path.join(out_dir, f".tmp_{safe_name}{orig_ext}")
+        out_wav = os.path.join(out_dir, f"{safe_name}.wav")
+        try:
+            with open(tmp_in, "wb") as f:
+                f.write(file_bytes)
+            ff = _shutil.which("ffmpeg")
+            if ff:
+                _sp.run(
+                    [ff, "-y", "-hide_banner", "-loglevel", "error", "-i", tmp_in, "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", out_wav],
+                    check=True,
+                )
+            else:
+                _shutil.copy2(tmp_in, out_wav)
+            if ref_text:
+                with open(os.path.join(out_dir, f"{safe_name}.txt"), "w", encoding="utf-8") as f:
+                    f.write(ref_text)
+            ok, info = _validate_wav_file(out_wav)
+            return web.json_response({
+                "ok": ok,
+                "name": safe_name,
+                "ref_file": out_wav.replace("\\", "/"),
+                "info": info,
+            })
+        finally:
+            if os.path.isfile(tmp_in):
+                try:
+                    os.remove(tmp_in)
+                except OSError:
+                    pass
+
+    body = await request.json()
+    text = str(body.get("text") or "").strip()
+    avatar_id = str(body.get("avatar_id") or "").strip()
+    speaker_wav = str(body.get("speaker_wav") or body.get("voice") or "").strip()
+    lang = str(body.get("language") or "vi").strip()
+    if not text:
+        return web.json_response({"error": "Thiếu nội dung text."}, status=400)
+    resolved_wav = _resolve_avatar_ref_wav(avatar_id, speaker_wav if speaker_wav.lower().endswith(".wav") else "")
+    try:
+        from tts.local_vixtts import synthesize_wav_bytes
+
+        wav_bytes = await _asyncio.to_thread(synthesize_wav_bytes, text, resolved_wav, lang)
+        return web.Response(body=wav_bytes, content_type="audio/wav", headers={"Access-Control-Allow-Origin": "*"})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+async def api_tts_synthesize_unified(request: web.Request) -> web.Response:
+    """Tổng hợp giọng nói trực tiếp trên cổng 8030 cho trang Quản lý giọng nói TTS."""
+    body = await request.json()
+    text = str(body.get("text") or body.get("input") or "").strip()
+    voice = str(body.get("voice") or "").strip()
+    lang = str(body.get("language") or "auto").strip()
+    if not text:
+        return web.json_response({"error": "Thiếu nội dung text."}, status=400)
+
+    is_clone = voice.lower().endswith(".wav") or os.path.isfile(os.path.join("data", "avatars", voice, "ref_voice.wav"))
+    mode = "clone" if is_clone else "custom"
+    avatar_id = voice if os.path.isdir(os.path.join("data", "avatars", voice)) else ""
+    try:
+        audio_bytes, ctype, engine_used = await _synthesize_for_avatar(
+            text,
+            avatar_id=avatar_id,
+            voice=voice,
+            lang=lang,
+            voice_mode=mode,
+        )
+        return web.Response(
+            body=audio_bytes,
+            content_type=ctype,
+            headers={
+                "Access-Control-Allow-Origin": "*",
+                "X-TTS-Engine": engine_used,
+            },
+        )
+    except VoiceCloningUnavailableError as exc:
+        return web.json_response({"error": str(exc), "code": "VOICE_CLONING_UNAVAILABLE"}, status=503)
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+async def api_cache_clear(request: web.Request) -> web.Response:
+    """Xóa sạch cache muxed .mp4 và tùy chọn xóa RAM TTS cache."""
+    removed_muxed = clear_muxed_cache()
+    removed_tts_ram = len(_TTS_CACHE)
+    _TTS_CACHE.clear()
+    logger.info(f"[CacheClear] removed_muxed={removed_muxed} removed_tts_ram={removed_tts_ram}")
+    return web.json_response({
+        "status": "ok",
+        "removed_muxed": removed_muxed,
+        "removed_tts_ram": removed_tts_ram,
+    })
+
+
+async def api_health(request):
+    """Endpoint giám sát sức khỏe cho Watchdog 24/7."""
+    from tts.local_vixtts import get_status as _vixtts_status
+
+    return web.json_response({
+        "status": "ok",
+        "uptime_sec": round(_time.time() - _SERVER_STARTED_AT, 1),
+        "active_sessions": len(session_manager.list_sessions()),
+        "tts_cache_items": len(_TTS_CACHE),
+        "pending_audio": len(_PENDING_AUDIO),
+        "vixtts": _vixtts_status(),
+    })
+
+
 def _register_extra_routes(app: web.Application):
+    app.router.add_get("/health", api_health)
+    app.router.add_get("/api/global_config", api_global_config)
+    app.router.add_post("/api/sessions/cleanup", api_sessions_cleanup)
+    app.router.add_post("/api/cache/clear", api_cache_clear)
+    app.router.add_get("/api/tts/status", api_tts_status)
+    app.router.add_get("/api/tts/voices", api_tts_voices)
+    app.router.add_get("/v1/voices", api_tts_voices)
+    app.router.add_post("/api/tts/clone", api_tts_clone_unified)
+    app.router.add_post("/v1/audio/voices", api_tts_clone_unified)
+    app.router.add_post("/api/tts/synthesize", api_tts_synthesize_unified)
+    app.router.add_post("/v1/audio/speech", api_tts_synthesize_unified)
+    app.router.add_get("/api/tts_defaults", api_tts_defaults)
+    app.router.add_get("/api/sync_offset", api_sync_offset)
+    app.router.add_post("/api/sync_offset", api_sync_offset)
+    app.router.add_get("/api/record/{session_id}", api_record_download)
     app.router.add_get("/api/sessions", api_sessions_list)
     app.router.add_get("/sessions", api_sessions_list)
     app.router.add_get("/admin/sessions", api_sessions_list)

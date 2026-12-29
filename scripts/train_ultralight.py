@@ -15,6 +15,7 @@ import argparse
 import glob
 import json
 import os
+import pickle
 import random
 import sys
 import time
@@ -35,7 +36,7 @@ from avatars.ultralight.unet import Model as UltralightUNet
 from utils.audio import decode_bytes_to_pcm16, extract_ref_wav_from_video
 
 
-def _load_avatar_crops(avatar_dir: Path) -> list[np.ndarray]:
+def _load_avatar_crops(avatar_dir: Path) -> tuple[list[np.ndarray], str]:
     frames_dir = avatar_dir / "frames"
     img_paths = sorted(
         list(frames_dir.glob("*.jpg"))
@@ -45,11 +46,21 @@ def _load_avatar_crops(avatar_dir: Path) -> list[np.ndarray]:
     if not img_paths:
         raise FileNotFoundError(f"Không tìm thấy khung hình trong {frames_dir}")
 
+    # Ưu tiên coords.pkl (vuông 1:1 theo landmark chuẩn Ultralight -> miệng chiếm tối đa độ phân giải 160x160)
+    coords_pkl_path = avatar_dir / "coords.pkl"
+    landmark_coords = []
+    if coords_pkl_path.is_file():
+        with open(coords_pkl_path, "rb") as f:
+            landmark_coords = pickle.load(f) or []
+
     coords = []
     coords_path = avatar_dir / "coords.json"
     if coords_path.is_file():
         with open(coords_path, "r", encoding="utf-8") as f:
             coords = json.load(f) or []
+
+    use_landmark = len(landmark_coords) >= len(img_paths)
+    coord_mode = "landmark" if use_landmark else "full_face"
 
     crops = []
     for idx, p in enumerate(img_paths):
@@ -57,7 +68,11 @@ def _load_avatar_crops(avatar_dir: Path) -> list[np.ndarray]:
         if frame is None:
             continue
         H, W = frame.shape[:2]
-        if idx < len(coords) and coords[idx] and len(coords[idx]) == 4:
+        if use_landmark and idx < len(landmark_coords) and len(landmark_coords[idx]) == 4:
+            x1, y1, x2, y2 = [int(v) for v in landmark_coords[idx]]
+            x1, y1 = max(0, x1), max(0, y1)
+            x2, y2 = min(W, x2), min(H, y2)
+        elif idx < len(coords) and coords[idx] and len(coords[idx]) == 4:
             a, b, c, d = [int(v) for v in coords[idx]]
             x1, y1, x2, y2 = a, b, a + c, b + d
             if x2 > W + 4 or y2 > H + 4 or c <= 20 or d <= 20:
@@ -70,8 +85,8 @@ def _load_avatar_crops(avatar_dir: Path) -> list[np.ndarray]:
         else:
             y1, y2, x1, x2 = int(H * 0.15), int(H * 0.78), int(W * 0.25), int(W * 0.75)
         crop_168 = cv2.resize(frame[y1:y2, x1:x2], (168, 168), interpolation=cv2.INTER_AREA)
-        crops.append(crop_168[4:164, 4:164].copy())  # 160x160 BGR khớp UltralightAvatar
-    return crops
+        crops.append(crop_168[4:164, 4:164].copy())  # 160x160 BGR khớp 100% UltralightAvatar
+    return crops, coord_mode
 
 
 def _extract_hubert_features(avatar_dir: Path, hubert: Audio2Feature) -> np.ndarray:
@@ -128,7 +143,7 @@ class UltralightAvatarDataset(Dataset):
         ref_face = self.crops[ref_idx]
 
         masked = target.copy()
-        cv2.rectangle(masked, (5, 5), (155, 150), (0, 0, 0), -1)
+        cv2.rectangle(masked, (5, 5), (154, 149), (0, 0, 0), -1)
 
         img_in = np.concatenate((ref_face, masked), axis=2).astype(np.float32) / 255.0
         img_in = np.transpose(img_in, (2, 0, 1))
@@ -163,11 +178,11 @@ def train_one_avatar(
     print(f"\n=== Huấn luyện Ultralight cho '{avatar_id}' trên {str(device).upper()} ===")
     t_start = time.perf_counter()
 
-    crops = _load_avatar_crops(avatar_dir)
+    crops, coord_mode = _load_avatar_crops(avatar_dir)
     if hubert is None:
         hubert = Audio2Feature(model_path=str(PROJECT_ROOT / "models" / "hubert-large-ls960-ft"))
     hubert_feat = _extract_hubert_features(avatar_dir, hubert)
-    print(f"  Khung hình: {len(crops)} (160x160) | HuBERT: {hubert_feat.shape}")
+    print(f"  Khung hình: {len(crops)} (160x160, coord_mode={coord_mode}) | HuBERT: {hubert_feat.shape}")
 
     ds = UltralightAvatarDataset(crops, hubert_feat, fps=25)
     dl = DataLoader(ds, batch_size=min(batch_size, len(ds)), shuffle=True, drop_last=False, num_workers=0)
@@ -184,9 +199,21 @@ def train_one_avatar(
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs), eta_min=lr * 0.05)
     l1 = nn.L1Loss(reduction="none")
 
-    # Trọng số cao hơn ở vùng miệng/cằm (y=80..155, x=25..135)
+    # Trọng số cao hơn ở vùng môi/răng + gradient loss giữ nét cạnh môi không bị bệt L1
     weight_map = torch.ones((1, 1, 160, 160), device=device)
-    weight_map[:, :, 80:155, 25:135] = 3.0
+    if coord_mode == "landmark":
+        weight_map[:, :, 35:130, 20:140] = 3.0
+    else:
+        weight_map[:, :, 80:155, 25:135] = 3.0
+
+    def _sharp_loss(pred: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
+        base = (l1(pred, gt) * weight_map).mean()
+        gx_p = pred[:, :, :, 1:] - pred[:, :, :, :-1]
+        gx_g = gt[:, :, :, 1:] - gt[:, :, :, :-1]
+        gy_p = pred[:, :, 1:, :] - pred[:, :, :-1, :]
+        gy_g = gt[:, :, 1:, :] - gt[:, :, :-1, :]
+        grad = 0.25 * (l1(gx_p, gx_g).mean() + l1(gy_p, gy_g).mean())
+        return base + grad
 
     use_amp = device.type == "cuda"
     scaler = torch.amp.GradScaler("cuda") if use_amp else None
@@ -207,13 +234,13 @@ def train_one_avatar(
             if use_amp:
                 with torch.amp.autocast("cuda"):
                     pred = model(img_in, aud)
-                    loss = (l1(pred, img_gt) * weight_map).mean()
+                    loss = _sharp_loss(pred, img_gt)
                 scaler.scale(loss).backward()
                 scaler.step(optimizer)
                 scaler.update()
             else:
                 pred = model(img_in, aud)
-                loss = (l1(pred, img_gt) * weight_map).mean()
+                loss = _sharp_loss(pred, img_gt)
                 loss.backward()
                 optimizer.step()
 
@@ -237,6 +264,7 @@ def train_one_avatar(
             "epochs": epochs,
             "best_loss": best_loss,
             "mode": "hubert",
+            "coord_mode": coord_mode,
         },
         str(out_path),
     )

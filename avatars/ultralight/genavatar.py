@@ -6,6 +6,25 @@ import shutil
 import uuid
 
 import cv2
+import numpy as np
+
+
+def _smooth_boxes_xywh(boxes: list[list[int]], fw: int, fh: int, window: int = 7) -> list[list[int]]:
+    """Lọc mượt Gaussian tọa độ landmark giữa các khung hình để tránh rung/lệch 1-2px khi dán ngược."""
+    n = len(boxes)
+    if n < 3:
+        return boxes
+    arr = np.asarray(boxes, dtype=np.float32)
+    half = max(1, window // 2)
+    xs = np.arange(-half, half + 1, dtype=np.float32)
+    w = np.exp(-0.5 * (xs / max(1.0, half * 0.6)) ** 2)
+    w /= w.sum()
+    padded = np.pad(arr, ((half, half), (0, 0)), mode="edge")
+    out = []
+    for i in range(n):
+        row = (padded[i : i + 2 * half + 1] * w[:, None]).sum(axis=0)
+        out.append(_clamp_box(int(round(row[0])), int(round(row[1])), int(round(row[2])), int(round(row[3])), fw, fh))
+    return out
 
 
 def _valid_avatar_id(avatar_id: str) -> bool:
@@ -54,7 +73,12 @@ def _clamp_box(x: int, y: int, w: int, h: int, fw: int, fh: int) -> list[int]:
     return [x1, y1, x2 - x1, y2 - y1]
 
 
-def _detect_face_box(frame, frame_path: str, landmark, cascade, last_box):
+def _detect_face_box(frame, frame_path: str, landmark, cascade, last_ul_box, last_full_box=None):
+    """
+    Trả về tuple (ultralight_box_xywh, full_face_box_xywh):
+    - ultralight_box_xywh: khung vuông từ chóp mũi (lms[52]) xuống cằm -> lưu coords.pkl & cắt face_imgs/*.jpg.
+    - full_face_box_xywh: khung trọn khuôn mặt từ trán/chân mày xuống cằm -> lưu coords.json cho Wav2Lip/MuseTalk.
+    """
     fh, fw = frame.shape[:2]
 
     if landmark is not None:
@@ -68,8 +92,17 @@ def _detect_face_box(frame, frame_path: str, landmark, cascade, last_box):
                 ymin = int(lms[52][1] + y1)
                 xmax = int(lms[31][0] + x1)
                 width = xmax - xmin
+
+                fx1 = int(np.min(lms[:, 0]) + x1)
+                fx2 = int(np.max(lms[:, 0]) + x1)
+                fy2 = int(np.max(lms[:, 1]) + y1)
+                brow_top = int(np.min(lms[:, 1]) + y1)
+                fy1 = max(0, brow_top - int(round(0.18 * max(1, fy2 - brow_top))))
+                full_box = _clamp_box(fx1, fy1, max(24, fx2 - fx1), max(24, fy2 - fy1), fw, fh)
+
                 if width > 24:
-                    return _clamp_box(xmin, ymin, width, width, fw, fh)
+                    ul_box = _clamp_box(xmin, ymin, width, width, fw, fh)
+                    return ul_box, full_box
         except Exception:
             pass
 
@@ -78,15 +111,18 @@ def _detect_face_box(frame, frame_path: str, landmark, cascade, last_box):
         faces = cascade.detectMultiScale(gray, 1.2, 5, minSize=(80, 80))
         if len(faces) > 0:
             x, y, w, h = max(faces, key=lambda b: b[2] * b[3])
+            full_box = _clamp_box(int(x), int(y), int(w), int(h), fw, fh)
             size = max(int(w), int(h))
             cx = int(x + w // 2)
             cy = int(y + h // 2)
-            return _clamp_box(cx - size // 2, cy - size // 2, size, size, fw, fh)
+            ul_box = _clamp_box(cx - size // 2, cy - size // 2, size, size, fw, fh)
+            return ul_box, full_box
 
-    if last_box is not None:
-        return list(last_box)
+    if last_ul_box is not None:
+        return list(last_ul_box), list(last_full_box if last_full_box is not None else last_ul_box)
 
-    return _clamp_box(int(fw * 0.25), int(fh * 0.15), int(fw * 0.5), int(fh * 0.55), fw, fh)
+    fallback = _clamp_box(int(fw * 0.25), int(fh * 0.15), int(fw * 0.5), int(fh * 0.55), fw, fh)
+    return fallback, list(fallback)
 
 
 def generate_avatar(
@@ -94,11 +130,12 @@ def generate_avatar(
     avatar_id: str = "ultralight_avatar1",
     img_size: int = 168,
     checkpoint: str = "",
+    target_fps: int = 25,
 ):
     """
-    Tạo dữ liệu avatar cho mô hình Ultralight từ video nguồn:
-    - frames/*.jpg (khung hình gốc dùng cho BaseAvatar & preview)
-    - face_imgs/*.jpg (khung mặt cắt chuẩn Ultralight, mặc định 168x168)
+    Tạo dữ liệu avatar cho mô hình Ultralight chuẩn 25 FPS từ video nguồn:
+    - frames/*.jpg (khung hình gốc chuẩn hóa đúng 25fps)
+    - face_imgs/*.jpg (khung mặt cắt vuông 1:1 theo landmark chuẩn Ultralight, mặc định 168x168)
     - coords.json (tọa độ [x, y, w, h] cho BaseAvatar/UltralightAvatar)
     - coords.pkl (tọa độ (xmin, ymin, xmax, ymax) tương thích chuẩn Ultralight)
     - ultralight.pth (nếu cung cấp đường dẫn checkpoint)
@@ -148,39 +185,49 @@ def generate_avatar(
         landmark = _try_init_landmark()
         cascade = _try_init_haar()
 
-        coords_xywh = []
+        ul_boxes_xywh = []
+        full_boxes_xywh = []
         coords_xyxy = []
-        last_box = None
+        frame_sizes = None
+        last_ul_box = None
+        last_full_box = None
+        src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        resample_25 = src_fps > 1.0 and abs(src_fps - float(target_fps)) >= 0.2
+        dt = 1.0 / float(max(10, int(target_fps)))
+        src_idx = 0
         idx = 0
+        next_t = 0.0
 
         while True:
             ret, frame = cap.read()
             if not ret:
                 break
 
-            frame_path = os.path.join(temp_frames, f"{idx:05d}.jpg")
-            if not cv2.imwrite(frame_path, frame):
-                raise IOError(f"Không ghi được khung hình: {frame_path}")
-
-            box = _detect_face_box(frame, frame_path, landmark, cascade, last_box)
-            last_box = box
-            x, y, w, h = box
-
-            crop_img = frame[y : y + h, x : x + w]
-            if crop_img.size == 0:
-                crop_img = frame
-            face_resized = cv2.resize(
-                crop_img,
-                (target_size, target_size),
-                interpolation=cv2.INTER_AREA,
-            )
-            face_path = os.path.join(temp_faces, f"{idx:05d}.jpg")
-            if not cv2.imwrite(face_path, face_resized):
-                raise IOError(f"Không ghi được ảnh khuôn mặt: {face_path}")
-
-            coords_xywh.append([x, y, w, h])
-            coords_xyxy.append((x, y, x + w, y + h))
-            idx += 1
+            frame_sizes = (frame.shape[1], frame.shape[0])
+            if resample_25:
+                cur_t = src_idx / src_fps
+                src_idx += 1
+                if cur_t + (0.5 / src_fps) < next_t:
+                    continue
+                while cur_t + (0.5 / src_fps) >= next_t:
+                    frame_path = os.path.join(temp_frames, f"{idx:05d}.jpg")
+                    if not cv2.imwrite(frame_path, frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95]):
+                        raise IOError(f"Không ghi được khung hình: {frame_path}")
+                    ul_box, full_box = _detect_face_box(frame, frame_path, landmark, cascade, last_ul_box, last_full_box)
+                    last_ul_box, last_full_box = ul_box, full_box
+                    ul_boxes_xywh.append(ul_box)
+                    full_boxes_xywh.append(full_box)
+                    idx += 1
+                    next_t = idx * dt
+            else:
+                frame_path = os.path.join(temp_frames, f"{idx:05d}.jpg")
+                if not cv2.imwrite(frame_path, frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95]):
+                    raise IOError(f"Không ghi được khung hình: {frame_path}")
+                ul_box, full_box = _detect_face_box(frame, frame_path, landmark, cascade, last_ul_box, last_full_box)
+                last_ul_box, last_full_box = ul_box, full_box
+                ul_boxes_xywh.append(ul_box)
+                full_boxes_xywh.append(full_box)
+                idx += 1
 
         cap.release()
         cap = None
@@ -188,8 +235,29 @@ def generate_avatar(
         if idx == 0:
             raise ValueError("Video không có khung hình hợp lệ.")
 
+        # Lọc mượt cả 2 hệ tọa độ riêng biệt: Ultralight (coords.pkl) & Full-face (coords.json)
+        if frame_sizes is not None:
+            ul_boxes_xywh = _smooth_boxes_xywh(ul_boxes_xywh, frame_sizes[0], frame_sizes[1], window=7)
+            full_boxes_xywh = _smooth_boxes_xywh(full_boxes_xywh, frame_sizes[0], frame_sizes[1], window=7)
+
+        for f_idx, (x, y, w, h) in enumerate(ul_boxes_xywh):
+            frame_path = os.path.join(temp_frames, f"{f_idx:05d}.jpg")
+            frame = cv2.imread(frame_path)
+            crop_img = frame[y : y + h, x : x + w] if frame is not None else None
+            if crop_img is None or crop_img.size == 0:
+                crop_img = frame
+            face_resized = cv2.resize(
+                crop_img,
+                (target_size, target_size),
+                interpolation=cv2.INTER_AREA,
+            )
+            face_path = os.path.join(temp_faces, f"{f_idx:05d}.jpg")
+            if not cv2.imwrite(face_path, face_resized):
+                raise IOError(f"Không ghi được ảnh khuôn mặt: {face_path}")
+            coords_xyxy.append((x, y, x + w, y + h))
+
         with open(temp_coords_json, "w", encoding="utf-8") as f:
-            json.dump(coords_xywh, f)
+            json.dump(full_boxes_xywh, f)
 
         with open(temp_coords_pkl, "wb") as f:
             pickle.dump(coords_xyxy, f)
