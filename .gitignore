@@ -43,3 +43,7 @@ data/avatars/*/*.pkl
 backup/
 data/tts_cache/
 .avatar-script*.js
+
+data/tts_test/
+*.pt
+*.npz

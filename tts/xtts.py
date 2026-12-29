@@ -1,4 +1,7 @@
+import asyncio
+import hashlib
 import os
+import threading
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
@@ -7,11 +10,58 @@ import aiohttp
 import numpy as np
 
 from registry import TTS_REGISTRY
-from utils.audio import decode_bytes_to_pcm16
+from utils.audio import (
+    decode_bytes_to_pcm16,
+    normalize_audio,
+    pcm16_to_wav_bytes,
+    sanitize_pcm16_for_webrtc,
+    trim_silence_pcm,
+)
+from utils.logger import get_logger
+
+logger = get_logger("XTTSTTS")
+
+_LOCAL_ENGINE = None
+_LOCAL_ENGINE_BACKEND = ""
+_LOCAL_ENGINE_LOCK = threading.Lock()
+_CLONED_VOICE_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _get_local_vieneu():
+    """Khởi tạo singleton VieNeu-TTS cục bộ (ưu tiên PyTorch CUDA GPU, fallback ONNX nếu cần)."""
+    global _LOCAL_ENGINE, _LOCAL_ENGINE_BACKEND
+    with _LOCAL_ENGINE_LOCK:
+        if _LOCAL_ENGINE is not None:
+            return _LOCAL_ENGINE, _LOCAL_ENGINE_BACKEND
+
+        from vieneu import Vieneu
+
+        force_backend = os.getenv("VIENEU_BACKEND", "").strip().lower()
+        attempts = [force_backend] if force_backend else ["auto", "onnx"]
+        last_exc = None
+        for mode in attempts:
+            try:
+                if mode in ("", "auto"):
+                    engine = Vieneu()
+                else:
+                    engine = Vieneu(backend=mode)
+                backend = str(getattr(engine, "backend", mode or "pytorch"))
+                _LOCAL_ENGINE = engine
+                _LOCAL_ENGINE_BACKEND = backend
+                logger.info(
+                    f"Đã nạp VieNeu-TTS cục bộ (backend={backend}, sr={getattr(engine, 'sample_rate', 48000)}Hz)"
+                )
+                return _LOCAL_ENGINE, _LOCAL_ENGINE_BACKEND
+            except Exception as exc:
+                last_exc = exc
+                logger.warning(f"Không nạp được VieNeu-TTS backend='{mode}': {exc}")
+
+        raise RuntimeError(f"Không khởi tạo được VieNeu-TTS cục bộ: {last_exc}")
 
 
 class XTTSTTS:
-    """Kết nối server ViXTTS / Coqui XTTS cục bộ hoặc Colab GPU (XTTS_URL)."""
+    """Clone giọng gốc nhân vật từ ref.wav: mặc định chạy VieNeu-TTS cục bộ trên GPU (CUDA),
+    hoặc nối server ViXTTS / Coqui XTTS từ xa nếu cấu hình biến môi trường XTTS_URL."""
 
     def __init__(
         self,
@@ -19,32 +69,80 @@ class XTTSTTS:
         speaker_wav: str = "",
         voice: str = "",
         language: str = "auto",
-        sample_rate: int = 24000,
+        sample_rate: int = 48000,
     ):
-        self.server_url = (server_url or os.getenv("XTTS_URL", "http://127.0.0.1:8020")).rstrip("/")
+        env_url = os.getenv("XTTS_URL", "").strip()
+        raw_url = (server_url if server_url is not None else env_url).strip()
+        self.server_url = raw_url.rstrip("/") if raw_url else ""
         self.speaker_wav = speaker_wav or voice
         self.voice = self.speaker_wav
         self.language = language
         self.sample_rate = sample_rate
+        self.active_backend = "remote_xtts" if self.server_url else "local_vieneu"
+
+    def get_active_backend(self) -> str:
+        if self.server_url:
+            return f"remote_xtts:{self.server_url}"
+        return _LOCAL_ENGINE_BACKEND or self.active_backend
 
     def _resolve_wav(self, voice: str = "") -> str:
         candidate = (voice or self.speaker_wav or "").strip()
         if candidate and Path(candidate).is_file():
             return str(Path(candidate).resolve())
-        avatar_wav = Path("data/avatars") / candidate / "ref.wav"
-        if candidate and avatar_wav.is_file():
-            return str(avatar_wav.resolve())
+        if candidate:
+            avatar_wav = Path("data/avatars") / candidate / "ref.wav"
+            if avatar_wav.is_file():
+                return str(avatar_wav.resolve())
         return candidate
 
     def _is_remote_server(self) -> bool:
         host = (urlparse(self.server_url).hostname or "").lower()
         return host not in ("", "127.0.0.1", "localhost", "::1")
 
-    async def synthesize_bytes(self, text: str, voice: str = "") -> bytes:
+    def _synthesize_local_sync(self, text: str, wav_path: str) -> bytes:
+        engine, backend = _get_local_vieneu()
+        self.active_backend = f"vieneu_{backend}"
+        sr = int(getattr(engine, "sample_rate", 48000) or 48000)
+
+        st = os.stat(wav_path)
+        voice_key = (wav_path, int(st.st_mtime), int(st.st_size))
+
+        with _LOCAL_ENGINE_LOCK:
+            cached_name = _CLONED_VOICE_CACHE.get(voice_key)
+            audio = None
+            if cached_name:
+                try:
+                    audio = engine.infer(text, voice=cached_name)
+                except Exception:
+                    _CLONED_VOICE_CACHE.pop(voice_key, None)
+                    audio = None
+
+            if audio is None:
+                if hasattr(engine, "add_voice"):
+                    alias = "lt_" + hashlib.sha1(repr(voice_key).encode("utf-8")).hexdigest()[:12]
+                    try:
+                        engine.add_voice(alias, wav_path)
+                        _CLONED_VOICE_CACHE[voice_key] = alias
+                        audio = engine.infer(text, voice=alias)
+                    except Exception as exc:
+                        logger.warning(f"add_voice thất bại ({exc}) -> dùng infer(ref_audio) trực tiếp.")
+                        audio = engine.infer(text, ref_audio=wav_path, denoise=True)
+                else:
+                    audio = engine.infer(text, ref_audio=wav_path, denoise=True)
+
+        arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if arr.size == 0:
+            raise RuntimeError("VieNeu-TTS trả về âm thanh rỗng (0 mẫu).")
+        arr = normalize_audio(arr, target_peak=0.88)
+        pcm16 = (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16)
+        pcm16 = trim_silence_pcm(pcm16, sample_rate=sr, threshold_db=-38.0, pad_ms=40)
+        pcm16 = sanitize_pcm16_for_webrtc(pcm16, sample_rate=sr, target_peak=0.88, fade_ms=5.0)
+        return pcm16_to_wav_bytes(pcm16, sample_rate=sr)
+
+    async def _synthesize_remote(self, text: str, wav_path: str) -> bytes:
         from auto_tts_lang import detect_lang
 
         lang = detect_lang(text) if self.language == "auto" else self.language
-        wav_path = self._resolve_wav(voice)
         timeout = aiohttp.ClientTimeout(total=60)
 
         async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -74,6 +172,18 @@ class XTTSTTS:
                 if resp.status != 200:
                     raise RuntimeError(f"XTTSTTS lỗi HTTP {resp.status}: {await resp.text()}")
                 return await resp.read()
+
+    async def synthesize_bytes(self, text: str, voice: str = "") -> bytes:
+        clean_text = (text or "").strip()
+        if not clean_text:
+            raise ValueError("Thiếu văn bản cần tổng hợp.")
+        wav_path = self._resolve_wav(voice)
+        if not wav_path or not Path(wav_path).is_file():
+            raise FileNotFoundError(f"Không tìm thấy tệp ref.wav để clone giọng: '{wav_path}'")
+
+        if self.server_url:
+            return await self._synthesize_remote(clean_text, wav_path)
+        return await asyncio.to_thread(self._synthesize_local_sync, clean_text, wav_path)
 
     async def synthesize(self, text: str, voice: str = "") -> bytes:
         return await self.synthesize_bytes(text, voice=voice)

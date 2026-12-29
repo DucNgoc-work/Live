@@ -5,8 +5,15 @@ import os
 import pickle
 import cv2
 import numpy as np
+from avatars.face_enhancer import FaceEnhancer
+from utils.avatar_prep import compute_face_yxyx, coords_sha1
 from utils.device import get_device
 from utils.logger import get_logger
+
+try:
+    from config import CONFIG
+except Exception:
+    CONFIG = {}
 
 logger = get_logger("BaseAvatar")
 
@@ -25,6 +32,12 @@ class BaseAvatar(ABC):
         self.fps = fps
         self.img_size = img_size
         self.device = get_device()
+        avatar_cfg = CONFIG.get("avatar", {}) if isinstance(CONFIG, dict) else {}
+        self.face_enhancer = FaceEnhancer(
+            device=self.device,
+            mode=str(avatar_cfg.get("face_enhance", "auto")),
+            weight=float(avatar_cfg.get("face_enhance_weight", 0.65)),
+        )
         self.avatar_dir = os.path.join("data", "avatars", avatar_id)
         self.source_video = video_path or os.path.join(self.avatar_dir, "source.mp4")
         self.video_path = self.source_video
@@ -32,6 +45,7 @@ class BaseAvatar(ABC):
 
         self.frames: list[np.ndarray] = []
         self.coords: list[list[int]] = []
+        self.blend_masks: np.ndarray | None = None
         self.index = 0
         self.direction = 1
         self._err_logged = False
@@ -102,6 +116,47 @@ class BaseAvatar(ABC):
             except Exception as exc:
                 logger.warning(f"Không đọc được {coords_pkl_path}: {exc}")
 
+        masks_path = os.path.join(self.avatar_dir, "blend_masks.npz")
+        if os.path.isfile(masks_path):
+            try:
+                mz = np.load(masks_path, allow_pickle=False)
+                masks_arr = mz["masks"]
+                stored_sha = str(mz["coords_sha1"].item()) if "coords_sha1" in mz else ""
+                cur_sha = coords_sha1(self.coords)
+                if (
+                    masks_arr.ndim == 3
+                    and masks_arr.shape[0] == len(self.frames)
+                    and (not stored_sha or not cur_sha or stored_sha == cur_sha)
+                ):
+                    self.blend_masks = masks_arr
+                    logger.info(
+                        f"[{self.model_name}] Nạp {masks_arr.shape[0]} mặt nạ hòa trộn từ {masks_path}"
+                    )
+                else:
+                    logger.warning(
+                        f"[{self.model_name}] Bỏ qua {masks_path} (lệch số khung hoặc coords_sha1)."
+                    )
+            except Exception as exc:
+                logger.warning(f"Không đọc được {masks_path}: {exc}")
+
+    def reserve_frame_sequence(self, count: int) -> list[int]:
+        """Sinh trước dãy chỉ số khung nền ping-pong tiếp nối liên tục từ self.index / self.direction."""
+        n_total = max(0, int(count))
+        indices: list[int] = []
+        n_frames = len(self.frames)
+        for _ in range(n_total):
+            idx = self.index
+            indices.append(idx)
+            if n_frames > 1:
+                self.index += self.direction
+                if self.index >= n_frames - 1:
+                    self.index = n_frames - 1
+                    self.direction = -1
+                elif self.index <= 0:
+                    self.index = 0
+                    self.direction = 1
+        return indices
+
     def next_base_frame(self) -> tuple[int, np.ndarray]:
         idx = self.index
         frame = self.frames[idx].copy()
@@ -116,20 +171,8 @@ class BaseAvatar(ABC):
         return idx, frame
 
     def get_face_yxyx(self, idx: int, frame_shape: tuple[int, int]) -> tuple[int, int, int, int]:
-        H, W = frame_shape
-        if idx < len(self.coords) and self.coords[idx] and len(self.coords[idx]) == 4:
-            a, b, c, d = [int(v) for v in self.coords[idx]]
-            x1, y1, x2, y2 = a, b, a + c, b + d
-            if x2 > W + 4 or y2 > H + 4 or c <= 20 or d <= 20:
-                y1, y2, x1, x2 = a, b, c, d
-            pad_b = int((y2 - y1) * 0.08)
-            y1 = max(0, y1)
-            y2 = min(H, y2 + pad_b)
-            x1 = max(0, x1)
-            x2 = min(W, x2)
-            if y2 - y1 > 24 and x2 - x1 > 24:
-                return y1, y2, x1, x2
-        return int(H * 0.15), int(H * 0.78), int(W * 0.25), int(W * 0.75)
+        coord = self.coords[idx] if (idx < len(self.coords) and self.coords[idx]) else None
+        return compute_face_yxyx(coord, frame_shape)
 
     def update_audio_48k(self, audio_window_48k: np.ndarray | None) -> float:
         if audio_window_48k is None or len(audio_window_48k) == 0:
@@ -139,49 +182,97 @@ class BaseAvatar(ABC):
         if np.max(np.abs(arr)) > 1.5:
             arr = arr / 32768.0
         n = (len(arr) // 3) * 3
-        pcm_16k = arr[:n].reshape(-1, 3).mean(axis=1) if n >= 3 else np.zeros(320, dtype=np.float32)
+        pcm_16k = arr[:n].reshape(-1, 3).mean(axis=1) if n >= 3 else np.zeros(0, dtype=np.float32)
+        if len(pcm_16k) == 0:
+            self.audio_16k[:] = 0.0
+            return 0.0
         if len(pcm_16k) >= len(self.audio_16k):
             self.audio_16k = pcm_16k[-len(self.audio_16k):].astype(np.float32)
         else:
             self.audio_16k = np.concatenate([self.audio_16k[len(pcm_16k):], pcm_16k]).astype(np.float32)
-        tail = self.audio_16k[-960:]
-        return float(np.sqrt(np.mean(tail ** 2)))
+        # Cửa sổ 400ms căn giữa tại t=300ms ([t-300ms, t+100ms]) -> đo RMS đúng 40ms quanh t ([280ms..320ms])
+        if len(self.audio_16k) == 6400:
+            center_slice = self.audio_16k[4480:5120]
+        else:
+            center_slice = self.audio_16k[-640:]
+        return float(np.sqrt(np.mean(center_slice ** 2)))
 
-    def _blend_lower_face(self, frame: np.ndarray, pred_face: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray:
+    def _blend_lower_face(
+        self,
+        frame: np.ndarray,
+        pred_face: np.ndarray,
+        box: tuple[int, int, int, int],
+        frame_idx: int | None = None,
+        blend_alpha: float = 1.0,
+    ) -> np.ndarray:
+        alpha = float(np.clip(blend_alpha, 0.0, 1.0))
+        if alpha <= 0.001:
+            return frame
+
         y1, y2, x1, x2 = box
         fh, fw = y2 - y1, x2 - x1
         roi = frame[y1:y2, x1:x2]
-        resized = cv2.resize(pred_face, (fw, fh), interpolation=cv2.INTER_LANCZOS4)
 
-        try:
-            roi_lab = cv2.cvtColor(roi, cv2.COLOR_BGR2LAB).astype(np.float32)
-            res_lab = cv2.cvtColor(resized, cv2.COLOR_BGR2LAB).astype(np.float32)
-            y_half = int(fh * 0.50)
-            for c in range(3):
-                r_m = roi_lab[y_half:, :, c].mean()
-                r_s = roi_lab[y_half:, :, c].std() + 1e-5
-                p_m = res_lab[y_half:, :, c].mean()
-                p_s = res_lab[y_half:, :, c].std() + 1e-5
-                res_lab[:, :, c] = (res_lab[:, :, c] - p_m) * np.clip(r_s / p_s, 0.88, 1.15) + r_m
-            resized = cv2.cvtColor(np.clip(res_lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
-        except Exception:
-            pass
+        # Optional GPU neural enhancement (GFPGAN/CodeFormer) when available
+        if getattr(self, "face_enhancer", None) is not None and self.face_enhancer.is_neural:
+            pred_face = self.face_enhancer.enhance(pred_face)
 
-        blur1 = cv2.GaussianBlur(resized, (0, 0), 1.0)
-        sharp = cv2.addWeighted(resized, 1.55, blur1, -0.55, 0)
-        blur2 = cv2.GaussianBlur(sharp, (0, 0), 2.0)
-        sharp = cv2.addWeighted(sharp, 1.18, blur2, -0.18, 0)
+        ph, pw = pred_face.shape[:2]
+        is_low_res = min(ph, pw) <= 128
+        if is_low_res:
+            # Suppress 96x96 transposed-conv checkerboard at source scale while preserving lip edges
+            pred_src = cv2.resize(pred_face, (160, 160), interpolation=cv2.INTER_LANCZOS4)
+            pred_src = cv2.bilateralFilter(pred_src, d=5, sigmaColor=22, sigmaSpace=5)
+        else:
+            pred_src = pred_face
 
-        # Mặt nạ elip ôm trọn 2 khóe miệng + chuyển động cằm (bảo vệ mũi và 2 má nét gốc)
-        mask = np.zeros((fh, fw), dtype=np.float32)
+        up = cv2.resize(pred_src, (fw, fh), interpolation=cv2.INTER_LANCZOS4)
+
+        # Gentle unsharp mask focused ONLY on inner lip/teeth region
+        blur = cv2.GaussianBlur(up, (0, 0), 1.0 if not is_low_res else 1.1)
+        if is_low_res:
+            sharp_full = cv2.addWeighted(up, 1.30, blur, -0.30, 0)
+        else:
+            sharp_full = cv2.addWeighted(up, 1.15, blur, -0.15, 0)
+
+        lip_mask = np.zeros((fh, fw), dtype=np.float32)
         cx, cy = int(fw * 0.50), int(fh * 0.76)
-        ax, ay = max(4, int(fw * 0.36)), max(4, int(fh * 0.21))
-        cv2.ellipse(mask, (cx, cy), (ax, ay), 0, 0, 360, 1.0, -1)
-        mask[:int(fh * 0.53), :] = 0.0
-        k = max(5, (min(fh, fw) // 9) | 1)
-        mask = cv2.GaussianBlur(mask, (k, k), 0)[..., None]
+        cv2.ellipse(lip_mask, (cx, int(fh * 0.75)), (max(4, int(fw * 0.22)), max(4, int(fh * 0.10))), 0, 0, 360, 1.0, -1)
+        k_lip = max(9, (min(fh, fw) // 10) | 1)
+        lip_mask = cv2.GaussianBlur(lip_mask, (k_lip, k_lip), 0)[..., None]
+        base = sharp_full.astype(np.float32) * lip_mask + up.astype(np.float32) * (1.0 - lip_mask)
 
-        blended = sharp.astype(np.float32) * mask + roi.astype(np.float32) * (1.0 - mask)
+        # Spatially-varying smooth illumination/color match with surrounding skin (fast low-freq pyramid)
+        roi_f = roi.astype(np.float32)
+        ds_w, ds_h = max(8, min(48, fw // 6)), max(8, min(48, fh // 6))
+        roi_s = cv2.GaussianBlur(cv2.resize(roi_f, (ds_w, ds_h), interpolation=cv2.INTER_AREA), (9, 9), 0)
+        base_s = cv2.GaussianBlur(cv2.resize(base, (ds_w, ds_h), interpolation=cv2.INTER_AREA), (9, 9), 0)
+        roi_low = cv2.resize(roi_s, (fw, fh), interpolation=cv2.INTER_LINEAR)
+        base_low = cv2.resize(base_s, (fw, fh), interpolation=cv2.INTER_LINEAR)
+        col_w = 0.82 - 0.37 * lip_mask
+        matched = np.clip(base + col_w * (roi_low - base_low), 0.0, 255.0)
+
+        # Sử dụng blend_masks.npz đã tính sẵn nếu có, fallback elip mượt
+        if (
+            self.blend_masks is not None
+            and frame_idx is not None
+            and 0 <= frame_idx < self.blend_masks.shape[0]
+        ):
+            m256 = self.blend_masks[frame_idx]
+            mask = cv2.resize(m256, (fw, fh), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255.0
+            mask = mask[..., None]
+        else:
+            mask = np.zeros((fh, fw), dtype=np.float32)
+            ax, ay = max(4, int(fw * 0.28)), max(4, int(fh * 0.175))
+            cv2.ellipse(mask, (cx, cy), (ax, ay), 0, 0, 360, 1.0, -1)
+            mask[:int(fh * 0.56), :] = 0.0
+            k_m = max(13, (min(fh, fw) // 7) | 1)
+            mask = cv2.GaussianBlur(mask, (k_m, k_m), 0)[..., None]
+
+        if alpha < 0.999:
+            mask = mask * alpha
+
+        blended = matched * mask + roi_f * (1.0 - mask)
         frame[y1:y2, x1:x2] = np.clip(blended, 0, 255).astype(np.uint8)
         return frame
 
@@ -200,6 +291,9 @@ class BaseAvatar(ABC):
             roi = frame[my1:my2, mx1:mx2]
             frame[my1:my2 + shift, mx1:mx2] = cv2.resize(roi, (mx2 - mx1, (my2 - my1) + shift))
         return frame
+
+    def reset_state(self):
+        self.audio_16k[:] = 0.0
 
     def load_model(self):
         pass

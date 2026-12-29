@@ -15,11 +15,12 @@ from utils.audio import extract_ref_wav_from_video
 from utils.logger import get_logger
 from avatars.wav2lip.genavatar import generate_avatar as generate_wav2lip_avatar
 from avatars.ultralight.genavatar import generate_avatar as generate_ultralight_avatar
+from avatars.musetalk.genavatar import generate_avatar as generate_musetalk_avatar
 
 
 logger = get_logger("AvatarRoutes")
 AVATARS_DIR = "data/avatars"
-BUILDABLE_MODELS = {"wav2lip", "ultralight"}
+BUILDABLE_MODELS = {"wav2lip", "ultralight", "musetalk"}
 IMAGE_EXTS = (".jpg", ".jpeg", ".png")
 
 # Theo dõi avatar đang được xử lý để tránh chạy Build trùng.
@@ -88,6 +89,35 @@ async def handle_list_avatars(request: web.Request) -> web.Response:
         })
 
     return web.json_response({"avatars": result})
+
+
+def _register_avatar_voice(avatar_id: str, ref_wav_path: str):
+    """Cập nhật data/avatar_voices.json để avatar mới mặc định clone giọng từ ref.wav."""
+    import json
+
+    voices_path = os.path.join("data", "avatar_voices.json")
+    data = {}
+    if os.path.isfile(voices_path):
+        try:
+            with open(voices_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = {}
+    existing = data.get(avatar_id, {}) if isinstance(data.get(avatar_id), dict) else {}
+    ref_rel = ref_wav_path.replace("\\", "/")
+    data[avatar_id] = {
+        "engine": "xtts",
+        "ref_wav": ref_rel,
+        "vi": ref_rel,
+        "en": ref_rel,
+        "zh": ref_rel,
+        "fallback_vi": existing.get("fallback_vi") or "vi-VN-HoaiMyNeural",
+        "fallback_en": existing.get("fallback_en") or "en-US-JennyNeural",
+        "fallback_zh": existing.get("fallback_zh") or "zh-CN-XiaoxiaoNeural",
+    }
+    os.makedirs(os.path.dirname(voices_path) or ".", exist_ok=True)
+    with open(voices_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
 
 async def handle_upload_avatar(request: web.Request) -> web.Response:
@@ -177,7 +207,15 @@ async def handle_upload_avatar(request: web.Request) -> web.Response:
         extract_ref_wav_from_video,
         saved_path,
         ref_wav_path,
+        24000,
+        6.0,
+        12.0,
     )
+    if extracted_ref:
+        try:
+            _register_avatar_voice(avatar_id, ref_wav_path)
+        except Exception as exc:
+            logger.warning(f"Không cập nhật được avatar_voices.json cho '{avatar_id}': {exc}")
 
     logger.info(
         f"Đã tạo nhân vật '{avatar_id}' "
@@ -249,7 +287,7 @@ async def handle_build_avatar(request: web.Request) -> web.Response:
             {
                 "error": (
                     f"Avatar đang sử dụng model '{model}'. "
-                    "Chức năng Build hiện hỗ trợ Wav2Lip và Ultralight."
+                    "Chức năng Build hiện hỗ trợ Wav2Lip, Ultralight và MuseTalk."
                 )
             },
             status=400,
@@ -274,6 +312,14 @@ async def handle_build_avatar(request: web.Request) -> web.Response:
                     avatar_id,
                     img_size,
                 )
+            elif model == "musetalk":
+                result = await run_in_thread(
+                    generate_musetalk_avatar,
+                    video_path,
+                    avatar_id,
+                    AVATARS_DIR,
+                    25,
+                )
             else:
                 result = await run_in_thread(
                     generate_wav2lip_avatar,
@@ -283,11 +329,19 @@ async def handle_build_avatar(request: web.Request) -> web.Response:
 
             ref_wav_path = os.path.join(target_dir, "ref.wav")
             if not os.path.isfile(ref_wav_path):
-                await run_in_thread(
+                extracted = await run_in_thread(
                     extract_ref_wav_from_video,
                     video_path,
                     ref_wav_path,
+                    24000,
+                    6.0,
+                    12.0,
                 )
+                if extracted:
+                    try:
+                        _register_avatar_voice(avatar_id, ref_wav_path)
+                    except Exception:
+                        pass
 
             logger.info(
                 f"Hoàn tất tạo avatar '{avatar_id}' ({model}): "
@@ -372,7 +426,14 @@ async def handle_avatar_ref_audio(request: web.Request) -> web.Response:
     video_path = os.path.join(target_dir, "source.mp4")
 
     if not os.path.isfile(ref_wav_path) and os.path.isfile(video_path):
-        await run_in_thread(extract_ref_wav_from_video, video_path, ref_wav_path)
+        extracted = await run_in_thread(
+            extract_ref_wav_from_video, video_path, ref_wav_path, 24000, 6.0, 12.0
+        )
+        if extracted:
+            try:
+                _register_avatar_voice(avatar_id, ref_wav_path)
+            except Exception:
+                pass
 
     if not os.path.isfile(ref_wav_path):
         return web.json_response(

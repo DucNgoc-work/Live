@@ -94,14 +94,18 @@ def generate_avatar(
     avatar_id: str = "ultralight_avatar1",
     img_size: int = 168,
     checkpoint: str = "",
+    fps: int = 25,
 ):
     """
-    Tạo dữ liệu avatar cho mô hình Ultralight từ video nguồn:
-    - frames/*.jpg (khung hình gốc dùng cho BaseAvatar & preview)
+    Tạo dữ liệu avatar cho mô hình Ultralight chuẩn 25 FPS từ video nguồn:
+    - frames/*.jpg (khung hình gốc sạch chuẩn 25 FPS)
     - face_imgs/*.jpg (khung mặt cắt chuẩn Ultralight, mặc định 168x168)
     - coords.json (tọa độ [x, y, w, h] cho BaseAvatar/UltralightAvatar)
     - coords.pkl (tọa độ (xmin, ymin, xmax, ymax) tương thích chuẩn Ultralight)
+    - blend_masks.npz (mặt nạ hòa trộn mượt vùng miệng/cằm)
+    - latents.pt (FP16 MuseTalk VAE latents nếu có models/sd-vae-ft-mse)
     - ultralight.pth (nếu cung cấp đường dẫn checkpoint)
+    - ref.wav (giọng gốc sạch mono 24kHz, 6-12s)
 
     Dữ liệu cũ chỉ được thay thế sau khi xử lý video thành công.
     """
@@ -122,45 +126,49 @@ def generate_avatar(
     temp_faces = os.path.join(avatar_dir, f".face_imgs_build_{token}")
     temp_coords_json = os.path.join(avatar_dir, f".coords_build_{token}.json")
     temp_coords_pkl = os.path.join(avatar_dir, f".coords_build_{token}.pkl")
+    temp_masks = os.path.join(avatar_dir, f".masks_build_{token}.npz")
+    temp_latents = os.path.join(avatar_dir, f".latents_build_{token}.pt")
 
     frames_dir = os.path.join(avatar_dir, "frames")
     face_imgs_dir = os.path.join(avatar_dir, "face_imgs")
     coords_json_path = os.path.join(avatar_dir, "coords.json")
     coords_pkl_path = os.path.join(avatar_dir, "coords.pkl")
+    masks_path = os.path.join(avatar_dir, "blend_masks.npz")
+    latents_path = os.path.join(avatar_dir, "latents.pt")
 
     old_frames = os.path.join(avatar_dir, f".frames_previous_{token}")
     old_faces = os.path.join(avatar_dir, f".face_imgs_previous_{token}")
     old_coords_json = os.path.join(avatar_dir, f".coords_previous_{token}.json")
     old_coords_pkl = os.path.join(avatar_dir, f".coords_previous_{token}.pkl")
+    old_masks = os.path.join(avatar_dir, f".masks_previous_{token}.npz")
+    old_latents = os.path.join(avatar_dir, f".latents_previous_{token}.pt")
 
-    cap = None
     backups = []
     installed = []
 
     try:
-        os.makedirs(temp_frames)
-        os.makedirs(temp_faces)
+        from utils.avatar_prep import (
+            extract_video_frames_25fps,
+            generate_blend_masks,
+            precompute_musetalk_latents,
+            update_preview_jpg,
+        )
 
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            raise FileNotFoundError(f"Không mở được video: {video_path}")
+        frame_paths = extract_video_frames_25fps(video_path, temp_frames, fps=fps)
+        if not frame_paths:
+            raise ValueError("Video không có khung hình hợp lệ.")
 
+        os.makedirs(temp_faces, exist_ok=True)
         landmark = _try_init_landmark()
         cascade = _try_init_haar()
 
         coords_xywh = []
         coords_xyxy = []
         last_box = None
-        idx = 0
-
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
-
-            frame_path = os.path.join(temp_frames, f"{idx:05d}.jpg")
-            if not cv2.imwrite(frame_path, frame):
-                raise IOError(f"Không ghi được khung hình: {frame_path}")
+        for idx, frame_path in enumerate(frame_paths):
+            frame = cv2.imread(frame_path)
+            if frame is None:
+                raise IOError(f"Không đọc được khung hình: {frame_path}")
 
             box = _detect_face_box(frame, frame_path, landmark, cascade, last_box)
             last_box = box
@@ -180,13 +188,8 @@ def generate_avatar(
 
             coords_xywh.append([x, y, w, h])
             coords_xyxy.append((x, y, x + w, y + h))
-            idx += 1
 
-        cap.release()
-        cap = None
-
-        if idx == 0:
-            raise ValueError("Video không có khung hình hợp lệ.")
+        idx = len(frame_paths)
 
         with open(temp_coords_json, "w", encoding="utf-8") as f:
             json.dump(coords_xywh, f)
@@ -194,12 +197,19 @@ def generate_avatar(
         with open(temp_coords_pkl, "wb") as f:
             pickle.dump(coords_xyxy, f)
 
+        masks_ok = generate_blend_masks(frame_paths, coords_xywh, temp_masks, use_face_parsing=True)
+        latents_ok = precompute_musetalk_latents(frame_paths, coords_xywh, temp_latents, fps=fps)
+
         swap_items = [
             (temp_frames, frames_dir, old_frames, True),
             (temp_faces, face_imgs_dir, old_faces, True),
             (temp_coords_json, coords_json_path, old_coords_json, False),
             (temp_coords_pkl, coords_pkl_path, old_coords_pkl, False),
         ]
+        if masks_ok and os.path.isfile(temp_masks):
+            swap_items.append((temp_masks, masks_path, old_masks, False))
+        if latents_ok and os.path.isfile(temp_latents):
+            swap_items.append((temp_latents, latents_path, old_latents, False))
 
         for _, target_path, backup_path, is_dir in swap_items:
             exists = os.path.isdir(target_path) if is_dir else os.path.isfile(target_path)
@@ -229,24 +239,40 @@ def generate_avatar(
             elif not is_dir and os.path.isfile(backup_path):
                 os.remove(backup_path)
 
+        final_frames = [os.path.join(frames_dir, os.path.basename(p)) for p in frame_paths]
+        update_preview_jpg(final_frames, os.path.join(avatar_dir, "preview.jpg"))
+
         if checkpoint and os.path.isfile(checkpoint):
             pth_path = os.path.join(avatar_dir, "ultralight.pth")
             shutil.copy2(checkpoint, pth_path)
 
+        ref_wav_path = os.path.join(avatar_dir, "ref.wav")
+        ref_ok = False
+        try:
+            from utils.audio import extract_ref_wav_from_video
+
+            ref_ok = extract_ref_wav_from_video(video_path, ref_wav_path, sample_rate=24000, min_sec=6.0, max_sec=12.0)
+        except Exception as exc:
+            print(f"Cảnh báo tách ref.wav cho '{avatar_id}': {exc}")
+
         print(
-            f"Hoàn tất tạo avatar Ultralight '{avatar_id}': "
-            f"{idx} khung hình -> {frames_dir}"
+            f"Hoàn tất tạo avatar Ultralight '{avatar_id}' ({fps} FPS): "
+            f"{idx} khung hình -> {frames_dir} (masks={masks_ok}, latents={latents_ok}, ref.wav={ref_ok})"
         )
 
         return {
             "avatar_id": avatar_id,
             "model": "ultralight",
+            "fps": int(fps),
             "frames": idx,
             "frames_dir": frames_dir,
             "face_imgs_dir": face_imgs_dir,
             "coords_path": coords_json_path,
             "coords_pkl_path": coords_pkl_path,
+            "blend_masks_path": masks_path if masks_ok else "",
+            "latents_path": latents_path if latents_ok else "",
             "img_size": target_size,
+            "ref_wav": ref_wav_path if ref_ok or os.path.isfile(ref_wav_path) else "",
         }
 
     except Exception:
@@ -257,12 +283,10 @@ def generate_avatar(
         raise
 
     finally:
-        if cap is not None:
-            cap.release()
         for temp_dir in (temp_frames, temp_faces):
             if os.path.isdir(temp_dir):
                 shutil.rmtree(temp_dir, ignore_errors=True)
-        for temp_file in (temp_coords_json, temp_coords_pkl):
+        for temp_file in (temp_coords_json, temp_coords_pkl, temp_masks, temp_latents):
             if os.path.isfile(temp_file):
                 os.remove(temp_file)
 

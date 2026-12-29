@@ -59,13 +59,14 @@ class UltralightAvatar(BaseAvatar):
             self.model = None
 
     @torch.no_grad()
-    def get_frame(self, audio_chunk: np.ndarray | None = None) -> np.ndarray:
+    def get_frame(self, audio_chunk: np.ndarray | None = None, force_lip: bool = False) -> np.ndarray:
         idx, frame = self.next_base_frame()
         rms = self.update_audio_48k(audio_chunk)
 
         if self.model is None or self.audio_feat is None:
             return self._audio_reactive_mouth(frame, idx, rms)
-        if rms < 0.005:
+        if audio_chunk is None or (not force_lip and rms < 0.008):
+            self.audio_16k[:] = 0.0
             return frame
 
         try:
@@ -78,7 +79,7 @@ class UltralightAvatar(BaseAvatar):
             if feat.ndim != 2 or feat.shape[0] == 0:
                 return self._audio_reactive_mouth(frame, idx, rms)
 
-            win = feat[-16:]
+            win = feat[7:23] if feat.shape[0] >= 23 else feat[-16:]
             if win.shape[0] < 16:
                 win = np.pad(win, ((16 - win.shape[0], 0), (0, 0)))
             if win.size != 16 * 32 * 32:

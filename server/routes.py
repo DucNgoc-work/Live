@@ -104,6 +104,15 @@ async def _synthesize_edge_mp3(text: str, avatar_id: str = "", voice: str = "", 
     explicit_edge_voice = voice if (voice and "Neural" in voice) else ""
     segments = split_text_by_lang(text) or [(lang if lang in VOICE_MAP else "vi", text)]
 
+    def _pick_avatar_edge_voice(target_lang: str) -> str:
+        fb = avatar_voices.get(f"fallback_{target_lang}", "")
+        if fb and "Neural" in str(fb):
+            return str(fb)
+        val = avatar_voices.get(target_lang, "")
+        if val and "Neural" in str(val):
+            return str(val)
+        return ""
+
     async def _run(force_voice: str = "") -> bytes:
         buf = bytearray()
         for seg_lang, seg_txt in segments:
@@ -113,7 +122,7 @@ async def _synthesize_edge_mp3(text: str, avatar_id: str = "", voice: str = "", 
             use_voice = (
                 force_voice
                 or (explicit_edge_voice if (explicit_edge_voice and len(segments) == 1) else "")
-                or avatar_voices.get(target_lang)
+                or _pick_avatar_edge_voice(target_lang)
                 or get_voice_for_text(seg_txt, target_lang)
             )
             comm = edge_tts.Communicate(seg_txt, use_voice)
@@ -161,64 +170,72 @@ async def _synthesize_for_avatar(
     lang: str = "auto",
 ) -> tuple[bytes, str, str]:
     """
-    Tổng hợp giọng nói ưu tiên giọng nhân vật (XTTS_URL / SOVITS_URL + ref.wav),
-    có bộ nhớ đệm RAM + ổ đĩa data/tts_cache/ cho kịch bản Livestream 24/7
-    và tự dự phòng EdgeTTS -> Google TTS để không bao giờ ngắt sóng.
+    Tổng hợp giọng nói mặc định CLONE từ chính ref.wav của nhân vật trên GPU (VieNeu-TTS / XTTS_URL / SOVITS_URL).
+    Không tự fallback sang EdgeTTS nếu tệp ref.wav tồn tại; chỉ dùng EdgeTTS khi nhân vật không có ref.wav.
     Trả về: (audio_bytes, content_type, engine_used)
     """
     ref_wav = _resolve_avatar_ref_wav(avatar_id, voice)
     xtts_url = os.getenv("XTTS_URL", "").strip()
     sovits_url = os.getenv("SOVITS_URL", "").strip()
-    cache_key = (avatar_id, voice, lang, text, xtts_url, sovits_url)
+    ref_sig = ""
+    if ref_wav and os.path.isfile(ref_wav):
+        st = os.stat(ref_wav)
+        ref_sig = f"{os.path.abspath(ref_wav)}|{int(st.st_mtime)}|{int(st.st_size)}"
+    cache_key = (avatar_id, ref_sig or voice, lang, text, xtts_url, sovits_url)
     cached = _TTS_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
-    # Kiểm tra cache ổ đĩa (tốc độ <2ms khi lặp lại sau khi khởi động lại server)
-    for ext, ctype, eng in (("wav", "audio/wav", "xtts"), ("mp3", "audio/mpeg", "edge")):
-        dp = _tts_disk_cache_path(cache_key, ext)
-        if os.path.isfile(dp) and os.path.getsize(dp) > 256:
-            with open(dp, "rb") as f:
+    # Nếu nhân vật có ref.wav -> bắt buộc dùng giọng clone (không âm thầm rơi về EdgeTTS)
+    if ref_wav and os.path.isfile(ref_wav):
+        dp_wav = _tts_disk_cache_path(cache_key, "wav")
+        if os.path.isfile(dp_wav) and os.path.getsize(dp_wav) > 256:
+            with open(dp_wav, "rb") as f:
                 raw = f.read()
-            res = (raw, ctype, eng)
+            eng = "sovits" if sovits_url else "xtts"
+            res = (raw, "audio/wav", eng)
             _TTS_CACHE[cache_key] = res
             return res
 
-    if xtts_url and ref_wav:
-        try:
-            xtts_client = TTS_REGISTRY.get("xtts")(server_url=xtts_url, speaker_wav=ref_wav)
-            wav_bytes = await xtts_client.synthesize_bytes(text, voice=ref_wav)
-            if wav_bytes:
-                res = (wav_bytes, "audio/wav", "xtts")
-                if len(_TTS_CACHE) > 128:
-                    _TTS_CACHE.clear()
-                _TTS_CACHE[cache_key] = res
-                try:
-                    with open(_tts_disk_cache_path(cache_key, "wav"), "wb") as f:
-                        f.write(wav_bytes)
-                except Exception:
-                    pass
-                return res
-        except Exception as exc:
-            logger.warning(f"XTTS ({xtts_url}) lỗi với '{avatar_id}' -> fallback EdgeTTS: {exc}")
-
-    if sovits_url and ref_wav:
-        try:
-            sovits_client = TTS_REGISTRY.get("sovits")(server_url=sovits_url, ref_audio_path=ref_wav)
-            wav_bytes = await sovits_client.synthesize_bytes(text, voice=ref_wav)
-            if wav_bytes:
+        if sovits_url:
+            try:
+                sovits_client = TTS_REGISTRY.get("sovits")(server_url=sovits_url, ref_audio_path=ref_wav)
+                wav_bytes = await sovits_client.synthesize_bytes(text, voice=ref_wav)
+                if not wav_bytes:
+                    raise RuntimeError("SoVITS trả về âm thanh rỗng.")
                 res = (wav_bytes, "audio/wav", "sovits")
-                if len(_TTS_CACHE) > 128:
-                    _TTS_CACHE.clear()
-                _TTS_CACHE[cache_key] = res
-                try:
-                    with open(_tts_disk_cache_path(cache_key, "wav"), "wb") as f:
-                        f.write(wav_bytes)
-                except Exception:
-                    pass
-                return res
-        except Exception as exc:
-            logger.warning(f"SoVITS ({sovits_url}) lỗi với '{avatar_id}' -> fallback EdgeTTS: {exc}")
+            except Exception as exc:
+                logger.error(f"SoVITS ({sovits_url}) lỗi khi clone '{avatar_id}': {exc}")
+                raise RuntimeError(f"Lỗi clone giọng SoVITS cho '{avatar_id}': {exc}") from exc
+        else:
+            try:
+                xtts_client = TTS_REGISTRY.get("xtts")(server_url=xtts_url or None, speaker_wav=ref_wav)
+                wav_bytes = await xtts_client.synthesize_bytes(text, voice=ref_wav)
+                if not wav_bytes:
+                    raise RuntimeError("XTTS/VieNeu trả về âm thanh rỗng.")
+                res = (wav_bytes, "audio/wav", "xtts")
+            except Exception as exc:
+                logger.error(f"Clone giọng từ '{ref_wav}' thất bại cho '{avatar_id}': {exc}")
+                raise RuntimeError(f"Lỗi clone giọng cho '{avatar_id}': {exc}") from exc
+
+        if len(_TTS_CACHE) > 128:
+            _TTS_CACHE.clear()
+        _TTS_CACHE[cache_key] = res
+        try:
+            with open(dp_wav, "wb") as f:
+                f.write(res[0])
+        except Exception:
+            pass
+        return res
+
+    # Chỉ dùng EdgeTTS dự phòng khi nhân vật KHÔNG có tệp ref.wav
+    dp_mp3 = _tts_disk_cache_path(cache_key, "mp3")
+    if os.path.isfile(dp_mp3) and os.path.getsize(dp_mp3) > 256:
+        with open(dp_mp3, "rb") as f:
+            raw = f.read()
+        res = (raw, "audio/mpeg", "edge")
+        _TTS_CACHE[cache_key] = res
+        return res
 
     mp3_bytes = await _synthesize_edge_mp3(text, avatar_id=avatar_id, voice=voice, lang=lang)
     res = (mp3_bytes, "audio/mpeg", "edge")
@@ -227,7 +244,7 @@ async def _synthesize_for_avatar(
             _TTS_CACHE.clear()
         _TTS_CACHE[cache_key] = res
         try:
-            with open(_tts_disk_cache_path(cache_key, "mp3"), "wb") as f:
+            with open(dp_mp3, "wb") as f:
                 f.write(mp3_bytes)
         except Exception:
             pass
@@ -307,11 +324,15 @@ async def human(request):
     avatar_id = (params.get("avatar_id") or session.get("avatar_id") or "").strip()
     voice = (params.get("voice") or session.get("voice") or "").strip()
 
-    audio_bytes, content_type, used_engine = await _synthesize_for_avatar(
-        reply,
-        avatar_id=avatar_id,
-        voice=voice,
-    )
+    try:
+        audio_bytes, content_type, used_engine = await _synthesize_for_avatar(
+            reply,
+            avatar_id=avatar_id,
+            voice=voice,
+        )
+    except Exception as exc:
+        logger.error(f"[{session_id}] Lỗi tổng hợp TTS cho '{avatar_id}': {exc}")
+        return web.json_response({"error": str(exc)}, status=500)
     pcm = decode_bytes_to_pcm16(audio_bytes, target_rate=48000) if audio_bytes else await edge_fallback_engine.synthesize_pcm(reply)
     defer_play = bool(params.get("defer_play", False))
     audio_track = session.get("audio_track")
@@ -1110,6 +1131,8 @@ def _register_extra_routes(app: web.Application):
         "/client.js": "web/client.js",
         "/whep.js": "web/whep.js",
         "/srs.sdk.js": "web/srs.sdk.js",
+        "/live-toggle.js": "web/live-toggle.js",
+        "/lip-sync-guard.js": "web/lip-sync-guard.js",
     }
     for route_path, file_path in extra_pages.items():
         if _Path(file_path).is_file():

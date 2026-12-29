@@ -1,183 +1,262 @@
 import argparse
-import glob
 import json
 import os
-import pickle
 import shutil
+import uuid
+from typing import Callable
 
-import cv2
-import numpy as np
-import torch
-from tqdm import tqdm
+from avatars.wav2lip.genavatar import compute_smooth_coords_for_frames
+from utils.audio import extract_ref_wav_from_video
+from utils.avatar_prep import (
+    extract_video_frames_25fps,
+    generate_blend_masks,
+    precompute_musetalk_latents,
+    update_preview_jpg,
+)
+from utils.logger import get_logger
 
-from avatars.musetalk.utils.preprocessing import get_landmark_and_bbox, read_imgs
-from avatars.musetalk.utils.blending import get_image_prepare_material
-from avatars.musetalk.utils.utils import load_all_model
-
-try:
-    from utils.face_parsing import FaceParsing
-except ModuleNotFoundError:
-    from avatars.musetalk.utils.face_parsing import FaceParsing
-
-
-def video2imgs(vid_path, save_path, ext='.png', cut_frame=10000000):
-    cap = cv2.VideoCapture(vid_path)
-    count = 0
-    while True:
-        if count > cut_frame:
-            break
-        ret, frame = cap.read()
-        if ret:
-            cv2.putText(frame, "LiveTalking", (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.3, (128,128,128), 1)
-            cv2.imwrite(f"{save_path}/{count:08d}.png", frame)
-            count += 1
-        else:
-            break
+logger = get_logger("MuseTalkGenAvatar")
 
 
-def is_video_file(file_path):
-    video_exts = ['.mp4', '.mkv', '.flv', '.avi', '.mov']
-    file_ext = os.path.splitext(file_path)[1].lower()
-    return file_ext in video_exts
+def _valid_avatar_id(avatar_id: str) -> bool:
+    return bool(
+        avatar_id
+        and avatar_id not in (".", "..")
+        and all(ch in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for ch in avatar_id)
+    )
 
 
-def create_dir(dir_path):
-    if not os.path.exists(dir_path):
-        os.makedirs(dir_path)
-
-
-def generate_avatar(video_path, avatar_id, save_path='./data/avatars', bbox_shift=0, extra_margin=10, parsing_mode='jaw', version='v15', progress_callback=None):
+def generate_avatar(
+    video_path: str,
+    avatar_id: str,
+    save_path: str = "data/avatars",
+    fps: int = 25,
+    use_face_parsing: bool = True,
+    progress_callback: Callable[[int], None] | None = None,
+) -> dict:
+    """Chuẩn hóa bóc tách nhân vật cho MuseTalk (và tương thích Wav2Lip/Ultralight):
+    1. Tách khung hình sạch chuẩn 25 FPS (không watermark LiveTalking) -> frames/*.jpg
+    2. Tọa độ khuôn mặt mượt S3FD + Gaussian 9 khung -> coords.json
+    3. Mặt nạ hòa trộn mượt vùng miệng/cằm -> blend_masks.npz
+    4. Tiền tính toán VAE latents FP16 của MuseTalk -> latents.pt
+    5. Tách giọng gốc sạch mono 24kHz (6-12s, afftdn + silenceremove) -> ref.wav
     """
-    生成avatar的核心逻辑
+    if not _valid_avatar_id(avatar_id):
+        raise ValueError(f"Avatar ID không hợp lệ: {avatar_id}")
 
-    Args:
-        video_path: 输入视频路径
-        avatar_id: Avatar ID
-        save_path: 保存根路径
-        bbox_shift: 边界框偏移
-        extra_margin: 额外边距
-        parsing_mode: 解析模式
-        version: 版本
-        progress_callback: 进度回调函数，接收 0-100 的整数
-    """
-    avatar_save_path = os.path.join(save_path, avatar_id)
-    save_full_path = os.path.join(avatar_save_path, 'full_imgs')
-    create_dir(avatar_save_path)
-    create_dir(save_full_path)
-    mask_out_path = os.path.join(avatar_save_path, 'mask')
-    create_dir(mask_out_path)
+    video_path = os.path.abspath(video_path)
+    if not os.path.isfile(video_path):
+        raise FileNotFoundError(f"Không tìm thấy video: {video_path}")
 
-    mask_coords_path = os.path.join(avatar_save_path, 'mask_coords.pkl')
-    coords_path = os.path.join(avatar_save_path, 'coords.pkl')
-    latents_out_path = os.path.join(avatar_save_path, 'latents.pt')
+    avatar_dir = os.path.join(save_path, avatar_id)
+    os.makedirs(avatar_dir, exist_ok=True)
 
-    if progress_callback: progress_callback(5)
+    token = uuid.uuid4().hex
+    temp_frames = os.path.join(avatar_dir, f".frames_build_{token}")
+    temp_coords = os.path.join(avatar_dir, f".coords_build_{token}.json")
+    temp_masks = os.path.join(avatar_dir, f".masks_build_{token}.npz")
+    temp_latents = os.path.join(avatar_dir, f".latents_build_{token}.pt")
 
-    with open(os.path.join(avatar_save_path, 'avator_info.json'), "w") as f:
-        json.dump({
+    frames_dir = os.path.join(avatar_dir, "frames")
+    coords_path = os.path.join(avatar_dir, "coords.json")
+    masks_path = os.path.join(avatar_dir, "blend_masks.npz")
+    latents_path = os.path.join(avatar_dir, "latents.pt")
+    preview_path = os.path.join(avatar_dir, "preview.jpg")
+    info_path = os.path.join(avatar_dir, "avator_info.json")
+    ref_wav_path = os.path.join(avatar_dir, "ref.wav")
+
+    old_frames = os.path.join(avatar_dir, f".frames_prev_{token}")
+    old_coords = os.path.join(avatar_dir, f".coords_prev_{token}.json")
+    old_masks = os.path.join(avatar_dir, f".masks_prev_{token}.npz")
+    old_latents = os.path.join(avatar_dir, f".latents_prev_{token}.pt")
+
+    backups: list[tuple[str, str, bool]] = []
+    installed: list[tuple[str, bool]] = []
+
+    try:
+        if progress_callback:
+            progress_callback(5)
+
+        # 1. Tách frame sạch chuẩn 25 FPS
+        frame_paths = extract_video_frames_25fps(video_path, temp_frames, fps=fps)
+        n_frames = len(frame_paths)
+        if n_frames == 0:
+            raise ValueError("Video không có khung hình hợp lệ.")
+        if progress_callback:
+            progress_callback(25)
+
+        # 2. Phát hiện & làm mượt coords.json
+        coords = compute_smooth_coords_for_frames(frame_paths, stride=5)
+        with open(temp_coords, "w", encoding="utf-8") as f:
+            json.dump(coords, f)
+        if progress_callback:
+            progress_callback(45)
+
+        # 3. Tạo mask hòa trộn mượt vùng miệng/cằm
+        masks_ok = generate_blend_masks(
+            frame_paths,
+            coords,
+            temp_masks,
+            use_face_parsing=use_face_parsing,
+            progress_callback=(lambda p: progress_callback(45 + int(p * 0.2))) if progress_callback else None,
+        )
+
+        # 4. Tiền xử lý VAE latents FP16 của MuseTalk
+        latents_ok = precompute_musetalk_latents(
+            frame_paths,
+            coords,
+            temp_latents,
+            fps=fps,
+            progress_callback=(lambda p: progress_callback(65 + int(p * 0.25))) if progress_callback else None,
+        )
+
+        # 5. Atomic swap vào thư mục chính
+        swap_items = [
+            (temp_frames, frames_dir, old_frames, True),
+            (temp_coords, coords_path, old_coords, False),
+        ]
+        if masks_ok and os.path.isfile(temp_masks):
+            swap_items.append((temp_masks, masks_path, old_masks, False))
+        if latents_ok and os.path.isfile(temp_latents):
+            swap_items.append((temp_latents, latents_path, old_latents, False))
+
+        for _, target_p, backup_p, is_dir in swap_items:
+            exists = os.path.isdir(target_p) if is_dir else os.path.isfile(target_p)
+            if exists:
+                os.replace(target_p, backup_p)
+                backups.append((target_p, backup_p, is_dir))
+
+        try:
+            for temp_p, target_p, _, is_dir in swap_items:
+                os.replace(temp_p, target_p)
+                installed.append((target_p, is_dir))
+        except Exception:
+            for target_p, is_dir in reversed(installed):
+                if is_dir and os.path.isdir(target_p):
+                    shutil.rmtree(target_p, ignore_errors=True)
+                elif not is_dir and os.path.isfile(target_p):
+                    os.remove(target_p)
+            for target_p, backup_p, is_dir in backups:
+                exists = os.path.isdir(backup_p) if is_dir else os.path.isfile(backup_p)
+                if exists and not os.path.exists(target_p):
+                    os.replace(backup_p, target_p)
+            raise
+
+        for _, backup_p, is_dir in backups:
+            if is_dir and os.path.isdir(backup_p):
+                shutil.rmtree(backup_p, ignore_errors=True)
+            elif not is_dir and os.path.isfile(backup_p):
+                os.remove(backup_p)
+
+        final_frames = [
+            os.path.join(frames_dir, os.path.basename(p)) for p in frame_paths
+        ]
+        update_preview_jpg(final_frames, preview_path)
+
+        with open(info_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "avatar_id": avatar_id,
+                    "video_path": video_path,
+                    "fps": int(fps),
+                    "num_frames": n_frames,
+                    "has_blend_masks": masks_ok,
+                    "has_musetalk_latents": latents_ok,
+                },
+                f,
+                ensure_ascii=False,
+                indent=2,
+            )
+
+        if progress_callback:
+            progress_callback(92)
+
+        # 6. Tách giọng gốc sạch ref.wav (mono 24kHz, 6-12s) + cập nhật avatar_voices.json
+        ref_ok = False
+        try:
+            ref_ok = extract_ref_wav_from_video(
+                video_path,
+                ref_wav_path,
+                sample_rate=24000,
+                min_sec=6.0,
+                max_sec=12.0,
+            )
+            if ref_ok and os.path.isfile(ref_wav_path):
+                from extract_ref_voices import update_voice_entry
+
+                rel_ref = os.path.relpath(ref_wav_path).replace("\\", "/")
+                update_voice_entry(avatar_id, rel_ref)
+        except Exception as exc:
+            logger.warning(f"Cảnh báo tách ref.wav cho '{avatar_id}': {exc}")
+
+        if progress_callback:
+            progress_callback(100)
+
+        msg = (
+            f"Hoàn tất bóc tách '{avatar_id}': {n_frames} frames @ {fps} FPS | "
+            f"blend_masks={masks_ok} | latents_fp16={latents_ok} | ref.wav={ref_ok}"
+        )
+        print(msg)
+        logger.info(msg)
+        return {
             "avatar_id": avatar_id,
-            "video_path": video_path,
-            "bbox_shift": bbox_shift
-        }, f)
+            "model": "musetalk",
+            "fps": int(fps),
+            "frames": n_frames,
+            "frames_dir": frames_dir,
+            "coords_path": coords_path,
+            "blend_masks_path": masks_path if masks_ok else "",
+            "latents_path": latents_path if latents_ok else "",
+            "ref_wav": ref_wav_path if (ref_ok or os.path.isfile(ref_wav_path)) else "",
+        }
+    finally:
+        if os.path.isdir(temp_frames):
+            shutil.rmtree(temp_frames, ignore_errors=True)
+        for tf in (temp_coords, temp_masks, temp_latents):
+            if os.path.isfile(tf):
+                try:
+                    os.remove(tf)
+                except Exception:
+                    pass
 
-    if os.path.isfile(video_path):
-        if is_video_file(video_path):
-            video2imgs(video_path, save_full_path, ext='png')
-        else:
-            shutil.copyfile(video_path, f"{save_full_path}/{os.path.basename(video_path)}")
-    else:
-        files = os.listdir(video_path)
-        files.sort()
-        files = [file for file in files if file.split(".")[-1] == "png"]
-        for filename in files:
-            shutil.copyfile(f"{video_path}/{filename}", f"{save_full_path}/{filename}")
 
-    if progress_callback: progress_callback(20)
-
-    input_img_list = sorted(glob.glob(os.path.join(save_full_path, '*.[jpJP][pnPN]*[gG]')))
-    print("extracting landmarks...")
-    coord_list, frame_list = get_landmark_and_bbox(input_img_list, bbox_shift)
-
-    if progress_callback: progress_callback(50)
-
-    input_latent_list = []
-    idx = -1
-    coord_placeholder = (0.0, 0.0, 0.0, 0.0)
-
-    device = torch.device(f"cuda" if torch.cuda.is_available() else "cpu")
-    vae_local, unet_local, pe_local = load_all_model(device=device)
-    vae_local.vae = vae_local.vae.half().to(device)
-
-    if version == "v15":
-        fp_local = FaceParsing(left_cheek_width=90, right_cheek_width=90)
-    else:
-        fp_local = FaceParsing()
-
-    for bbox, frame in zip(coord_list, frame_list):
-        idx = idx + 1
-        if bbox == coord_placeholder:
-            continue
-        x1, y1, x2, y2 = bbox
-        if version == "v15":
-            y2 = y2 + extra_margin
-            y2 = min(y2, frame.shape[0])
-            coord_list[idx] = [x1, y1, x2, y2]
-        crop_frame = frame[y1:y2, x1:x2]
-        resized_crop_frame = cv2.resize(crop_frame, (256, 256), interpolation=cv2.INTER_LANCZOS4)
-        latents = vae_local.get_latents_for_unet(resized_crop_frame)
-        input_latent_list.append(latents)
-
-        if progress_callback:
-            progress = 50 + int((idx + 1) / len(frame_list) * 25)
-            progress_callback(progress)
-
-    mask_coords_list_cycle = []
-    mask_list_cycle = []
-    for i, frame in enumerate(frame_list):
-        cv2.imwrite(f"{save_full_path}/{str(i).zfill(8)}.png", frame)
-
-        x1, y1, x2, y2 = coord_list[i]
-        mode = parsing_mode if version == "v15" else "raw"
-        mask, crop_box = get_image_prepare_material(frame, [x1, y1, x2, y2], fp=fp_local, mode=mode)
-        cv2.imwrite(f"{mask_out_path}/{str(i).zfill(8)}.png", mask)
-
-        mask_coords_list_cycle += [crop_box]
-        mask_list_cycle.append(mask)
-
-        if progress_callback:
-            progress = 75 + int((i + 1) / len(frame_list) * 20)
-            progress_callback(progress)
-
-    with open(mask_coords_path, 'wb') as f:
-        pickle.dump(mask_coords_list_cycle, f)
-
-    with open(coords_path, 'wb') as f:
-        pickle.dump(coord_list, f)
-    torch.save(input_latent_list, os.path.join(latents_out_path))
-
-    if progress_callback: progress_callback(100)
-    print("Avatar 生成完成！")
-
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--file", type=str, default=r'D:\ok\00000000.png')
-    parser.add_argument("--avatar_id", type=str, default='musetalk_avatar1')
-    parser.add_argument('--save_path', default='data/avatars', type=str)
-    parser.add_argument("--version", type=str, default="v15", choices=["v1", "v15"], help="Version of MuseTalk: v1 or v15")
-    parser.add_argument("--gpu_id", type=int, default=0, help="GPU ID to use")
-    parser.add_argument("--left_cheek_width", type=int, default=90, help="Width of left cheek region")
-    parser.add_argument("--right_cheek_width", type=int, default=90, help="Width of right cheek region")
-    parser.add_argument("--bbox_shift", type=int, default=0, help="Bounding box shift value")
-    parser.add_argument("--extra_margin", type=int, default=10, help="Extra margin for face cropping")
-    parser.add_argument("--parsing_mode", default='jaw', help="Face blending parsing mode")
+def main():
+    parser = argparse.ArgumentParser(
+        description="Bóc tách nhân vật chuẩn 25 FPS (frames, coords.json, blend_masks.npz, FP16 latents.pt, ref.wav)"
+    )
+    parser.add_argument("--video_path", "--file", dest="video_path", type=str, default="")
+    parser.add_argument("--avatar_id", type=str, default="chinh")
+    parser.add_argument("--save_path", type=str, default="data/avatars")
+    parser.add_argument("--fps", type=int, default=25)
+    parser.add_argument("--no-face-parsing", action="store_true")
+    parser.add_argument("--all", action="store_true", help="Bóc tách tất cả nhân vật có source.mp4")
     args = parser.parse_args()
 
+    if args.all:
+        if not os.path.isdir(args.save_path):
+            raise FileNotFoundError(f"Không tìm thấy thư mục {args.save_path}")
+        for aid in sorted(os.listdir(args.save_path)):
+            vid = os.path.join(args.save_path, aid, "source.mp4")
+            if os.path.isfile(vid):
+                print(f"\n=== Đang xử lý nhân vật: {aid} ===")
+                generate_avatar(
+                    video_path=vid,
+                    avatar_id=aid,
+                    save_path=args.save_path,
+                    fps=args.fps,
+                    use_face_parsing=not args.no_face_parsing,
+                )
+        return
+
+    vid = args.video_path or os.path.join(args.save_path, args.avatar_id, "source.mp4")
     generate_avatar(
-        video_path=args.file,
+        video_path=vid,
         avatar_id=args.avatar_id,
         save_path=args.save_path,
-        bbox_shift=args.bbox_shift,
-        extra_margin=args.extra_margin,
-        parsing_mode=args.parsing_mode,
-        version=args.version
+        fps=args.fps,
+        use_face_parsing=not args.no_face_parsing,
     )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,70 @@
 import io
 import os
+import shutil
+import subprocess
 import wave
 import numpy as np
+
+
+def _resolve_ffmpeg_exe() -> str | None:
+    """Tìm ffmpeg trong PATH hoặc gói imageio-ffmpeg cài sẵn trong venv."""
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and os.path.isfile(exe):
+            return exe
+    except Exception:
+        pass
+    return None
+
+
+def trim_silence_pcm(
+    pcm: np.ndarray,
+    sample_rate: int = 48000,
+    threshold_db: float = -38.0,
+    pad_ms: int = 40,
+) -> np.ndarray:
+    """Cắt bỏ khoảng lặng thừa ở đầu/cuối mảng PCM int16 để audio & khẩu hình bắt đầu/kết thúc chuẩn xác."""
+    arr = np.asarray(pcm, dtype=np.int16).reshape(-1)
+    if arr.size == 0 or sample_rate <= 0:
+        return arr
+    hop = max(1, int(sample_rate * 0.01))  # 10ms hop
+    n_hops = arr.size // hop
+    if n_hops < 2:
+        return arr
+    frames = arr[: n_hops * hop].reshape(n_hops, hop).astype(np.float32) / 32768.0
+    rms = np.sqrt(np.mean(frames ** 2, axis=1))
+    thr = 10.0 ** (float(threshold_db) / 20.0)
+    active = np.nonzero(rms >= thr)[0]
+    if active.size == 0:
+        return arr
+    pad_samples = int(sample_rate * max(0, pad_ms) / 1000.0)
+    start = max(0, int(active[0] * hop) - pad_samples)
+    end = min(arr.size, int((active[-1] + 1) * hop) + pad_samples)
+    return arr[start:end].copy()
+
+
+def split_pcm_to_video_chunks(
+    pcm_48k: np.ndarray,
+    fps: int = 25,
+    sample_rate: int = 48000,
+) -> list[np.ndarray]:
+    """Chia mảng PCM mono thành các chunk khớp đúng FPS video (mặc định 25 FPS = 1920 mẫu = 40ms/khung)."""
+    arr = np.asarray(pcm_48k, dtype=np.int16).reshape(-1)
+    if arr.size == 0:
+        return []
+    chunk_size = max(1, int(round(sample_rate / float(max(1, fps)))))
+    chunks = []
+    for i in range(0, arr.size, chunk_size):
+        chunk = arr[i : i + chunk_size]
+        if chunk.size < chunk_size:
+            chunk = np.pad(chunk, (0, chunk_size - chunk.size))
+        chunks.append(chunk)
+    return chunks
 
 
 def load_wav_pcm16(path: str) -> tuple[np.ndarray, int]:
@@ -117,16 +180,130 @@ def decode_bytes_to_pcm16(data: bytes, target_rate: int = 48000) -> np.ndarray:
         return np.zeros(0, dtype=np.int16)
 
 
+def _wav_duration_sec(path: str) -> float:
+    try:
+        with wave.open(path, "rb") as wf:
+            sr = wf.getframerate()
+            return wf.getnframes() / float(sr) if sr > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
+def _run_ffmpeg_extract(ffmpeg_exe: str, video_path: str, out_wav: str, sample_rate: int, max_sec: float, af: str) -> bool:
+    cmd = [
+        ffmpeg_exe, "-y", "-v", "error",
+        "-i", video_path,
+        "-vn",
+        "-af", af,
+        "-ac", "1",
+        "-ar", str(int(sample_rate)),
+        "-sample_fmt", "s16",
+        "-t", f"{float(max_sec):.2f}",
+        out_wav,
+    ]
+    proc = subprocess.run(cmd, capture_output=True)
+    return proc.returncode == 0 and os.path.isfile(out_wav) and os.path.getsize(out_wav) > 256
+
+
+def sanitize_pcm16_for_webrtc(
+    pcm: np.ndarray,
+    sample_rate: int = 48000,
+    target_peak: float = 0.88,
+    fade_ms: float = 5.0,
+) -> np.ndarray:
+    """Làm sạch mảng PCM mono int16 trước khi đưa vào Opus/WebRTC:
+    - Trừ DC offset
+    - Giới hạn biên độ (mặc định 0.88) để tránh clipping gây tiếng rè
+    - Áp dụng fade-in / fade-out raised-cosine (mặc định 5ms) tránh click/pop."""
+    arr = np.asarray(pcm, dtype=np.int16).reshape(-1)
+    if arr.size == 0:
+        return arr
+    f = arr.astype(np.float32) / 32768.0
+    f = f - float(np.mean(f))
+    peak = float(np.max(np.abs(f)))
+    lim = float(np.clip(target_peak, 0.1, 0.98))
+    if peak > lim:
+        f = f * (lim / peak)
+    fade_n = int(round(max(0.0, float(fade_ms)) * float(sample_rate) / 1000.0))
+    fade_n = min(fade_n, f.size // 4)
+    if fade_n >= 2:
+        t = np.linspace(0.0, np.pi, fade_n, dtype=np.float32)
+        ramp_in = 0.5 * (1.0 - np.cos(t))
+        f[:fade_n] *= ramp_in
+        f[-fade_n:] *= ramp_in[::-1]
+    return np.clip(np.round(f * 32767.0), -32767.0, 32767.0).astype(np.int16)
+
+
 def extract_ref_wav_from_video(
     video_path: str,
     out_wav_path: str,
     sample_rate: int = 24000,
-    max_sec: float = 10.0,
+    min_sec: float = 6.0,
+    max_sec: float = 12.0,
 ) -> bool:
-    """Tách đoạn âm thanh gốc (tối đa max_sec giây) từ video source.mp4 thành ref.wav chuẩn mono."""
+    """Tách giọng gốc sạch (mono, 24kHz/16kHz, 6-12s, lọc nhiễu nhẹ + cắt khoảng lặng) bằng FFmpeg (fallback PyAV)."""
     if not video_path or not os.path.isfile(video_path):
         return False
 
+    os.makedirs(os.path.dirname(out_wav_path) or ".", exist_ok=True)
+    tmp_path = out_wav_path + ".tmp.wav"
+    ffmpeg_exe = _resolve_ffmpeg_exe()
+
+    # 1. Ưu tiên FFmpeg với bộ lọc highpass/lowpass + afftdn nhẹ + silenceremove
+    if ffmpeg_exe:
+        try:
+            af_candidates = [
+                (
+                    "highpass=f=80,lowpass=f=11000,afftdn=nf=-25:tn=1,"
+                    "silenceremove=start_periods=1:start_duration=0.1:start_threshold=-38dB:"
+                    "stop_periods=-1:stop_duration=0.35:stop_threshold=-38dB"
+                ),
+                (
+                    "highpass=f=80,lowpass=f=11000,"
+                    "silenceremove=start_periods=1:start_duration=0.1:start_threshold=-38dB:"
+                    "stop_periods=-1:stop_duration=0.35:stop_threshold=-38dB"
+                ),
+                (
+                    "highpass=f=80,lowpass=f=11000,afftdn=nf=-25:tn=1,"
+                    "silenceremove=start_periods=1:start_duration=0.1:start_threshold=-42dB"
+                ),
+                (
+                    "highpass=f=80,lowpass=f=11000,"
+                    "silenceremove=start_periods=1:start_duration=0.1:start_threshold=-42dB"
+                ),
+            ]
+            best_ok = False
+            best_dur = 0.0
+            for af in af_candidates:
+                ok = _run_ffmpeg_extract(ffmpeg_exe, video_path, tmp_path, sample_rate, max_sec, af)
+                dur = _wav_duration_sec(tmp_path) if ok else 0.0
+                if ok and dur >= min_sec:
+                    best_ok = True
+                    best_dur = dur
+                    break
+                if ok and dur > best_dur:
+                    best_ok = True
+                    best_dur = dur
+            if best_ok and best_dur >= 0.5:
+                audio_f32, sr = load_wav_pcm16(tmp_path)
+                audio_f32 = normalize_audio(audio_f32, target_peak=0.88)
+                pcm_clean = sanitize_pcm16_for_webrtc(
+                    np.clip(audio_f32 * 32767.0, -32767.0, 32767.0).astype(np.int16),
+                    sample_rate=int(sr),
+                    target_peak=0.88,
+                    fade_ms=5.0,
+                )
+                save_wav_pcm16(tmp_path, pcm_clean, sample_rate=int(sr))
+                os.replace(tmp_path, out_wav_path)
+                return True
+        except Exception:
+            if os.path.isfile(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+
+    # 2. Fallback: PyAV + cắt khoảng lặng numpy + normalize
     try:
         import av  # type: ignore
 
@@ -155,18 +332,25 @@ def extract_ref_wav_from_video(
             return False
 
         pcm = np.concatenate(chunks)
+        trimmed = trim_silence_pcm(pcm, sample_rate=int(sample_rate), threshold_db=-38.0, pad_ms=60)
+        if trimmed.size >= int(sample_rate * min_sec):
+            pcm = trimmed
         if max_samples and pcm.size > max_samples:
             pcm = pcm[:max_samples]
-        if pcm.size < int(sample_rate * 0.2):
+        if pcm.size < int(sample_rate * 0.5):
             return False
 
-        audio_f32 = normalize_audio(pcm.astype(np.float32) / 32768.0, target_peak=0.92)
-        tmp_path = out_wav_path + ".tmp.wav"
-        save_wav_pcm16(tmp_path, audio_f32, sample_rate=int(sample_rate))
+        audio_f32 = normalize_audio(pcm.astype(np.float32) / 32768.0, target_peak=0.88)
+        pcm_clean = sanitize_pcm16_for_webrtc(
+            np.clip(audio_f32 * 32767.0, -32767.0, 32767.0).astype(np.int16),
+            sample_rate=int(sample_rate),
+            target_peak=0.88,
+            fade_ms=5.0,
+        )
+        save_wav_pcm16(tmp_path, pcm_clean, sample_rate=int(sample_rate))
         os.replace(tmp_path, out_wav_path)
         return True
     except Exception:
-        tmp_path = out_wav_path + ".tmp.wav"
         if os.path.isfile(tmp_path):
             try:
                 os.remove(tmp_path)

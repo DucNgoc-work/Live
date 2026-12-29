@@ -144,11 +144,14 @@ def compute_smooth_coords_for_frames(frame_paths: list[str], s3fd_pack=None, str
     return _smooth_coords(coords, window=9)
 
 
-def generate_avatar(video_path: str, avatar_id: str = "mai"):
+def generate_avatar(video_path: str, avatar_id: str = "mai", fps: int = 25):
     """
-    Tạo dữ liệu avatar từ video:
-    - frames/*.jpg
+    Tạo dữ liệu avatar từ video chuẩn 25 FPS:
+    - frames/*.jpg (không watermark)
     - coords.json (chuẩn S3FD + lọc mượt chống rung cằm/môi)
+    - blend_masks.npz (mặt nạ hòa trộn mượt vùng miệng/cằm)
+    - latents.pt (FP16 MuseTalk VAE latents nếu có models/sd-vae-ft-mse)
+    - ref.wav (giọng gốc sạch mono 24kHz, 6-12s)
 
     Dữ liệu cũ chỉ được thay thế sau khi xử lý video thành công.
     """
@@ -170,39 +173,32 @@ def generate_avatar(video_path: str, avatar_id: str = "mai"):
     token = uuid.uuid4().hex
     temp_frames = os.path.join(avatar_dir, f".frames_build_{token}")
     temp_coords = os.path.join(avatar_dir, f".coords_build_{token}.json")
+    temp_masks = os.path.join(avatar_dir, f".masks_build_{token}.npz")
+    temp_latents = os.path.join(avatar_dir, f".latents_build_{token}.pt")
 
     frames_dir = os.path.join(avatar_dir, "frames")
     coords_path = os.path.join(avatar_dir, "coords.json")
+    masks_path = os.path.join(avatar_dir, "blend_masks.npz")
+    latents_path = os.path.join(avatar_dir, "latents.pt")
 
     old_frames = os.path.join(avatar_dir, f".frames_previous_{token}")
     old_coords = os.path.join(avatar_dir, f".coords_previous_{token}")
+    old_masks = os.path.join(avatar_dir, f".masks_previous_{token}.npz")
+    old_latents = os.path.join(avatar_dir, f".latents_previous_{token}.pt")
 
-    cap = None
-    frames_backed_up = False
-    coords_backed_up = False
-    new_frames_installed = False
-    new_coords_installed = False
+    backups = []
+    installed = []
 
     try:
-        os.makedirs(temp_frames)
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            raise FileNotFoundError(f"Không mở được video: {video_path}")
+        from utils.avatar_prep import (
+            extract_video_frames_25fps,
+            generate_blend_masks,
+            precompute_musetalk_latents,
+            update_preview_jpg,
+        )
 
-        frame_paths = []
-        idx = 0
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
-            frame_path = os.path.join(temp_frames, f"{idx:05d}.jpg")
-            if not cv2.imwrite(frame_path, frame):
-                raise IOError(f"Không ghi được khung hình: {frame_path}")
-            frame_paths.append(frame_path)
-            idx += 1
-
-        cap.release()
-        cap = None
+        frame_paths = extract_video_frames_25fps(video_path, temp_frames, fps=fps)
+        idx = len(frame_paths)
 
         if idx == 0:
             raise ValueError("Video không có khung hình hợp lệ.")
@@ -212,60 +208,87 @@ def generate_avatar(video_path: str, avatar_id: str = "mai"):
         with open(temp_coords, "w", encoding="utf-8") as f:
             json.dump(coords, f)
 
-        if os.path.isdir(frames_dir):
-            os.replace(frames_dir, old_frames)
-            frames_backed_up = True
+        masks_ok = generate_blend_masks(frame_paths, coords, temp_masks, use_face_parsing=True)
+        latents_ok = precompute_musetalk_latents(frame_paths, coords, temp_latents, fps=fps)
 
-        if os.path.isfile(coords_path):
-            os.replace(coords_path, old_coords)
-            coords_backed_up = True
+        swap_items = [
+            (temp_frames, frames_dir, old_frames, True),
+            (temp_coords, coords_path, old_coords, False),
+        ]
+        if masks_ok and os.path.isfile(temp_masks):
+            swap_items.append((temp_masks, masks_path, old_masks, False))
+        if latents_ok and os.path.isfile(temp_latents):
+            swap_items.append((temp_latents, latents_path, old_latents, False))
+
+        for _, target_p, backup_p, is_dir in swap_items:
+            exists = os.path.isdir(target_p) if is_dir else os.path.isfile(target_p)
+            if exists:
+                os.replace(target_p, backup_p)
+                backups.append((target_p, backup_p, is_dir))
 
         try:
-            os.replace(temp_frames, frames_dir)
-            new_frames_installed = True
-            os.replace(temp_coords, coords_path)
-            new_coords_installed = True
+            for temp_p, target_p, _, is_dir in swap_items:
+                os.replace(temp_p, target_p)
+                installed.append((target_p, is_dir))
         except Exception:
-            if new_frames_installed and os.path.isdir(frames_dir):
-                shutil.rmtree(frames_dir)
-            if frames_backed_up and os.path.isdir(old_frames):
-                os.replace(old_frames, frames_dir)
-            if new_coords_installed and os.path.isfile(coords_path):
-                os.remove(coords_path)
-            if coords_backed_up and os.path.isfile(old_coords):
-                os.replace(old_coords, coords_path)
+            for target_p, is_dir in reversed(installed):
+                if is_dir and os.path.isdir(target_p):
+                    shutil.rmtree(target_p, ignore_errors=True)
+                elif not is_dir and os.path.isfile(target_p):
+                    os.remove(target_p)
+            for target_p, backup_p, is_dir in backups:
+                exists = os.path.isdir(backup_p) if is_dir else os.path.isfile(backup_p)
+                if exists and not os.path.exists(target_p):
+                    os.replace(backup_p, target_p)
             raise
 
-        if os.path.isdir(old_frames):
-            shutil.rmtree(old_frames)
-        if os.path.isfile(old_coords):
-            os.remove(old_coords)
+        for _, backup_p, is_dir in backups:
+            if is_dir and os.path.isdir(backup_p):
+                shutil.rmtree(backup_p, ignore_errors=True)
+            elif not is_dir and os.path.isfile(backup_p):
+                os.remove(backup_p)
 
-        print(f"Hoàn tất tạo avatar '{avatar_id}' (S3FD mượt): {idx} khung hình -> {frames_dir}")
+        final_frames = [os.path.join(frames_dir, os.path.basename(p)) for p in frame_paths]
+        update_preview_jpg(final_frames, os.path.join(avatar_dir, "preview.jpg"))
+
+        ref_wav_path = os.path.join(avatar_dir, "ref.wav")
+        ref_ok = False
+        try:
+            from utils.audio import extract_ref_wav_from_video
+
+            ref_ok = extract_ref_wav_from_video(video_path, ref_wav_path, sample_rate=24000, min_sec=6.0, max_sec=12.0)
+        except Exception as exc:
+            print(f"Cảnh báo tách ref.wav cho '{avatar_id}': {exc}")
+
+        print(
+            f"Hoàn tất tạo avatar '{avatar_id}' (S3FD mượt, {fps} FPS): "
+            f"{idx} khung hình -> {frames_dir} (masks={masks_ok}, latents={latents_ok}, ref.wav={ref_ok})"
+        )
 
         return {
             "avatar_id": avatar_id,
             "frames": idx,
+            "fps": int(fps),
             "frames_dir": frames_dir,
             "coords_path": coords_path,
+            "blend_masks_path": masks_path if masks_ok else "",
+            "latents_path": latents_path if latents_ok else "",
+            "ref_wav": ref_wav_path if ref_ok or os.path.isfile(ref_wav_path) else "",
         }
 
     except Exception:
-        if frames_backed_up and not os.path.exists(frames_dir):
-            if os.path.isdir(old_frames):
-                os.replace(old_frames, frames_dir)
-        if coords_backed_up and not os.path.exists(coords_path):
-            if os.path.isfile(old_coords):
-                os.replace(old_coords, coords_path)
+        for target_p, backup_p, is_dir in backups:
+            exists = os.path.isdir(backup_p) if is_dir else os.path.isfile(backup_p)
+            if exists and not os.path.exists(target_p):
+                os.replace(backup_p, target_p)
         raise
 
     finally:
-        if cap is not None:
-            cap.release()
         if os.path.isdir(temp_frames):
             shutil.rmtree(temp_frames, ignore_errors=True)
-        if os.path.isfile(temp_coords):
-            os.remove(temp_coords)
+        for tf in (temp_coords, temp_masks, temp_latents):
+            if os.path.isfile(tf):
+                os.remove(tf)
 
 
 if __name__ == "__main__":

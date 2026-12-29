@@ -19,3 +19,17 @@ torch>=2.1.0
 torchvision>=0.16.0
 torchaudio>=2.1.0
 pyvirtualcam>=0.11.0
+
+# MuseTalk / Ultralight (GPU)
+diffusers>=0.30.0
+transformers>=4.44.0
+accelerate>=0.33.0
+einops>=0.8.0
+omegaconf>=2.3.0
+huggingface_hub>=0.24.0
+onnxruntime-gpu>=1.18.0
+# Cai PyTorch CUDA: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu126
+
+# Voice Cloning (Vietnamese, local GPU)
+vieneu>=3.9.0
+imageio-ffmpeg>=0.5.0

@@ -20,14 +20,16 @@ avatar:
   fps: 25
   img_size: 96
   batch_size: 16
-  device: "cpu"
+  device: "auto"
+  face_enhance: "auto"       # "auto" (GFPGAN/CodeFormer neu co san tren GPU, mac dinh unsharp), "unsharp", "gfpgan", "codeformer", "off"
+  face_enhance_weight: 0.65
 
 tts:
   engine: "xtts"
   voice: "data/avatars/phuongloan/ref.wav"
   fallback_voices:
     - "vi-VN-NamMinhNeural"
-  sample_rate: 16000
+  sample_rate: 48000
   rate: "+0%"
   pitch: "+0Hz"
   volume: "+0%"
