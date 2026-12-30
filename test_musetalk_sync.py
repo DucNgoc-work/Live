@@ -126,15 +126,15 @@ def _check_whisper_and_ratios(av: MuseTalkAvatar, pcm_48k: np.ndarray, pcm_16k: 
     print(f"raw Whisper audio2feat(full): shape={raw_feat.shape} (50Hz x 5 hidden layers x 384), time={t_raw:.1f}ms")
     print(f"Chú ý: mỗi frame video 25 FPS = 50/25 = 2 feature bước 50Hz; cửa sổ [2,2] lấy 10 bước -> (50, 384)")
 
-    # Kiểm tra extract_whisper_chunks của MuseTalkAvatar (đã pad_lead=1280 mẫu = 80ms)
+    # Kiểm tra extract_audio_chunks của MuseTalkAvatar (đã pad_lead=1280 mẫu = 80ms)
     t0 = time.perf_counter()
-    chunks = av.extract_whisper_chunks(pcm_16k, n_frames)
+    chunks = av.extract_audio_chunks(pcm_16k, n_frames)
     t_ch = (time.perf_counter() - t0) * 1000.0
-    print(f"extract_whisper_chunks(n_frames={n_frames}): len={len(chunks)}, chunk[0].shape={chunks[0].shape}, time={t_ch:.1f}ms")
+    print(f"extract_audio_chunks(n_frames={n_frames}): len={len(chunks)}, chunk[0].shape={chunks[0].shape}, time={t_ch:.1f}ms")
     print(f"Khớp số lượng chunks == n_frames: {len(chunks) == n_frames}")
     print(
         "CẢNH BÁO CODE CŨ: đường get_frame() vẫn cắt cửa sổ ngắn 400ms (không đủ ngữ cảnh cả câu), "
-        "còn extract_whisper_chunks() cắt lát cứng 25s không overlap khi audio > 28s."
+        "còn extract_audio_chunks() cắt lát cứng 25s không overlap khi audio > 28s."
     )
     return chunks, t_ch
 
@@ -206,7 +206,7 @@ async def main():
 
     # Tạo dự đoán im lặng cho khung 0 để làm mốc đo biên độ mở miệng
     sil_16k = np.zeros(16000, dtype=np.float32)
-    sil_chunks = av.extract_whisper_chunks(sil_16k, 1)
+    sil_chunks = av.extract_audio_chunks(sil_16k, 1)
     sil_pred_0 = av.infer_batch_preds([0], sil_chunks[:1])[0]
 
     # Render toàn bộ N khung thật (stride=1, KHÔNG nội suy) qua MuseTalkAvatar

@@ -88,6 +88,11 @@ class FaceEnhancer:
 
         logger.info("FaceEnhancer: chưa có model GFPGAN/CodeFormer trên GPU -> dùng unsharp mask L-channel.")
 
+    def release(self):
+        self._ort_session = None
+        self._gfpganer = None
+        self.backend = "unsharp"
+
     @property
     def is_neural(self) -> bool:
         return self.backend not in ("unsharp", "off", "none")

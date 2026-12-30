@@ -5,6 +5,7 @@ _TTS_CACHE = {}
 
 from server.avatar_preview import register_avatar_preview_routes
 import hashlib
+import ipaddress
 import os
 import time as _time
 import urllib.parse
@@ -15,7 +16,7 @@ from config import CONFIG
 from registry import TTS_REGISTRY
 import tts  # noqa: F401 - đăng ký edge, xtts, sovits
 from llm import LLMClient
-from server.webrtc import handle_offer
+from server.webrtc import handle_offer, ClientGone
 from server.session_manager import session_manager
 from server.admin_db import admin_db
 from server.asr_server import setup_asr_routes
@@ -275,6 +276,15 @@ async def virtualcam_page(request):
     return web.FileResponse("web/virtualcam.html")
 
 
+def _is_local_client(request) -> bool:
+    if request.headers.get("X-Forwarded-For") or request.headers.get("CF-Connecting-IP"):
+        return False  # đi qua proxy/tunnel nên địa chỉ nhìn thấy không phải của trình duyệt
+    try:
+        return ipaddress.ip_address(request.remote or "").is_private
+    except ValueError:
+        return False
+
+
 async def offer(request):
     try:
         params = await request.json()
@@ -285,6 +295,9 @@ async def offer(request):
             model=params.get("model"),
             voice=params.get("voice") or tts_voice,
             session_id=params.get("sessionid"),
+            previous_session_id=params.get("previous_sessionid"),
+            local_client=_is_local_client(request),
+            is_gone=lambda: request.transport is None or request.transport.is_closing(),
         )
         if isinstance(answer, dict):
             sid = (
@@ -296,6 +309,9 @@ async def offer(request):
             )
             answer["sessionid"] = sid
         return web.json_response(answer)
+    except ClientGone:
+        logger.info("Bỏ qua yêu cầu /offer cũ vì trình duyệt đã hủy")
+        return web.json_response({"error": "Yêu cầu đã bị hủy"}, status=409)
     except FileNotFoundError as exc:
         logger.error(f"Thiếu file video avatar: {exc}")
         return web.json_response({"error": str(exc)}, status=404)
@@ -318,6 +334,8 @@ async def human(request):
 
     if params.get("interrupt") and session.get("audio_track"):
         session["audio_track"].clear()
+    # Người dùng ngắt lời / Tắt Live trong lúc đang tạo giọng thì câu này không được phát nữa
+    speech_seq = session.get("speech_seq", 0)
 
     system_prompt = (params.get("system_prompt") or "").strip()
     reply = await llm_client.chat(text, system_prompt=system_prompt) if mode == "chat" else text
@@ -334,6 +352,8 @@ async def human(request):
         logger.error(f"[{session_id}] Lỗi tổng hợp TTS cho '{avatar_id}': {exc}")
         return web.json_response({"error": str(exc)}, status=500)
     pcm = decode_bytes_to_pcm16(audio_bytes, target_rate=48000) if audio_bytes else await edge_fallback_engine.synthesize_pcm(reply)
+    if session.get("speech_seq", 0) != speech_seq:
+        return web.json_response({"status": "interrupted", "sessionid": session_id, "reply": reply})
     defer_play = bool(params.get("defer_play", False))
     audio_track = session.get("audio_track")
     if audio_track is not None and hasattr(audio_track, "put_pcm") and len(pcm):
@@ -372,8 +392,10 @@ async def human(request):
 async def interrupt_talk(request):
     params = await request.json()
     session = session_manager.get(params.get("sessionid"))
-    if session and session.get("audio_track") and hasattr(session["audio_track"], "clear"):
-        session["audio_track"].clear()
+    if session:
+        session["speech_seq"] = session.get("speech_seq", 0) + 1
+        if session.get("audio_track") and hasattr(session["audio_track"], "clear"):
+            session["audio_track"].clear()
     return web.json_response({"status": "interrupted"})
 
 
@@ -553,6 +575,25 @@ async def api_detach_webrtc(request):
     return web.json_response({"status": "ok", "detached": True, "session_alive": session_manager.get(sid) is not None})
 
 
+async def api_session_speech(request):
+    """GET: trạng thái câu nói. POST {action: pause|resume|stop}: điều khiển tiếng và hình cùng lúc."""
+    session = session_manager.get(request.match_info.get("session_id", "").strip())
+    track = session.get("audio_track") if session else None
+    if track is None or not hasattr(track, "speech_state"):
+        return web.json_response({"state": "idle", "position": 0, "duration": 0, "session_alive": bool(session)})
+    if request.method == "POST":
+        body = await request.json() if request.can_read_body else {}
+        action = str(body.get("action") or "")
+        if action in ("pause", "resume"):
+            track.set_paused(action == "pause")
+        elif action == "stop":
+            session["speech_seq"] = session.get("speech_seq", 0) + 1
+            track.clear()
+        else:
+            return web.json_response({"error": "action phải là pause, resume hoặc stop"}, status=400)
+    return web.json_response({**track.speech_state(), "session_alive": True})
+
+
 async def record_video(request):
     params = await request.json() if request.can_read_body else {}
     return web.json_response({"status": "ok", "action": params.get("action", "toggle")})
@@ -607,7 +648,12 @@ async def video_feed(request):
         from server.webrtc import _resolve_avatar_video, _resolve_avatar_model
         model = _resolve_avatar_model(avatar_id, raw_model)
         atrack = session.get("audio_track") if session else AvatarAudioTrack()
-        vtrack = AvatarVideoTrack(_resolve_avatar_video(avatar_id), audio_track=atrack, avatar_id=avatar_id, model=model)
+        from server.webrtc import _load_lock, _release_unused
+        async with _load_lock:
+            await _release_unused(sid)
+            vtrack = await _asyncio.to_thread(
+                AvatarVideoTrack, _resolve_avatar_video(avatar_id), atrack, avatar_id, model
+            )
         if sid:
             session_manager.register(
                 sid=sid,
@@ -641,6 +687,9 @@ async def video_feed(request):
             await _asyncio.sleep(max(0.004, 0.04 - render_dt))
     except (_asyncio.CancelledError, ConnectionResetError):
         pass
+    finally:
+        if not sid:
+            await _asyncio.to_thread(vtrack.release)
     return resp
 
 
@@ -939,7 +988,7 @@ async def api_livestream_comment(request):
         if audio_track is not None and hasattr(audio_track, "put_pcm") and len(pcm):
             audio_track.clear()
             if not defer_play:
-                if hasattr(audio_track, "start_clock_playback"):
+                if session.get("pc") is None and hasattr(audio_track, "start_clock_playback"):
                     audio_track.start_clock_playback(pcm, offset_sec=0.0)
                 else:
                     audio_track.put_pcm(pcm)
@@ -978,6 +1027,8 @@ def setup_routes(app: web.Application):
     app.router.add_get("/api/session_audio/{session_id}", api_session_audio)
     app.router.add_post("/api/session_audio/{session_id}/sync", api_session_audio_sync)
     app.router.add_post("/api/session/{session_id}/detach_webrtc", api_detach_webrtc)
+    app.router.add_get("/api/session/{session_id}/speech", api_session_speech)
+    app.router.add_post("/api/session/{session_id}/speech", api_session_speech)
     app.router.add_post("/api/livestream/script/start", api_script_start)
     app.router.add_post("/api/livestream/script/next", api_script_next)
     app.router.add_post("/api/livestream/script/stop", api_script_stop)

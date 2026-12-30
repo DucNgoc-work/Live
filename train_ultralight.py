@@ -68,30 +68,40 @@ def build_data(avatar_id: str, device: str):
         l, r = center - 16, center + 16
         w = hub[max(0, l):min(len(hub), r)]
         w = np.pad(w, ((max(0, -l), max(0, r - len(hub))), (0, 0)))
-        # suy luận lấy 16 hàng CUỐI cửa sổ -> huấn luyện dùng 16 hàng kết thúc tại center+8
+        # 16 hàng HuBERT [center-8, center+8) — ultralight_avatar.py cắt đúng cửa sổ này khi suy luận
         auds.append(w[8:24].reshape(16, 32, 32))
     return np.stack(faces), np.stack(auds).astype(np.float32)
 
 
 def make_batch(faces, auds, idx, device):
-    imgs, masks = [], []
+    """Ảnh tham chiếu PHẢI là khung KHÁC khung đích. Nếu đưa chính khung đích làm tham chiếu,
+    mạng chỉ học cách chép lại ảnh và bỏ qua hoàn toàn âm thanh (miệng không nhép theo tiếng)."""
+    imgs, masks, refs = [], [], []
+    n = len(faces)
     for i in idx:
         ox, oy = np.random.randint(0, 9, 2)
+        j = int((i + np.random.randint(5, max(6, n - 5))) % n)
         real = faces[i][oy:oy + 160, ox:ox + 160].copy()
         masked = real.copy()
         cv2.rectangle(masked, (5, 5), (155, 150), (0, 0, 0), -1)
         imgs.append(real)
         masks.append(masked)
+        refs.append(faces[j][oy:oy + 160, ox:ox + 160])
+    ref = torch.from_numpy(np.stack(refs)).permute(0, 3, 1, 2).float().div(255).to(device)
     real = torch.from_numpy(np.stack(imgs)).permute(0, 3, 1, 2).float().div(255).to(device)
     masked = torch.from_numpy(np.stack(masks)).permute(0, 3, 1, 2).float().div(255).to(device)
     a = torch.from_numpy(auds[idx]).to(device)
-    return real, torch.cat([real, masked], dim=1), a
+    return real, torch.cat([ref, masked], dim=1), a
 
 
-def train(avatar_id: str, epochs: int, batch: int, lr: float, out_dir: str):
+def train(avatar_id: str, epochs: int, batch: int, lr: float, out_dir: str, train_frac: float = 1.0):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     faces, auds = build_data(avatar_id, device)
-    n = len(faces)
+    n = max(batch, int(len(faces) * min(1.0, max(0.1, train_frac))))
+    faces, auds = faces[:n], auds[:n]
+    # Tăng trọng số vùng miệng để mạng bám theo âm thanh thay vì chỉ học vùng da tĩnh
+    w_mouth = torch.ones((1, 1, 160, 160), device=device)
+    w_mouth[:, :, 84:146, 36:124] = 4.0
     net = Model(6, mode="hubert").to(device).train()
     opt = torch.optim.Adam(net.parameters(), lr=lr)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
@@ -105,7 +115,7 @@ def train(avatar_id: str, epochs: int, batch: int, lr: float, out_dir: str):
             real, inp, a = make_batch(faces, auds, idx, device)
             with torch.autocast(device_type=device, dtype=torch.float16, enabled=(device == "cuda")):
                 pred = net(inp, a)
-            loss = F.l1_loss(pred.float(), real)
+            loss = ((pred.float() - real).abs() * w_mouth).sum() / (w_mouth.sum() * 3 * real.shape[0])
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.step(opt)
@@ -128,9 +138,10 @@ if __name__ == "__main__":
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--out", default=os.path.join("models", "ultralight"))
+    ap.add_argument("--train-frac", type=float, default=1.0, help="Chỉ train phần đầu video, chừa phần cuối để đánh giá")
     args = ap.parse_args()
     for a in (AVATARS if args.all else [args.avatar]):
         try:
-            train(a, args.epochs, args.batch, args.lr, args.out)
+            train(a, args.epochs, args.batch, args.lr, args.out, args.train_frac)
         except Exception as e:
             print(f"[{a}] BỎ QUA: {e}")

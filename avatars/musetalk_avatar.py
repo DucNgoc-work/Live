@@ -7,12 +7,18 @@ from avatars.base_avatar import BaseAvatar
 from registry import AVATAR_REGISTRY
 from utils.avatar_prep import coords_sha1
 from utils.logger import get_logger
+from utils.device import on_gpu_thread
 
 logger = get_logger("MuseTalkAvatar")
+
+# Phần latent 32x32 được giải mã: hàng 12..32, cột 3..29 (mặt nạ miệng nằm trọn bên trong)
+LAT_ROW0, LAT_COL0, LAT_COL1 = 12, 3, 29
 
 
 @AVATAR_REGISTRY.register("musetalk")
 class MuseTalkAvatar(BaseAvatar):
+    _gpu_attrs = ("vae", "unet", "pe", "whisper", "timesteps", "_latents_vram", "_latent_cache")
+
     def __init__(self, avatar_id: str = "chinh", video_path: str | None = None, fps: int = 25, img_size: int = 256):
         super().__init__(avatar_id=avatar_id, video_path=video_path, model_name="musetalk", fps=fps, img_size=256)
         self.vae = None
@@ -41,16 +47,13 @@ class MuseTalkAvatar(BaseAvatar):
         except Exception:
             return 4
 
-    def get_estimated_ms_per_frame(self) -> float:
-        return float(self._avg_ms_per_frame)
-
     def _load_precomputed_latents(self):
         latents_path = os.path.join(self.avatar_dir, "latents.pt")
         if not os.path.isfile(latents_path):
             logger.warning(
-                f"Chưa có {latents_path} -> sẽ encode VAE và cache trên RAM/VRAM khi chạy. "
-                f"(Chạy: python -m avatars.musetalk.genavatar --avatar_id {self.avatar_id})"
+                f"Chưa có {latents_path} -> tạo một lần từ {len(self.frames)} khung hình (khoảng nửa phút)."
             )
+            self._build_latents(latents_path)
             return
         try:
             t0 = time.perf_counter()
@@ -70,15 +73,18 @@ class MuseTalkAvatar(BaseAvatar):
 
             cur_sha = coords_sha1(self.coords)
             if not isinstance(lat_tensor, torch.Tensor) or lat_tensor.ndim != 4:
-                logger.warning(f"{latents_path} không đúng định dạng [N, 8, 32, 32] -> bỏ qua.")
+                logger.warning(f"{latents_path} không đúng định dạng [N, 8, 32, 32] -> tạo lại.")
+                self._build_latents(latents_path)
                 return
             if n_saved != len(self.frames) or lat_tensor.shape[0] != len(self.frames):
                 logger.warning(
-                    f"{latents_path} có {lat_tensor.shape[0]} khung != {len(self.frames)} frames -> bỏ qua."
+                    f"{latents_path} có {lat_tensor.shape[0]} khung != {len(self.frames)} frames -> tạo lại."
                 )
+                self._build_latents(latents_path)
                 return
             if saved_sha and cur_sha and saved_sha != cur_sha:
-                logger.warning(f"{latents_path} lệch coords_sha1 so với coords.json -> bỏ qua.")
+                logger.warning(f"{latents_path} lệch coords_sha1 so với coords.json -> tạo lại.")
+                self._build_latents(latents_path)
                 return
 
             self._latents_vram = lat_tensor.to(device=self.device, dtype=self.dtype, non_blocking=False).contiguous()
@@ -91,6 +97,29 @@ class MuseTalkAvatar(BaseAvatar):
         except Exception as exc:
             logger.warning(f"Lỗi nạp {latents_path} ({exc}) -> fallback cache động.")
             self._latents_vram = None
+
+    @torch.inference_mode()
+    def _build_latents(self, path: str):
+        """Tiền tính latents cho nhân vật chưa có (hoặc đã đổi khung hình/hộp mặt) rồi lưu lại."""
+        lat = torch.cat([self._get_latent_for_frame(i) for i in range(len(self.frames))], dim=0)
+        self._latent_cache = {}
+        self._latents_vram = lat.contiguous()
+        try:
+            torch.save(
+                {
+                    "latents": lat.cpu().to(torch.float16),
+                    "num_frames": len(self.frames),
+                    "fps": self.fps,
+                    "img_size": 256,
+                    "dtype": "float16",
+                    "coords_sha1": coords_sha1(self.coords),
+                },
+                path + ".tmp",
+            )
+            os.replace(path + ".tmp", path)
+            logger.info(f"Đã lưu {path} ({len(self.frames)} khung)")
+        except OSError as exc:
+            logger.warning(f"Không ghi được {path}: {exc}")
 
     def load_model(self):
         unet_candidates = [
@@ -127,11 +156,6 @@ class MuseTalkAvatar(BaseAvatar):
             from avatars.musetalk.models.unet import UNet, PositionalEncoding
             from avatars.musetalk.whisper.audio2feature import Audio2Feature
 
-            if self.device == "cuda" and torch.cuda.is_available():
-                torch.backends.cudnn.benchmark = True
-                torch.backends.cuda.matmul.allow_tf32 = True
-                torch.backends.cudnn.allow_tf32 = True
-
             self.vae = VAE(model_path=vae_dir, use_float16=(self.device == "cuda"))
             self.unet = UNet(unet_config=unet_cfg, model_path=unet_bin, use_float16=(self.device == "cuda"))
             self.pe = PositionalEncoding(d_model=384).to(self.device)
@@ -151,16 +175,9 @@ class MuseTalkAvatar(BaseAvatar):
             # Warmup FP16 batch trên GPU để tránh khựng câu đầu tiên
             if self.device == "cuda" and torch.cuda.is_available():
                 try:
-                    wb = min(self.batch_size, 4)
-                    lat_w = (
-                        self._latents_vram[:wb]
-                        if (self._latents_vram is not None and self._latents_vram.shape[0] >= wb)
-                        else torch.zeros((wb, 8, 32, 32), device=self.device, dtype=self.dtype)
-                    )
-                    aud_w = self.pe(torch.zeros((wb, 50, 384), device=self.device, dtype=self.dtype))
-                    with torch.inference_mode():
-                        p_w = self.unet.model(lat_w, self.timesteps, encoder_hidden_states=aud_w).sample
-                        _ = self.vae.decode_latents(p_w)
+                    silent = np.zeros((50, 384), dtype=np.float32)
+                    for _ in range(3):
+                        self.infer_batch_preds([0] * self.batch_size, [silent] * self.batch_size)
                     torch.cuda.synchronize()
                 except Exception as w_exc:
                     logger.warning(f"Warmup MuseTalk thất bại ({w_exc}).")
@@ -186,7 +203,8 @@ class MuseTalkAvatar(BaseAvatar):
         self._latent_cache[idx] = lat
         return lat
 
-    def extract_whisper_chunks(self, pcm_16k: np.ndarray, n_frames: int) -> list[np.ndarray]:
+    @on_gpu_thread
+    def extract_audio_chunks(self, pcm_16k: np.ndarray, n_frames: int, offset_ms: float = 0.0) -> list[np.ndarray]:
         """Trích đặc trưng Whisper 1 lần cho cả câu nói (nhanh ~1ms/khung).
         Đệm 80ms ở đầu để cửa sổ [left=2, right=2] của Audio2Feature căn giữa đúng khung hình k."""
         if self.whisper is None or n_frames <= 0:
@@ -196,8 +214,8 @@ class MuseTalkAvatar(BaseAvatar):
             return []
         # Audio2Feature.get_sliced_feature lấy [vid_idx*2 .. vid_idx*2 + 10) -> lệch sớm 5 bước (100ms).
         # Đệm 1280 mẫu (80ms) ở đầu để tâm cửa sổ nằm sát mốc thời gian khung k.
-        pad_lead = 1280
-        padded = np.concatenate([np.zeros(pad_lead, dtype=np.float32), arr])
+        pad_lead = 1280 - int(round(offset_ms * 16.0))
+        padded = np.concatenate([np.zeros(max(0, pad_lead), dtype=np.float32), arr[max(0, -pad_lead):]])
 
         # Whisper có giới hạn cửa sổ 30s; cắt lát 25s nếu câu rất dài
         seg_len = 25 * 16000
@@ -222,11 +240,13 @@ class MuseTalkAvatar(BaseAvatar):
             start=0,
         )
 
+    @on_gpu_thread
     @torch.inference_mode()
     def infer_batch_preds(
         self,
         frame_indices: list[int],
         aud_chunks: list[np.ndarray],
+        ref_indices: list[int] | None = None,
     ) -> list[np.ndarray]:
         """Suy luận MuseTalk FP16 theo batch từ latents VRAM -> trả về list ảnh mặt 256x256 BGR."""
         if not frame_indices or not aud_chunks:
@@ -244,12 +264,16 @@ class MuseTalkAvatar(BaseAvatar):
         else:
             lat_b = torch.cat([self._get_latent_for_frame(i) for i in f_idxs], dim=0)
 
+        if ref_indices:
+            ref_b = torch.cat([self._get_latent_for_frame(i) for i in ref_indices[:b]], dim=0)
+            lat_b = torch.cat((lat_b[:, :4], ref_b[:, 4:]), dim=1)
+
         aud_np = np.stack([np.asarray(c, dtype=np.float32) for c in a_list], axis=0)
         aud_t = torch.from_numpy(aud_np).to(device=self.device, dtype=self.dtype)
         aud_t = self.pe(aud_t)
 
         pred_latents = self.unet.model(lat_b, self.timesteps, encoder_hidden_states=aud_t).sample
-        recon = self.vae.decode_latents(pred_latents)
+        recon = self._decode_lower_face(pred_latents)
         if self.device == "cuda" and torch.cuda.is_available():
             torch.cuda.synchronize()
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -263,46 +287,25 @@ class MuseTalkAvatar(BaseAvatar):
                 self._avg_ms_per_frame = 0.7 * self._avg_ms_per_frame + 0.3 * clamped
             self._timing_samples += 1
 
-        return [np.ascontiguousarray(recon[i]) for i in range(b)]
+        r0, c0, c1 = LAT_ROW0 * 8, LAT_COL0 * 8, LAT_COL1 * 8
+        preds = []
+        for i, f_idx in enumerate(f_idxs):
+            y1, y2, x1, x2 = self.get_face_yxyx(f_idx, self.frames[f_idx].shape[:2])
+            full = cv2.resize(self.frames[f_idx][y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_AREA)
+            full[r0:, c0:c1] = recon[i]
+            preds.append(full)
+        return preds
 
-    def compose_frame(self, frame_idx: int, pred_bgr: np.ndarray, blend_alpha: float = 1.0) -> np.ndarray:
-        """Ghép ảnh mặt MuseTalk (256x256 BGR) vào khung nền frame_idx với mask mượt & blend_alpha."""
-        safe_idx = max(0, min(len(self.frames) - 1, int(frame_idx)))
-        frame = self.frames[safe_idx].copy()
-        box = self.get_face_yxyx(safe_idx, frame.shape[:2])
-        return self._blend_lower_face(frame, pred_bgr, box, frame_idx=safe_idx, blend_alpha=blend_alpha)
+    def _decode_lower_face(self, latents: torch.Tensor) -> np.ndarray:
+        """Chỉ giải mã phần nửa dưới khuôn mặt mà mặt nạ dùng tới (cộng lề ngữ cảnh). VAE là khâu chậm nhất."""
+        z = latents[:, :, LAT_ROW0:, LAT_COL0:LAT_COL1] / self.vae.scaling_factor
+        img = self.vae.vae.decode(z.to(self.vae.vae.dtype)).sample
+        img = ((img.float() / 2 + 0.5).clamp(0, 1) * 255.0).round().to(torch.uint8)
+        return img.flip(1).permute(0, 2, 3, 1).contiguous().cpu().numpy()
 
-    @torch.inference_mode()
+    @property
+    def ready(self) -> bool:
+        return self.unet is not None and self.vae is not None and self.whisper is not None
+
     def get_frame(self, audio_chunk: np.ndarray | None = None, force_lip: bool = False) -> np.ndarray:
-        idx, frame = self.next_base_frame()
-        rms = self.update_audio_48k(audio_chunk)
-
-        if self.unet is None or self.vae is None or self.whisper is None:
-            return self._audio_reactive_mouth(frame, idx, rms)
-        if audio_chunk is None or (not force_lip and rms < 0.010):
-            self.audio_16k[:] = 0.0
-            return frame
-
-        try:
-            box = self.get_face_yxyx(idx, frame.shape[:2])
-            input_latent = self._get_latent_for_frame(idx)
-
-            aud_feat = self.whisper.audio2feat(self.audio_16k)
-            # Cửa sổ 400ms căn giữa tại t=0.30s -> chỉ số Whisper 50Hz tại tâm = 15
-            center_50hz = 15 if len(self.audio_16k) == 6400 else max(5, len(self.audio_16k) // 320 - 5)
-            start = max(0, int(round((center_50hz - 5) * self.fps / 50.0)))
-            aud_chunks = self.whisper.feature2chunks(feature_array=aud_feat, fps=self.fps, batch_size=1, start=start)
-            if not aud_chunks:
-                return frame
-            aud_t = torch.from_numpy(np.asarray(aud_chunks[-1], dtype=np.float32)).unsqueeze(0).to(device=self.device, dtype=self.dtype)
-            aud_t = self.pe(aud_t)
-
-            pred_latents = self.unet.model(input_latent, self.timesteps, encoder_hidden_states=aud_t).sample
-            recon = self.vae.decode_latents(pred_latents)
-            pred_bgr = recon[0] if isinstance(recon, (list, tuple, np.ndarray)) else recon
-            return self._blend_lower_face(frame, pred_bgr, box, frame_idx=idx, blend_alpha=1.0)
-        except Exception as exc:
-            if not self._err_logged:
-                self._err_logged = True
-                logger.warning(f"Lỗi suy luận MuseTalk -> fallback: {exc}")
-            return self._audio_reactive_mouth(frame, idx, rms)
+        return self._frame_from_window(audio_chunk, force_lip)

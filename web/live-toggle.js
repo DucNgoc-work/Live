@@ -19,6 +19,7 @@
   const I18N = {
     vi: {
       connected: "Đã kết nối",
+      connecting: "Đang kết nối...",
       disconnected: "Chưa kết nối",
       start: "▶ Bật Live",
       stop: "■ Tắt Live",
@@ -35,6 +36,7 @@
     },
     zh: {
       connected: "已连接",
+      connecting: "连接中...",
       disconnected: "未连接",
       start: "▶ 开启直播",
       stop: "■ 关闭直播",
@@ -51,6 +53,7 @@
     },
     en: {
       connected: "Connected",
+      connecting: "Connecting...",
       disconnected: "Disconnected",
       start: "▶ Start Live",
       stop: "■ Stop Live",
@@ -94,7 +97,6 @@
 
   let isLive = false;
   let els = {};
-  let savedFeedSrc = "";
   let liveSeconds = 0;
   let timerId = null;
   let playbackRate = 1.0;
@@ -150,7 +152,6 @@
       const effectiveMuted = isMuted || currentVolume <= 0;
       const effectiveVol = effectiveMuted ? 0 : currentVolume;
       const ttsFilePlaying = isTtsAudioPlaying();
-      const webrtcVideoActive = Boolean(video && video.srcObject && !ttsFilePlaying);
 
       isApplying = true;
       try {
@@ -170,20 +171,12 @@
       }
 
       updateAudioUI(effectiveMuted, effectiveVol);
-      if (webrtcVideoActive) {
-        if (els.playBtn) {
-          const icPlay = els.playBtn.querySelector(".ic-play");
-          const icPause = els.playBtn.querySelector(".ic-pause");
-          if (icPlay && icPause) {
-            icPlay.style.display = effectiveMuted ? "block" : "none";
-            icPause.style.display = effectiveMuted ? "none" : "block";
-          }
-        }
-        if (typeof window.setAudioStateBadge === "function") {
-          window.setAudioStateBadge(effectiveMuted ? "paused" : "playing");
-        }
-      }
       persistAudioState();
+    },
+
+    unmute() {
+      if (isMuted || currentVolume <= 0) this.toggleMute();
+      else this.apply();
     },
 
     toggleMute() {
@@ -454,6 +447,7 @@
 
   const checkIsLive = () => {
     const { video, feedImg } = getMediaElements();
+    if (typeof window.isAvatarConnecting === "function" && window.isAvatarConnecting()) return true;
     const pcConnected = Array.from(activePCs).some((p) =>
       ["connected", "connecting"].includes(p.connectionState)
     );
@@ -486,11 +480,12 @@
       els.pill.style.borderColor = "#bbf7d0";
       els.dot.style.background = "#22c55e";
       els.dot.style.boxShadow = "0 0 0 3px rgba(34, 197, 94, 0.22)";
-      els.statusText.textContent = `${t.connected} (${lang})`;
+      const connecting = Boolean(window.isAvatarConnecting && window.isAvatarConnecting());
+      els.statusText.textContent = connecting ? t.connecting : `${t.connected} (${lang})`;
       els.toggleBtn.textContent = t.stop;
       els.toggleBtn.style.background = "#ef4444";
-      els.liveBadge.style.display = "inline-flex";
-      startTimer();
+      els.liveBadge.style.display = connecting ? "none" : "inline-flex";
+      if (!connecting) startTimer();
     } else {
       els.pill.style.background = "#f1f5f9";
       els.pill.style.borderColor = "#e2e8f0";
@@ -515,8 +510,7 @@
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
-    const stopBtn = getNativeBtn(/dừng|ngắt kết nối|stop|disconnect|断开|停止/i);
-    if (stopBtn && !stopBtn.disabled) stopBtn.click();
+    if (typeof window.interruptTalk === "function") window.interruptTalk(true).catch(() => {});
     if (typeof window.disconnectAvatar === "function") {
       window.disconnectAvatar();
     }
@@ -528,7 +522,6 @@
     activePCs.clear();
     try {
       if (typeof sessionId !== "undefined") sessionId = null;
-      if (typeof setStatus === "function") setStatus(false, "Đã tạm ngưng");
       const fb = document.getElementById("avatarFallback");
       if (fb) {
         fb.removeAttribute("src");
@@ -549,10 +542,8 @@
         m.pause();
       } catch (_) {}
     });
-    if (feedImg && /video_feed/.test(feedImg.src)) {
-      savedFeedSrc = feedImg.src;
-      feedImg.removeAttribute("src");
-    }
+    if (feedImg && /video_feed/.test(feedImg.src)) feedImg.removeAttribute("src");
+    if (window.LiveSpeech) window.LiveSpeech.reset();
     // Giữ nguyên trạng thái âm lượng / mute khi tắt Live
     updateUIState(false);
   };
@@ -565,8 +556,7 @@
     if (ov) ov.style.display = "none";
     // Áp dụng âm lượng ngay trong sự kiện click của người dùng để trình duyệt mở khóa autoplay có tiếng
     LiveAudioControl.apply();
-    const { video, feedImg } = getMediaElements();
-    if (feedImg && savedFeedSrc && !feedImg.getAttribute("src")) feedImg.src = savedFeedSrc;
+    const { video } = getMediaElements();
     if (typeof window.connectAvatar === "function") {
       window.connectAvatar();
     } else {
@@ -579,7 +569,6 @@
   };
 
   const executeReconnect = () => {
-    if (reconnectTimer) clearTimeout(reconnectTimer);
     executeStop();
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;

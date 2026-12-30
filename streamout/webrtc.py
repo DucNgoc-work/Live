@@ -1,5 +1,4 @@
 import asyncio
-import math
 import queue
 import threading
 import time
@@ -7,8 +6,10 @@ from fractions import Fraction
 import cv2
 import numpy as np
 from avatars import create_avatar
+from config import CONFIG
 from utils.audio import sanitize_pcm16_for_webrtc, trim_silence_pcm
 from utils.logger import get_logger
+from utils.speech_activity import blend_envelope, speech_mask
 
 logger = get_logger("StreamWebRTC")
 
@@ -32,7 +33,15 @@ except Exception as exc:
             pass
 
 
-FADE_OUT_ALPHAS = (0.80, 0.60, 0.40, 0.20)
+FADE_OUT_ALPHAS = (0.75, 0.50, 0.25)
+_SYNC_CFG = CONFIG.get("sync") or {}
+
+
+def sync_offset_ms(model: str) -> float:
+    """audio_video_sync_offset (ms) trong config.yaml. Dương: hình miệng muộn hơn; âm: hình miệng sớm hơn."""
+    per_model = _SYNC_CFG.get("per_model") or {}
+    value = float(_SYNC_CFG.get("audio_video_sync_offset") or 0.0) + float(per_model.get(model) or 0.0)
+    return max(-300.0, min(300.0, value))
 
 
 def _prepare_frame(frame: np.ndarray, max_dim: int = 960) -> np.ndarray:
@@ -66,6 +75,9 @@ class AvatarAudioTrack(MediaStreamTrack):
         self._active_utt_total_samples: int = 0
         self._utt_emitted_packets: int = 0
         self._utt_underruns: int = 0
+        self._pause_requested = False
+        self._paused_at: int | None = None  # PTS lúc bắt đầu dừng
+        self._paused_played: int = 0  # số mẫu của câu đã phát trước khi dừng
         self._video_track = None
         self.recent_48k = np.zeros(19200, dtype=np.int16)
         self.latest_chunk = np.zeros(self.samples_per_frame, dtype=np.int16)
@@ -99,7 +111,7 @@ class AvatarAudioTrack(MediaStreamTrack):
             except queue.Empty:
                 break
 
-    def begin_continuous_utterance(self, utt_id: int, pcm_48k: np.ndarray):
+    def begin_continuous_utterance(self, utt_id: int, pcm_48k: np.ndarray, min_start_pts: int = 0):
         """Đẩy NGUYÊN TỬ toàn bộ các gói 20ms (960 mẫu mono int16 @ 48kHz) của câu nói vào hàng đợi
         ngay khi bộ đệm trước (pre-buffer) của VideoTrack đã sẵn sàng -> đảm bảo audio liền mạch 100%,
         không bao giờ chèn gói 0-im lặng giữa câu gây tiếng giật/rè."""
@@ -116,24 +128,70 @@ class AvatarAudioTrack(MediaStreamTrack):
 
         with self._utt_audio_lock:
             self._drain_utt_audio()
+            # Câu nói luôn bắt đầu đúng mốc của một khung hình: khung k và mẫu k*1920 có cùng PTS
+            spv = self.samples_per_video_frame
+            start_pts = -(-max(self._pts, int(min_start_pts)) // spv) * spv
+            for _ in range((start_pts - self._pts) // self.samples_per_frame):
+                self._utt_audio_queue.put_nowait((-1, np.zeros(self.samples_per_frame, dtype=np.int16)))
             self._active_utt_id = int(utt_id)
-            self._active_utt_start_pts = self._pts
+            self._active_utt_start_pts = start_pts
+            self._pause_requested = False
+            self._paused_at = None
             self._active_utt_total_samples = arr.size
             self._utt_emitted_packets = 0
             self._utt_underruns = 0
             for pkt in packets:
                 self._utt_audio_queue.put_nowait((int(utt_id), pkt))
 
-    def get_utterance_playback_state(self, utt_id: int) -> tuple[bool, int, bool]:
-        """Trả về (started, played_samples, finished) theo đồng hồ mẫu thực tế của AudioTrack."""
+    def set_paused(self, paused: bool):
+        """Tạm dừng / phát tiếp câu đang nói. Tiếng và hình cùng dừng tại đúng ranh giới một khung hình."""
+        with self._utt_audio_lock:
+            self._pause_requested = bool(paused)
+
+    def _update_pause_locked(self) -> bool:
+        """Gọi trước khi phát gói tại self._pts. True nếu gói này phải im lặng vì đang tạm dừng."""
+        on_grid = self._pts % self.samples_per_video_frame == 0
+        if self._paused_at is None:
+            played = self._pts - self._active_utt_start_pts
+            inside = self._active_utt_id >= 0 and 0 <= played < self._active_utt_total_samples
+            if self._pause_requested and inside and on_grid:
+                self._paused_at, self._paused_played = self._pts, played
+        elif not self._pause_requested and on_grid:
+            self._active_utt_start_pts = self._pts - self._paused_played
+            self._paused_at = None
+        return self._paused_at is not None
+
+    def utterance_frame(self, utt_id: int, pts_48k: int) -> tuple[int, int] | None:
+        """(khung miệng phải hiện tại pts_48k, số mẫu của câu ở mốc đó); None nếu câu chưa được phát."""
         with self._utt_audio_lock:
             if self._active_utt_id != int(utt_id):
-                return False, 0, False
-            start_pts = self._active_utt_start_pts
-            total = self._active_utt_total_samples
-        played = max(0, self.current_play_sample() - start_pts)
-        finished = played >= total
-        return True, played, finished
+                return None
+            if self._paused_at is not None and pts_48k >= self._paused_at:
+                offset = self._paused_played
+            else:
+                offset = pts_48k - self._active_utt_start_pts
+        return offset // self.samples_per_video_frame, offset
+
+    def speech_state(self) -> dict:
+        """idle | preparing | playing | paused, kèm vị trí và thời lượng (giây)."""
+        preparing = bool(self._video_track is not None and getattr(self._video_track, "_awaiting_gate", False))
+        with self._utt_audio_lock:
+            total = self._active_utt_total_samples if self._active_utt_id >= 0 else 0
+            paused = self._paused_at is not None
+            played = self._paused_played if paused else self._pts - self._active_utt_start_pts
+        if preparing:
+            state = "preparing"
+        elif total and played < total:
+            state = "paused" if paused else "playing"
+        else:
+            state = "idle"
+        rate = float(self.sample_rate)
+        return {"state": state, "position": max(0, min(played, total)) / rate, "duration": total / rate}
+
+    def get_utterance_start(self, utt_id: int) -> int | None:
+        """PTS (mẫu 48 kHz) của mẫu âm thanh đầu tiên trong câu, None nếu câu chưa được phát."""
+        with self._utt_audio_lock:
+            return self._active_utt_start_pts if self._active_utt_id == int(utt_id) else None
 
     def get_audio_stats(self) -> dict:
         with self._utt_audio_lock:
@@ -202,6 +260,8 @@ class AvatarAudioTrack(MediaStreamTrack):
         self._clock_rate = max(0.25, min(3.0, float(playback_rate or 1.0)))
         self._clock_started_at = time.perf_counter()
         self._clock_playing = arr.size > 0
+        if self._video_track is not None and arr.size:
+            self._video_track.start_clock_render(arr, self._clock_offset_sec)
 
     def sync_clock(self, offset_sec: float, playback_rate: float = 1.0):
         if not self._clock_playing or self._clock_pcm is None:
@@ -227,37 +287,13 @@ class AvatarAudioTrack(MediaStreamTrack):
             return False
         return True
 
-    def get_clock_window(self) -> tuple[np.ndarray | None, bool]:
-        if not self.is_clock_playing or self._clock_pcm is None:
-            return None, False
-        cur_sec = self._clock_offset_sec + (time.perf_counter() - self._clock_started_at) * self._clock_rate
-        pcm = self._clock_pcm
-        n = pcm.size
-        rel = int(cur_sec * self.sample_rate)
-        if rel < -960 or rel >= n:
-            return None, False
-        start_idx = rel - 14400
-        end_idx = rel + 4800
-        out = np.zeros(19200, dtype=np.int16)
-        src_start = max(0, start_idx)
-        src_end = min(n, end_idx)
-        if src_end > src_start:
-            dst_start = src_start - start_idx
-            dst_end = dst_start + (src_end - src_start)
-            out[dst_start:dst_end] = pcm[src_start:src_end]
-        return out, True
-
-    def get_window_for_video(
-        self,
-        consume: bool = False,
-        n_chunks: int = 2,
-        target_sample: int | None = None,
-    ) -> tuple[np.ndarray | None, bool]:
+    def get_playback_frame(self, consume: bool = False, n_chunks: int = 2) -> int | None:
+        """Chỉ số khung hình ứng với âm thanh đang phát ở chế độ MJPEG, None khi không phát."""
         if self._clock_pcm is not None and self.is_clock_playing:
-            return self.get_clock_window()
-        if consume and (time.time() - getattr(self, "_last_recv_ts", 0.0) > 0.5):
-            steps = max(1, min(int(n_chunks), 8))
-            for _ in range(steps):
+            elapsed = (time.perf_counter() - self._clock_started_at) * self._clock_rate
+            return int((self._clock_offset_sec + elapsed) * self.video_fps)
+        if consume and (time.time() - self._last_recv_ts > 0.5):
+            for _ in range(max(1, min(int(n_chunks), 8))):
                 try:
                     c = self.queue.get_nowait()
                 except asyncio.QueueEmpty:
@@ -265,31 +301,9 @@ class AvatarAudioTrack(MediaStreamTrack):
                 self.latest_chunk = c
                 self._push_recent(c)
                 self._pts += self.samples_per_frame
-            play_sample = self._pts
-        elif target_sample is not None:
-            play_sample = int(target_sample)
-        else:
-            play_sample = self.current_play_sample()
-        if (
-            self._speech_pcm.size == 0
-            or play_sample < self._speech_start_pts - 960
-            or play_sample >= self._speech_end_pts
-        ):
-            self._silent_frames_count = 0
-            return None, False
-        pcm = self._speech_pcm
-        n = pcm.size
-        rel = play_sample - self._speech_start_pts
-        start_idx = rel - 14400
-        end_idx = rel + 4800
-        out = np.zeros(19200, dtype=np.int16)
-        src_start = max(0, start_idx)
-        src_end = min(n, end_idx)
-        if src_end > src_start:
-            dst_start = src_start - start_idx
-            dst_end = dst_start + (src_end - src_start)
-            out[dst_start:dst_end] = pcm[src_start:src_end]
-        return out, True
+        if self._speech_pcm.size and self._speech_start_pts <= self._pts < self._speech_end_pts:
+            return (self._pts - self._speech_start_pts) // self.samples_per_video_frame
+        return None
 
     def clear(self):
         """Xóa sạch buffer câu cũ; thêm ramp tắt mượt 5ms nếu đang phát dở để không gây tiếng bụp."""
@@ -314,6 +328,8 @@ class AvatarAudioTrack(MediaStreamTrack):
                     self._utt_audio_queue.put_nowait((-1, tail))
             self._active_utt_id = -1
             self._active_utt_total_samples = 0
+            self._pause_requested = False
+            self._paused_at = None
 
         if self._video_track is not None and hasattr(self._video_track, "clear_utterance"):
             self._video_track.clear_utterance()
@@ -341,8 +357,17 @@ class AvatarAudioTrack(MediaStreamTrack):
         chunk = None
         in_utt = False
         with self._utt_audio_lock:
+            was_paused = self._paused_at is not None
+            paused = self._update_pause_locked()
             try:
-                pkt_utt, chunk = self._utt_audio_queue.get_nowait()
+                if paused:
+                    chunk = np.zeros(self.samples_per_frame, dtype=np.int16)
+                    if not was_paused:
+                        # Tắt dần 5 ms để không nghe tiếng bụp
+                        chunk[:240] = (float(self.latest_chunk[-1]) * np.linspace(1.0, 0.0, 240)).astype(np.int16)
+                    pkt_utt = -1
+                else:
+                    pkt_utt, chunk = self._utt_audio_queue.get_nowait()
                 if pkt_utt == self._active_utt_id and self._active_utt_id >= 0:
                     self._utt_emitted_packets += 1
                     in_utt = True
@@ -391,7 +416,9 @@ class AvatarVideoTrack(VideoStreamTrack):
         avatar_id: str = "chinh",
         model: str = "wav2lip",
         fps: int = 25,
+        avatar=None,
     ):
+        """avatar: nhân vật đã nạp sẵn (lấy lại từ phiên trước) để không phải nạp model lần nữa."""
         super().__init__()
         self.video_path = video_path
         self.audio_track = audio_track
@@ -404,6 +431,18 @@ class AvatarVideoTrack(VideoStreamTrack):
         self._avatar_lock = threading.Lock()
         self._utt_lock = threading.Lock()
         self._utterance_id = 0
+        self._spf = max(1, int(round(48000 / float(self.fps))))
+        self._idle_queue: list[int] = []
+        self._shown_base: tuple[int, int] | None = None
+        self._base_indices: list[int] = []
+        self._lead_ms = 250.0
+        self._enc_ms = 0.0
+        self._pts_shift = 0
+        self._last_pts = -1
+        self._sent_target_ts: float | None = None
+        self._awaiting_gate = False
+        self.last_used_ts = time.time()
+        self.released = False
         self._utt_frames: dict[int, np.ndarray] = {}
         self._utt_max_ready = -1
         self._utt_gate_open = False
@@ -424,54 +463,106 @@ class AvatarVideoTrack(VideoStreamTrack):
         self._lip_frames_shown = 0
         self._fade_frames_shown = 0
         self._mid_utterance_idle_cuts = 0
-        self.avatar = create_avatar(model=model, avatar_id=avatar_id, video_path=video_path)
+        self.avatar = avatar if avatar is not None else create_avatar(model=model, avatar_id=avatar_id, video_path=video_path)
         self._sent_first = False
         if self.audio_track is not None and hasattr(self.audio_track, "attach_video_track"):
             self.audio_track.attach_video_track(self)
 
+    @property
+    def model_ready(self) -> bool:
+        return bool(self.avatar is not None and getattr(self.avatar, "ready", False))
+
+    def detach_avatar(self):
+        """Dừng track nhưng giữ nguyên model trên GPU để phiên kế tiếp dùng lại."""
+        if self.released:
+            return None
+        self.released = True
+        self.clear_utterance()
+        with self._avatar_lock:
+            avatar, self.avatar = self.avatar, None
+        return avatar
+
+    def release(self):
+        """Dừng worker rồi trả VRAM của model. Phải gọi trước khi nạp model khác."""
+        if self.released:
+            return
+        self.released = True
+        self.clear_utterance()
+        with self._avatar_lock:
+            avatar, self.avatar = self.avatar, None
+        if avatar is not None:
+            avatar.release()
+
     def clear_utterance(self):
         """Hủy tức thì câu đang render và dọn sạch khung hình cũ."""
         with self._utt_lock:
+            had_utt = self._utt_total_with_fade > 0
             self._utterance_id += 1
-            self._utt_gate_open = False
-            self._utt_frames.clear()
-            self._utt_max_ready = -1
-            self._utt_total_frames = 0
-            self._utt_total_with_fade = 0
-        with self._avatar_lock:
-            if hasattr(self.avatar, "reset_state"):
-                self.avatar.reset_state()
+            self._reset_utterance_locked()
+            avatar, shown = self.avatar, self._shown_base
+        if avatar is not None:
+            if had_utt and shown is not None:
+                # Đi tiếp từ đúng tư thế đang hiển thị, không nhảy tới cuối dãy đã đặt trước
+                avatar.seek_base_frame(shown[0] + shown[1], shown[1])
+            avatar.reset_state()
 
-    def start_utterance_render(self, pcm_48k: np.ndarray, pcm_16k: np.ndarray):
-        """Bắt đầu worker nền render câu nói theo batch FP16 (MuseTalk) hoặc từng khung (Wav2Lip/Ultralight)."""
-        n_frames = pcm_48k.size // 1920
-        if n_frames <= 0:
+    def _reset_utterance_locked(self):
+        self._utt_gate_open = False
+        self._awaiting_gate = False
+        self._utt_frames.clear()
+        self._utt_max_ready = -1
+        self._utt_total_frames = 0
+        self._utt_total_with_fade = 0
+        self._idle_queue = []
+        self._base_indices = []
+
+    def _start_render(self, pcm_48k: np.ndarray, first_k: int, use_gate: bool):
+        n_frames = pcm_48k.size // self._spf
+        avatar = self.avatar
+        if n_frames <= first_k or avatar is None:
             return
+        n_fade = len(FADE_OUT_ALPHAS)
+        # Trong lúc chờ khung miệng đầu tiên, đầu vẫn chuyển động tiếp và tới đúng tư thế mở đầu câu
+        lead = max(1, int(np.ceil(self._lead_ms / 1000.0 * self.fps))) if use_gate else 0
+        seq = avatar.reserve_frame_sequence(lead + n_frames - first_k + n_fade)
         with self._utt_lock:
             self._utterance_id += 1
             utt_id = self._utterance_id
-            self._utt_gate_open = False
-            self._utt_frames.clear()
-            self._utt_max_ready = -1
+            self._reset_utterance_locked()
+            self._awaiting_gate = use_gate
+            self._idle_queue = seq[:lead]
+            self._base_indices = [seq[lead]] * first_k + seq[lead:]
             self._utt_total_frames = n_frames
-            self._utt_total_with_fade = n_frames + len(FADE_OUT_ALPHAS)
+            self._utt_total_with_fade = n_frames + n_fade
             self._lip_frames_shown = 0
             self._fade_frames_shown = 0
             self._mid_utterance_idle_cuts = 0
-
+            base = self._base_indices
         th = threading.Thread(
             target=self._render_utterance_worker,
-            args=(utt_id, pcm_48k.copy(), pcm_16k.copy()),
+            args=(utt_id, avatar, pcm_48k.copy(), base, first_k, use_gate),
             daemon=True,
         )
         self._render_thread = th
         th.start()
 
+    def start_utterance_render(self, pcm_48k: np.ndarray, pcm_16k: np.ndarray | None = None):
+        """Render câu nói theo lô ở luồng nền; âm thanh được mở khi đã đủ khung đệm."""
+        self._start_render(np.asarray(pcm_48k, dtype=np.int16), 0, True)
+
+    def start_clock_render(self, pcm_48k: np.ndarray, offset_sec: float):
+        """Chế độ MJPEG: trình duyệt tự phát âm thanh, khung hình được lấy theo đồng hồ đó."""
+        pcm = np.asarray(pcm_48k, dtype=np.int16)
+        pcm = np.pad(pcm, (0, -pcm.size % self._spf))
+        first_k = int((max(0.0, offset_sec) + self._lead_ms / 1000.0) * self.fps)
+        self._start_render(pcm, min(first_k, max(0, pcm.size // self._spf - 1)), False)
+
     def _store_ready_frame(self, utt_id: int, k: int, frame_bgr: np.ndarray) -> bool:
+        ready = _prepare_frame(frame_bgr)
         with self._utt_lock:
             if utt_id != self._utterance_id:
                 return False
-            self._utt_frames[k] = _prepare_frame(frame_bgr)
+            self._utt_frames[k] = ready
             if k > self._utt_max_ready:
                 self._utt_max_ready = k
             return True
@@ -480,203 +571,140 @@ class AvatarVideoTrack(VideoStreamTrack):
         with self._utt_lock:
             if utt_id != self._utterance_id or self._utt_gate_open:
                 return
+            if self.audio_track is not None:
+                self.audio_track.begin_continuous_utterance(
+                    utt_id, pcm_48k, min_start_pts=self._frame_idx * self._spf
+                )
             self._utt_gate_open = True
-        if self.audio_track is not None:
-            self.audio_track.begin_continuous_utterance(utt_id, pcm_48k)
+            self._awaiting_gate = False
 
-    def _reserve_base_indices(self, count: int) -> list[int]:
-        with self._avatar_lock:
-            if hasattr(self.avatar, "reserve_frame_sequence"):
-                return self.avatar.reserve_frame_sequence(count)
-            out = []
-            for _ in range(count):
-                idx, _ = self.avatar.next_base_frame()
-                out.append(idx)
-            return out
+    def _select_keyframes(self, first_k: int, n_frames: int, ms_per_frame: float) -> list[int]:
+        """Các khung thật sự chạy qua model. GPU đủ nhanh: mọi khung. Không đủ: bỏ bớt vừa đủ để kịp
+        thời gian thực, không bao giờ bỏ hai khung liền nhau; khung bị bỏ được nội suy."""
+        budget = 0.85 * 1000.0 / self.fps
+        ratio = min(1.0, max(0.5, budget / max(1.0, ms_per_frame)))
+        keys, acc = [first_k], 0.0
+        for k in range(first_k + 1, n_frames):
+            acc += ratio
+            if acc >= 1.0 - 1e-6 or k == n_frames - 1 or k - keys[-1] >= 2:
+                acc = max(0.0, acc - 1.0)
+                keys.append(k)
+        return keys
 
-    def _render_musetalk_batched(self, utt_id: int, pcm_48k: np.ndarray, pcm_16k: np.ndarray, n_frames: int):
-        n_fade = len(FADE_OUT_ALPHAS)
-        with self._avatar_lock:
-            if utt_id != self._utterance_id:
-                return
-            aud_chunks = self.avatar.extract_whisper_chunks(pcm_16k, n_frames)
-        if not aud_chunks or utt_id != self._utterance_id:
-            return
-
-        base_indices = self._reserve_base_indices(n_frames + n_fade)
-        ms_per_f = float(self.avatar.get_estimated_ms_per_frame())
-        bs = max(1, int(getattr(self.avatar, "batch_size", 4)))
-
-        if ms_per_f <= 38.0:
-            stride = 1
-            prebuf_target = min(n_frames, 7)  # ~280ms
-        else:
-            # RTX 3050 (~90-105ms/f FP16): render keyframe chẵn theo batch bs=4 + nội suy mượt khung lẻ.
-            # Cộng thêm chi phí compose/prepare (~16ms/f) để ước lượng sát tốc độ thực, đảm bảo audio+video chạy mượt 100%.
-            stride = 2 if n_frames >= 3 else 1
-            est_infer = max(ms_per_f, 95.0)
-            eff_ms = (est_infer / float(stride)) + 16.0
-            extra_lead = int(math.ceil(n_frames * max(0.0, 1.0 - 36.0 / eff_ms)))
-            prebuf_target = min(n_frames, max(8, extra_lead + 8))
-
-        key_ks = list(range(0, n_frames, stride))
-        if key_ks[-1] != n_frames - 1:
-            key_ks.append(n_frames - 1)
-
-        prev_k: int | None = None
-        prev_pred: np.ndarray | None = None
-        gate_opened = False
-        t_start = time.perf_counter()
-
-        for b_start in range(0, len(key_ks), bs):
-            if utt_id != self._utterance_id:
-                return
-            batch_ks = key_ks[b_start : b_start + bs]
-            batch_fidxs = [base_indices[k] for k in batch_ks]
-            batch_auds = [aud_chunks[min(k, len(aud_chunks) - 1)] for k in batch_ks]
-
-            with self._avatar_lock:
-                if utt_id != self._utterance_id:
-                    return
-                preds = self.avatar.infer_batch_preds(batch_fidxs, batch_auds)
-
-            if len(preds) != len(batch_ks):
-                return
-
-            for k_cur, pred_cur in zip(batch_ks, preds):
-                if utt_id != self._utterance_id:
-                    return
-                # Nội suy mượt cho các khung giữa prev_k và k_cur (tránh nhảy khung)
-                if prev_k is not None and prev_pred is not None and (k_cur - prev_k) > 1:
-                    gap = k_cur - prev_k
-                    for k_mid in range(prev_k + 1, k_cur):
-                        w = (k_mid - prev_k) / float(gap)
-                        mid_pred = cv2.addWeighted(prev_pred, 1.0 - w, pred_cur, w, 0)
-                        mid_bgr = self.avatar.compose_frame(base_indices[k_mid], mid_pred, blend_alpha=1.0)
-                        if not self._store_ready_frame(utt_id, k_mid, mid_bgr):
-                            return
-
-                cur_bgr = self.avatar.compose_frame(base_indices[k_cur], pred_cur, blend_alpha=1.0)
-                if not self._store_ready_frame(utt_id, k_cur, cur_bgr):
-                    return
-                prev_k = k_cur
-                prev_pred = pred_cur
-
-                if not gate_opened and (k_cur + 1 >= prebuf_target or k_cur == n_frames - 1):
-                    gate_opened = True
-                    pre_ms = (time.perf_counter() - t_start) * 1000.0
-                    logger.info(
-                        f"MuseTalk mở cổng phát đồng thời (utt={utt_id}, frames={n_frames}, "
-                        f"stride={stride}, bs={bs}, prebuf={k_cur + 1}, prebuf_ms={pre_ms:.0f}ms, "
-                        f"est={self.avatar.get_estimated_ms_per_frame():.1f}ms/f)"
-                    )
-                    self._open_utterance_gate(utt_id, pcm_48k)
-
-        # Cross-fade mượt 4 khung (160ms) ở cuối câu để miệng khép dần về trạng thái nghỉ
-        if prev_pred is not None:
-            for j, alpha in enumerate(FADE_OUT_ALPHAS):
-                if utt_id != self._utterance_id:
-                    return
-                k_fade = n_frames + j
-                fade_bgr = self.avatar.compose_frame(base_indices[k_fade], prev_pred, blend_alpha=alpha)
-                self._store_ready_frame(utt_id, k_fade, fade_bgr)
-
-        if not gate_opened:
-            self._open_utterance_gate(utt_id, pcm_48k)
-
-    def _render_utterance_worker(self, utt_id: int, pcm_48k: np.ndarray, pcm_16k: np.ndarray):
-        n_frames = pcm_48k.size // 1920
-        if n_frames <= 0:
-            return
-
-        # Ưu tiên pipeline batch FP16 cho MuseTalk
-        if (
-            hasattr(self.avatar, "infer_batch_preds")
-            and hasattr(self.avatar, "extract_whisper_chunks")
-            and getattr(self.avatar, "unet", None) is not None
-            and getattr(self.avatar, "vae", None) is not None
-            and getattr(self.avatar, "whisper", None) is not None
-        ):
-            try:
-                self._render_musetalk_batched(utt_id, pcm_48k, pcm_16k, n_frames)
-                return
-            except Exception as exc:
-                logger.warning(f"MuseTalk batch worker lỗi ({exc}) -> fallback từng khung.")
-
-        # Wav2Lip / Ultralight: giữ active=True SUỐT câu nói (không bao giờ cắt về frame cười giữa câu)
-        prebuf_target = min(n_frames, 6)  # 240ms
-        n_fade = len(FADE_OUT_ALPHAS)
-        use_mel = hasattr(self.avatar, "get_frame_from_mel")
-        full_mel = None
-        if use_mel:
-            try:
-                from avatars.wav2lip import audio as w2l_audio
-                full_mel = w2l_audio.melspectrogram(pcm_16k)
-            except Exception as exc:
-                logger.warning(f"Không tính được full_mel ({exc}) -> chuyển sang get_frame.")
-                use_mel = False
-
-        base_indices = self._reserve_base_indices(n_frames + n_fade)
-        last_spoken_bgr: np.ndarray | None = None
-        gate_opened = False
-
-        for k in range(n_frames):
-            if utt_id != self._utterance_id:
-                return
-            with self._avatar_lock:
-                if utt_id != self._utterance_id:
-                    return
-                if use_mel and full_mel is not None:
-                    start = int(round(k * 80.0 / float(self.fps)))
-                    mel_chunk = full_mel[:, start : start + 16]
-                    frame_bgr = self.avatar.get_frame_from_mel(
-                        mel_chunk,
-                        active=True,
-                        frame_idx=base_indices[k],
-                        blend_alpha=1.0,
-                    )
-                else:
-                    center = k * 1920 + 960
-                    s0 = center - 14400
-                    e0 = center + 4800
-                    win = np.zeros(19200, dtype=np.int16)
-                    src_s = max(0, s0)
-                    src_e = min(pcm_48k.size, e0)
-                    if src_e > src_s:
-                        win[src_s - s0 : src_s - s0 + (src_e - src_s)] = pcm_48k[src_s:src_e]
-                    try:
-                        frame_bgr = self.avatar.get_frame(win, force_lip=True)
-                    except TypeError:
-                        frame_bgr = self.avatar.get_frame(win)
-
-            last_spoken_bgr = frame_bgr
-            if not self._store_ready_frame(utt_id, k, frame_bgr):
-                return
-            if not gate_opened and (k + 1 >= prebuf_target or k == n_frames - 1):
-                gate_opened = True
+    def _render_utterance_worker(self, utt_id, avatar, pcm_48k, base, first_k, use_gate):
+        try:
+            self._render_batched(utt_id, avatar, pcm_48k, base, first_k, use_gate)
+        except Exception as exc:
+            if utt_id == self._utterance_id:
+                logger.exception(f"Lỗi render câu nói ({self.model_name}): {exc}")
+        finally:
+            # Dù render lỗi, tiếng nói vẫn phải được phát
+            if use_gate:
                 self._open_utterance_gate(utt_id, pcm_48k)
 
-        # Cross-fade mượt 4 khung cuối câu về trạng thái nghỉ
-        last_pred = getattr(self.avatar, "_prev_pred", None)
-        for j, alpha in enumerate(FADE_OUT_ALPHAS):
+    def _render_fallback(self, utt_id, avatar, pcm_16k, base, first_k, n_frames, use_gate, pcm_48k):
+        """Model chưa sẵn sàng: mở miệng theo âm lượng trên khung gốc."""
+        spf = 16000 // self.fps
+        for k in range(first_k, n_frames):
+            seg = pcm_16k[k * spf:(k + 1) * spf]
+            rms = float(np.sqrt(np.mean(seg * seg))) if seg.size else 0.0
+            frame = avatar._audio_reactive_mouth(avatar.frames[base[k]].copy(), base[k], rms)
+            if not self._store_ready_frame(utt_id, k, frame):
+                return
+            if use_gate and k - first_k >= 4:
+                self._open_utterance_gate(utt_id, pcm_48k)
+        for j in range(len(FADE_OUT_ALPHAS)):
+            self._store_ready_frame(utt_id, n_frames + j, avatar.frames[base[n_frames + j]].copy())
+
+    def _render_batched(self, utt_id, avatar, pcm_48k, base, first_k, use_gate):
+        t_start = time.perf_counter()
+        n_frames = pcm_48k.size // self._spf
+        pcm_16k = pcm_48k[: pcm_48k.size // 3 * 3].reshape(-1, 3).mean(axis=1).astype(np.float32) / 32768.0
+        if not getattr(avatar, "ready", False):
+            self._render_fallback(utt_id, avatar, pcm_16k, base, first_k, n_frames, use_gate, pcm_48k)
+            return
+
+        speech = speech_mask(
+            pcm_16k, n_frames, self.fps,
+            threshold_db=float(_SYNC_CFG.get("silence_threshold_db", -42.0)),
+            min_silence_ms=float(_SYNC_CFG.get("min_silence_ms", 200.0)),
+        )
+        alphas = blend_envelope(speech, avatar.mouth_closed(base[:n_frames]))
+        with self._avatar_lock:
             if utt_id != self._utterance_id:
                 return
-            fade_idx = base_indices[n_frames + j]
-            if last_pred is not None and hasattr(self.avatar, "compose_frame"):
-                with self._avatar_lock:
-                    fade_bgr = self.avatar.compose_frame(fade_idx, last_pred, blend_alpha=alpha)
-            elif last_spoken_bgr is not None:
-                idle_f = self.avatar.frames[fade_idx]
-                if idle_f.shape == last_spoken_bgr.shape:
-                    fade_bgr = cv2.addWeighted(last_spoken_bgr, alpha, idle_f, 1.0 - alpha, 0)
-                else:
-                    fade_bgr = idle_f.copy()
-            else:
-                fade_bgr = self.avatar.frames[fade_idx].copy()
-            self._store_ready_frame(utt_id, n_frames + j, fade_bgr)
+            # offset của bộ trích đặc trưng tính theo âm thanh: lấy tiếng muộn hơn = miệng sớm hơn
+            chunks = avatar.extract_audio_chunks(pcm_16k, n_frames, offset_ms=-sync_offset_ms(self.model_name))
 
-        if not gate_opened:
-            self._open_utterance_gate(utt_id, pcm_48k)
+        compose_ms = 6.0
+        infer_ms = float(avatar._avg_ms_per_frame)
+        keys = self._select_keyframes(first_k, n_frames, infer_ms + 2.0 * compose_ms)
+        full_bs = max(1, int(avatar.batch_size))
+        prebuf = min(n_frames - first_k, 5)
+        prev_k: int | None = None
+        prev_pred: np.ndarray | None = None
+        opened = not use_gate
+        pos = 0
+
+        def emit(k: int, pred: np.ndarray) -> bool:
+            a = float(alphas[k])
+            frame = avatar.compose_frame(base[k], pred, a) if a > 0.01 else avatar.frames[base[k]]
+            return self._store_ready_frame(utt_id, k, frame)
+
+        while pos < len(keys):
+            # Lô đầu nhỏ để có hình sớm, các lô sau đủ cỡ để tận dụng GPU
+            size = min(4, full_bs) if pos == 0 else full_bs
+            batch = keys[pos:pos + size]
+            pos += len(batch)
+            with self._avatar_lock:
+                if utt_id != self._utterance_id or self.released:
+                    return
+                need = [k for k in batch if alphas[k] > 0.01]
+                # Luôn giữ đúng cỡ lô đã làm nóng: cudnn.benchmark phải dò lại (khựng) mỗi khi cỡ lô đổi
+                fill = need + need[-1:] * (size - len(need))
+                done = {}
+                if fill:
+                    preds = avatar.infer_batch_preds([base[k] for k in fill], [chunks[k] for k in fill])
+                    done = dict(zip(need, preds))
+            for k in batch:
+                pred = done.get(k)
+                if prev_k is not None and k - prev_k > 1:
+                    p0 = prev_pred if prev_pred is not None else pred
+                    p1 = pred if pred is not None else prev_pred
+                    for mid in range(prev_k + 1, k):
+                        if p0 is None:
+                            ok = self._store_ready_frame(utt_id, mid, avatar.frames[base[mid]])
+                        else:
+                            w = (mid - prev_k) / float(k - prev_k)
+                            ok = emit(mid, p0 if p1 is p0 else cv2.addWeighted(p0, 1.0 - w, p1, w, 0))
+                        if not ok:
+                            return
+                if pred is not None:
+                    if not emit(k, pred):
+                        return
+                elif not self._store_ready_frame(utt_id, k, avatar.frames[base[k]]):
+                    return
+                prev_k, prev_pred = k, pred
+                if not opened and k - first_k + 1 >= prebuf:
+                    opened = True
+                    lead = (time.perf_counter() - t_start) * 1000.0
+                    self._lead_ms = 0.5 * self._lead_ms + 0.5 * min(1000.0, lead)
+                    self._open_utterance_gate(utt_id, pcm_48k)
+                    logger.info(
+                        f"{self.model_name}: mở câu {utt_id} ({n_frames} khung, {len(keys)} khung qua model) "
+                        f"sau {lead:.0f}ms"
+                    )
+
+        # Khép dần về khung gốc sau âm cuối
+        last_alpha = float(alphas[n_frames - 1])
+        for j, fade in enumerate(FADE_OUT_ALPHAS):
+            idx = base[n_frames + j]
+            if prev_pred is None or last_alpha <= 0.01:
+                frame = avatar.frames[idx]
+            else:
+                frame = avatar.compose_frame(idx, prev_pred, fade * last_alpha)
+            if not self._store_ready_frame(utt_id, n_frames + j, frame):
+                return
 
     def _get_master_start(self) -> float:
         if self.audio_track is not None and hasattr(self.audio_track, "get_master_start"):
@@ -685,33 +713,73 @@ class AvatarVideoTrack(VideoStreamTrack):
             self._local_start = time.perf_counter()
         return self._local_start
 
+    def _note_base(self, idx: int):
+        prev = self._shown_base
+        step = 1 if prev is None else (idx - prev[0])
+        direction = prev[1] if (prev is not None and step == 0) else (1 if step > 0 else -1)
+        self._shown_base = (idx, direction)
+
     def _next_idle_frame(self) -> np.ndarray:
-        with self._avatar_lock:
-            try:
-                frame = self.avatar.get_frame(None, force_lip=False)
-            except TypeError:
-                frame = self.avatar.get_frame(None)
-        return _prepare_frame(frame)
+        """Khung nghỉ. Không giữ khóa GPU nên hình không khựng khi model đang tính lô đầu của câu."""
+        avatar = self.avatar
+        if avatar is None:
+            return np.zeros((540, 960, 3), dtype=np.uint8)
+        with self._utt_lock:
+            pending = self._awaiting_gate
+            if pending and self._idle_queue:
+                idx = self._idle_queue.pop(0)
+            elif pending and self._shown_base is not None:
+                idx = self._shown_base[0]
+            else:
+                idx = None
+        if idx is None:
+            idx = avatar.reserve_frame_sequence(1)[0]
+        self._note_base(idx)
+        return _prepare_frame(avatar.frames[idx])
+
+    def _pick_frame(self, k: int) -> tuple[np.ndarray | None, bool]:
+        """(khung k hoặc khung gần nhất trước nó, câu đã hết chưa)."""
+        with self._utt_lock:
+            total = self._utt_total_with_fade
+            if total <= 0 or k >= total:
+                if total > 0:
+                    self._reset_utterance_locked()
+                return None, True
+            if k < 0:
+                return None, False
+            shown_k = k if k in self._utt_frames else max((i for i in self._utt_frames if i < k), default=-1)
+            frame = self._utt_frames.get(shown_k)
+            for key in [i for i in self._utt_frames if i < shown_k - 5]:
+                self._utt_frames.pop(key, None)
+            if frame is not None and shown_k < len(self._base_indices):
+                self._note_base(self._base_indices[shown_k])
+            if shown_k != k:
+                self._mid_utterance_idle_cuts += 1
+        return frame, False
 
     def next_synced_frame(self, consume_audio: bool = False, n_chunks: int = 2) -> np.ndarray:
         """Dùng cho fallback MJPEG (/video_feed)."""
-        if self.audio_track is not None:
-            window, active_speech = self.audio_track.get_window_for_video(
-                consume=consume_audio, n_chunks=n_chunks
-            )
-        else:
-            window, active_speech = None, False
-        with self._avatar_lock:
-            try:
-                frame = self.avatar.get_frame(window, force_lip=active_speech)
-            except TypeError:
-                frame = self.avatar.get_frame(window)
-        return _prepare_frame(frame)
+        self.last_used_ts = time.time()
+        k = self.audio_track.get_playback_frame(consume_audio, n_chunks) if self.audio_track is not None else None
+        if k is not None:
+            frame, _ = self._pick_frame(k)
+            if frame is not None:
+                return frame
+        elif self._utt_total_with_fade > 0 and not self._awaiting_gate and not self._utt_gate_open:
+            with self._utt_lock:
+                self._reset_utterance_locked()
+        return self._next_idle_frame()
 
     async def recv(self):
         if not HAS_WEBRTC_MEDIA:
             await asyncio.sleep(1.0 / float(self.fps))
             return None
+        entered = time.perf_counter()
+        if self._sent_target_ts is not None:
+            # aiortc gắn mốc NTP của RTCP SR sau khi mã hóa xong, nên trình duyệt hiểu hình bị trễ đúng bằng
+            # thời gian chuẩn bị + mã hóa. Đo thời gian đó và cộng vào PTS để tiếng và hình ghép lại đúng mốc.
+            enc = max(0.0, min(80.0, (entered - self._sent_target_ts) * 1000.0))
+            self._enc_ms = enc if self._enc_ms == 0.0 else 0.95 * self._enc_ms + 0.05 * enc
         master_start = self._get_master_start()
         period = 1.0 / float(self.fps)
         target_ts = master_start + self._frame_idx * period
@@ -721,8 +789,10 @@ class AvatarVideoTrack(VideoStreamTrack):
         elif wait < -period:
             self._frame_idx = int((time.perf_counter() - master_start) / period)
 
-        video_pts = self._frame_idx * self._pts_step
-        video_pts_sec = video_pts / float(self.VIDEO_CLOCK_RATE)
+        self._sent_target_ts = max(target_ts, entered)
+        self.last_used_ts = time.time()
+        frame_idx = self._frame_idx
+        video_pts_sec = frame_idx / float(self.fps)
         audio_pts_sec = (
             self.audio_track.current_play_sample() / float(self.audio_track.sample_rate)
             if self.audio_track is not None
@@ -732,49 +802,27 @@ class AvatarVideoTrack(VideoStreamTrack):
         frame_bgr = None
         active_speech = False
         pair_index = -1
-        av_offset_ms = (video_pts_sec - audio_pts_sec) * 1000.0
+        av_offset_ms = 0.0
 
         with self._utt_lock:
             gate_open = self._utt_gate_open
             cur_utt_id = self._utterance_id
             total_speech = self._utt_total_frames
-            total_with_fade = self._utt_total_with_fade
 
         if gate_open and self.audio_track is not None:
-            started, played_samples, _ = self.audio_track.get_utterance_playback_state(cur_utt_id)
-            if started:
-                target_k = played_samples // 1920
-                if target_k < total_with_fade:
-                    with self._utt_lock:
-                        cand = self._utt_frames.get(target_k)
-                        if cand is None and self._utt_max_ready >= 0:
-                            # Giữ khung lip-sync gần nhất nếu GPU chưa xong batch cuối — KHÔNG nhảy về idle
-                            cand = self._utt_frames.get(self._utt_max_ready)
-                        # Dọn khung cũ tiết kiệm RAM (KHÔNG bao giờ xóa _utt_max_ready để không bị cắt về idle giữa câu)
-                        stale = [
-                            key for key in self._utt_frames.keys()
-                            if key < target_k - 2 and key != self._utt_max_ready
-                        ]
-                        for key in stale:
-                            self._utt_frames.pop(key, None)
-                    if cand is not None:
-                        frame_bgr = cand
-                        pair_index = target_k
-                        active_speech = target_k < total_speech
-                        if active_speech:
-                            self._lip_frames_shown += 1
-                        else:
-                            self._fade_frames_shown += 1
-                        av_offset_ms = (target_k * period - (played_samples / 48000.0)) * 1000.0
+            at = self.audio_track.utterance_frame(cur_utt_id, frame_idx * self._spf)
+            if at is not None:
+                # Khung k và mẫu âm thanh k*1920 của câu có cùng PTS trên đồng hồ chung
+                target_k, offset = at
+                frame_bgr, _ = self._pick_frame(target_k)
+                if frame_bgr is not None:
+                    pair_index = target_k
+                    active_speech = target_k < total_speech
+                    if active_speech:
+                        self._lip_frames_shown += 1
                     else:
-                        self._mid_utterance_idle_cuts += 1
-                else:
-                    # Hoàn tất toàn bộ câu nói + 4 khung cross-fade -> chuyển mượt về idle
-                    with self._utt_lock:
-                        if self._utterance_id == cur_utt_id:
-                            self._utt_gate_open = False
-                            self._utt_frames.clear()
-                            self._utt_max_ready = -1
+                        self._fade_frames_shown += 1
+                    av_offset_ms = (target_k * self._spf - offset) / 48.0
 
         if frame_bgr is None:
             frame_bgr = await asyncio.to_thread(self._next_idle_frame)
@@ -798,7 +846,11 @@ class AvatarVideoTrack(VideoStreamTrack):
                 f"{frame_bgr.shape[1]}x{frame_bgr.shape[0]}, {self.fps}fps)"
             )
         video_frame = VideoFrame.from_ndarray(frame_bgr, format="bgr24").reformat(format="yuv420p")
-        video_frame.pts = video_pts
+        if not active_speech:
+            self._pts_shift = int(self._enc_ms * self.VIDEO_CLOCK_RATE / 1000.0)
+        pts = max(self._last_pts + 1, frame_idx * self._pts_step + self._pts_shift)
+        self._last_pts = pts
+        video_frame.pts = pts
         video_frame.time_base = Fraction(1, self.VIDEO_CLOCK_RATE)
-        self._frame_idx += 1
+        self._frame_idx = frame_idx + 1
         return video_frame

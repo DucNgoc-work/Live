@@ -40,6 +40,21 @@ def _extract_preview_jpeg(avatar_dir: Path) -> bytes:
     return b""
 
 
+def _model_notes(avatar_dir: Path) -> dict:
+    """Cảnh báo theo từng model khi nhân vật chưa có dữ liệu cần thiết."""
+    notes = {}
+    name = avatar_dir.name
+    ul_root = Path("models/ultralight")
+    checkpoints = (
+        avatar_dir / "ultralight.pth", ul_root / f"{name}.pth", ul_root / name / "ultralight.pth", Path("models/ultralight.pth"),
+    )
+    if not any(p.is_file() for p in checkpoints):
+        notes["ultralight"] = f"{name} chưa được huấn luyện cho Ultralight nên miệng chỉ chuyển động đơn giản. Hãy chọn Wav2Lip hoặc MuseTalk."
+    if not (avatar_dir / "latents.pt").is_file():
+        notes["musetalk"] = f"Lần đầu dùng MuseTalk với {name} cần thêm thời gian chuẩn bị dữ liệu."
+    return notes
+
+
 async def api_avatar_previews(request: web.Request) -> web.Response:
     items = []
     meta_map = {}
@@ -59,6 +74,7 @@ async def api_avatar_previews(request: web.Request) -> web.Response:
                 "model": model_name,
                 "thumb": f"/api/avatar_preview/{d.name}",
                 "has_media": (d / "frames").is_dir() or (d / "full_imgs").is_dir() or (d / "source.mp4").is_file(),
+                "model_notes": _model_notes(d),
             })
     return web.json_response({"avatars": items})
 

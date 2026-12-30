@@ -24,6 +24,16 @@ avatar:
   face_enhance: "auto"       # "auto" (GFPGAN/CodeFormer neu co san tren GPU, mac dinh unsharp), "unsharp", "gfpgan", "codeformer", "off"
   face_enhance_weight: 0.65
 
+# Khớp khẩu hình, dùng chung cho Wav2Lip, Ultralight và MuseTalk
+sync:
+  audio_video_sync_offset: 0   # ms. Dương: hình miệng muộn hơn; âm: hình miệng sớm hơn (giới hạn ±300)
+  per_model:                   # cộng thêm riêng cho từng model
+    wav2lip: 0
+    ultralight: 0
+    musetalk: 0
+  silence_threshold_db: -42    # dưới mức này coi là khoảng lặng
+  min_silence_ms: 200          # khoảng lặng ngắn hơn vẫn tính là đang nói
+
 tts:
   engine: "xtts"
   voice: "data/avatars/phuongloan/ref.wav"
@@ -49,3 +59,7 @@ llm:
   base_url: "https://api.openai.com/v1"
   model: "gpt-4o-mini"
   system_prompt: "Bạn là trợ lý ảo thân thiện, trả lời ngắn gọn bằng tiếng Việt."
+
+performance:
+  # Dò thuật toán tích chập nhanh nhất khi nạp model. Đặt false để Bật Live nhanh hơn (đo trên RTX 3050: FPS như nhau).
+  cudnn_benchmark: true

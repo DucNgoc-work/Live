@@ -9,6 +9,15 @@ class Audio2Feature():
         self.processor = Wav2Vec2Processor.from_pretrained("./models/hubert-large-ls960-ft")
         self.model = HubertModel.from_pretrained("./models/hubert-large-ls960-ft").to(self.device) #.half()
         self.model.requires_grad_(False)
+        self.model.eval()
+
+    @torch.inference_mode()
+    def encode_normalized(self, pcm):
+        """HuBERT fp16 (trên CUDA) cho một đoạn PCM 16 kHz đã chuẩn hoá -> [T, 1024] float32."""
+        x = torch.from_numpy(np.asarray(pcm, dtype=np.float32))[None].to(self.device)
+        with torch.autocast("cuda", dtype=torch.float16, enabled=self.device == 'cuda'):
+            out = self.model(x).last_hidden_state
+        return out[0].float().cpu().numpy()
 
 
     @torch.no_grad()

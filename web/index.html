@@ -890,7 +890,7 @@
           <div class="video-box" id="mainVideoBox">
             <div id="livePausedOverlay">
               <div class="pause-pill">⏸ TẠM NGHỈ</div>
-              <div style="font-size:12.5px;opacity:0.88;">Bấm "Kết nối lại" để tiếp tục phát Live</div>
+              <div style="font-size:12.5px;opacity:0.88;">Bấm "Bật Live" để tiếp tục</div>
             </div>
             <div id="shopLiveOverlay" class="shop-live-overlay" style="display:none;">
               <div class="shop-top-bar">
@@ -1029,8 +1029,12 @@
     let connectSeq = 0;
     let offerAbortController = null;
     let fallbackCheckTimer = null;
+    let lastSessionId = null; // giữ lại sau khi Tắt Live để máy chủ bỏ đúng model cũ khỏi GPU
     window.getCurrentSessionId = () => sessionId;
-    window.isAvatarConnecting = () => isConnecting;
+    window.isAvatarConnecting = () => isConnecting || Boolean(reconnectTimer);
+    let reconnectTimer = null; // đang chờ tự nối lại
+    let reconnectTries = 0;
+    let stopCount = 0; // tăng mỗi khi người dùng chủ động Tắt Live
 
     function resetAudioElement(audioEl) {
       if (!audioEl) return;
@@ -1044,8 +1048,11 @@
       } catch (_) {}
     }
 
-    function disconnectAvatar() {
+    function closePeer() {
       connectSeq += 1;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+      if (window.LiveSpeech) window.LiveSpeech.reset();
       if (offerAbortController) {
         try { offerAbortController.abort(); } catch (_) {}
         offerAbortController = null;
@@ -1085,7 +1092,11 @@
         window.setAudioStateBadge("paused");
       }
     }
-    window.disconnectAvatar = disconnectAvatar;
+    window.disconnectAvatar = () => {
+      stopCount += 1;
+      closePeer();
+      setStatus(false, "Sẵn sàng");
+    };
 
     function isWebRtcLive() {
       const fb = document.getElementById("avatarFallback");
@@ -1115,19 +1126,33 @@
       box.scrollTop = box.scrollHeight;
     }
 
-    async function connectAvatar() {
+    // Mất kết nối ngoài ý muốn: bỏ phiên hỏng và tự nối lại, tối đa 3 lần. Trả về false khi đã hết lượt.
+    function recoverLive(reason) {
+      if (reconnectTries >= 3) return false;
+      const delay = [500, 2000, 5000][reconnectTries];
+      reconnectTries += 1;
+      closePeer();
+      setStatus(false, `Đang kết nối lại (${reconnectTries}/3)...`);
+      addSubtitle(`${reason} Tự kết nối lại lần ${reconnectTries}/3.`);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connectAvatar(true);
+      }, delay);
+      return true;
+    }
+
+    async function connectAvatar(isRetry) {
       if (isConnecting) return;
-      disconnectAvatar();
+      if (isRetry !== true) reconnectTries = 0;
+      closePeer();
       isConnecting = true;
       const mySeq = ++connectSeq;
       const avatarId = document.getElementById("avatarId").value.trim() || "chinh";
       const avatarModel = (document.getElementById("avatarModel") && document.getElementById("avatarModel").value) || "wav2lip";
       const _ov = document.getElementById("livePausedOverlay");
       if (_ov) _ov.style.display = "none";
-      const _ltOv = document.getElementById("ltStandbyOverlay");
-      if (_ltOv) _ltOv.classList.remove("show");
       resetAudioElement(document.getElementById("ttsAudio"));
-      if (window.LiveAudioControl) window.LiveAudioControl.apply();
+      if (window.LiveAudioControl) window.LiveAudioControl.unmute();
       setStatus(false, "Đang kết nối...");
 
       const myPc = new RTCPeerConnection();
@@ -1150,6 +1175,7 @@
         const switchToVideoFeed = (reason) => {
           if (switchedToFeed || mySeq !== connectSeq || pc !== myPc) return;
           switchedToFeed = true;
+          if (window.LiveSpeech) window.LiveSpeech.reset();
           if (fallbackCheckTimer) {
             clearTimeout(fallbackCheckTimer);
             fallbackCheckTimer = null;
@@ -1162,7 +1188,9 @@
             myPc.onconnectionstatechange = null;
             myPc.close();
           } catch (_) {}
+          video.srcObject = null; // mất WebRTC thì tiếng phải tắt ngay cùng hình
           if (sidForFeed) {
+            interruptTalk(true).catch(() => {});
             fetch(`/api/session/${encodeURIComponent(sidForFeed)}/detach_webrtc`, { method: "POST" }).catch(() => {});
           }
           video.style.display = "none";
@@ -1176,16 +1204,26 @@
           addSubtitle(reason || "Tự động chuyển sang Live Stream (/video_feed) để chạy mượt trên máy.");
         };
 
+        const giveUp = (message) => {
+          closePeer();
+          setStatus(false, "Chưa kết nối");
+          addSubtitle(message);
+        };
+
         myPc.oniceconnectionstatechange = () => {
           if (mySeq !== connectSeq || pc !== myPc) return;
           addSubtitle("ICE state: " + myPc.iceConnectionState);
-          if (myPc.iceConnectionState === "failed" || myPc.iceConnectionState === "disconnected") {
-            switchToVideoFeed("WebRTC ICE bị gián đoạn -> tự động chuyển sang Live Stream (/video_feed).");
-          }
         };
         myPc.onconnectionstatechange = () => {
           if (mySeq !== connectSeq || pc !== myPc) return;
           addSubtitle("WebRTC state: " + myPc.connectionState);
+          if (!["disconnected", "failed", "closed"].includes(myPc.connectionState)) return;
+          if (window.LiveSpeech) window.LiveSpeech.reset();
+          // "disconnected" có thể tự hồi phục, chờ một chút rồi mới bỏ kết nối này
+          setTimeout(() => {
+            if (mySeq !== connectSeq || pc !== myPc || myPc.connectionState === "connected") return;
+            if (!recoverLive("Mất kết nối WebRTC.")) giveUp("Không nối lại được WebRTC. Bấm \"Bật Live\" để thử lại.");
+          }, myPc.connectionState === "disconnected" ? 4000 : 0);
         };
         myPc.ontrack = (evt) => {
           if (mySeq !== connectSeq || pc !== myPc) return;
@@ -1209,10 +1247,6 @@
           }
           if (window.LiveAudioControl) {
             window.LiveAudioControl.ensureLiveAudioPlaying();
-            if (evt.track.kind === "audio" && typeof window.setAudioStateBadge === "function") {
-              const st = window.LiveAudioControl.getState();
-              window.setAudioStateBadge(st.muted ? "paused" : "playing");
-            }
           } else {
             video.muted = false;
             video.play().catch(() => {});
@@ -1245,6 +1279,7 @@
           return;
         }
 
+        const offerTimeout = setTimeout(() => myAbort.abort(), 120000);
         const res = await fetch("/offer", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1253,9 +1288,11 @@
             sdp: myPc.localDescription.sdp,
             type: myPc.localDescription.type,
             avatar_id: avatarId,
-            model: avatarModel
+            model: avatarModel,
+            previous_sessionid: sessionId || lastSessionId || ""
           })
         });
+        clearTimeout(offerTimeout);
         const answer = await res.json();
         if (!res.ok) throw new Error(answer.error || "Kết nối thất bại");
 
@@ -1265,6 +1302,7 @@
         }
 
         sessionId = answer.sessionid || answer.session_id || answer.sid;
+        lastSessionId = sessionId;
         await myPc.setRemoteDescription(new RTCSessionDescription({ sdp: answer.sdp, type: answer.type }));
         if (mySeq !== connectSeq || pc !== myPc) {
           if (mySeq === connectSeq) isConnecting = false;
@@ -1274,6 +1312,7 @@
         isConnecting = false;
         setStatus(true, "Đã kết nối (" + avatarId + ")");
         addSubtitle("Đã kết nối WebRTC với Avatar: " + avatarId + " (Session: " + sessionId + ")");
+        if (answer.warning) addSubtitle("⚠️ " + answer.warning);
         video.style.display = "block";
         if (fallbackImg) fallbackImg.style.display = "none";
         if (window.LiveAudioControl) window.LiveAudioControl.ensureLiveAudioPlaying();
@@ -1281,18 +1320,21 @@
         fallbackCheckTimer = setTimeout(() => {
           fallbackCheckTimer = null;
           if (mySeq !== connectSeq || pc !== myPc) return;
-          const hasDecodedVideo = video.videoWidth > 0 && video.readyState >= 2 && !video.paused;
+          const hasDecodedVideo = video.videoWidth > 0 && video.readyState >= 2;
           const isWebRtcConnected = (
             myPc.connectionState === "connected" ||
             myPc.iceConnectionState === "connected" ||
             myPc.iceConnectionState === "completed"
           );
-          if (!hasDecodedVideo || !isWebRtcConnected) {
+          if (hasDecodedVideo && isWebRtcConnected) {
+            reconnectTries = 0;
+          } else if (!recoverLive("Chưa nhận được hình qua WebRTC.")) {
             switchToVideoFeed("WebRTC không giải mã được video -> tự động chuyển sang Live Stream (/video_feed).");
           }
         }, 6000);
       } catch (err) {
-        if ((err && err.name === "AbortError") || mySeq !== connectSeq) return;
+        if (mySeq !== connectSeq) return;
+        if (err && err.name === "AbortError") err = new Error("Máy chủ không trả lời sau 120 giây.");
         isConnecting = false;
         if (offerAbortController === myAbort) offerAbortController = null;
         if (pc === myPc) {
@@ -1304,100 +1346,95 @@
             myPc.close();
           } catch (_) {}
         }
+        // TypeError: không tới được máy chủ (ví dụ đang khởi động lại)
+        if (err instanceof TypeError && recoverLive("Không liên lạc được máy chủ.")) return;
+        closePeer();
         setStatus(false, "Chưa kết nối");
         addSubtitle("Lỗi kết nối: " + err.message);
       }
     }
     window.connectAvatar = connectAvatar;
 
-    async function sendTalk() {
-      const webrtcActive = isWebRtcLive();
-      const ttsAudioEl = document.getElementById("ttsAudio");
-      if (webrtcActive) {
-        if (ttsAudioEl && ttsAudioEl.hasAttribute("src")) {
-          try { ttsAudioEl.removeAttribute("src"); } catch (_) {}
-        }
+    // Âm thanh CHỈ phát qua WebRTC cùng khung hình đã nhép miệng. Hàm này tự Bật Live khi cần và chờ tới khi
+    // kết nối xong, có đủ track hình + tiếng và đã giải mã được khung hình đầu tiên.
+    let ensureLivePromise = null;
+    function liveMediaReady() {
+      const video = document.getElementById("avatarVideo");
+      const stream = video && video.srcObject;
+      if (!pc || pc.connectionState !== "connected" || !stream || !sessionId) return false;
+      const live = (list) => list.some((t) => t.readyState === "live" && !t.muted);
+      return live(stream.getVideoTracks()) && live(stream.getAudioTracks()) && video.videoWidth > 0 && video.readyState >= 2;
+    }
+    function ensureLive(timeoutMs = 120000) {
+      if (liveMediaReady()) {
         if (window.LiveAudioControl) window.LiveAudioControl.ensureLiveAudioPlaying();
+        return Promise.resolve();
       }
-      const text = document.getElementById("inputText").value.trim();
-      const mode = document.getElementById("talkMode").value;
-      const interrupt = document.getElementById("interruptSwitch").checked;
-      const voice = document.getElementById("refAudio").value.trim() || "vi-VN-HoaiMyNeural";
-      const avatarId = (document.getElementById("avatarId") && document.getElementById("avatarId").value.trim()) || "chinh";
-      if (!text) return;
-
-      let replyText = text;
-      let serverAudioUrl = "";
-      let usedEngine = "";
-      if (sessionId) {
-        try {
-          if (interrupt) await interruptTalk(true);
-          const res = await fetch("/human", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              sessionid: sessionId,
-              avatar_id: avatarId,
-              voice,
-              text,
-              type: mode,
-              interrupt,
-              defer_play: !webrtcActive
-            })
-          });
-          const data = await res.json();
-          if (!res.ok) {
-            addSubtitle("Lỗi /human: " + (data.error || res.status));
-          } else {
-            if (data.reply) replyText = data.reply;
-            if (data.audio_url) serverAudioUrl = data.audio_url;
-            if (data.tts_engine) usedEngine = data.tts_engine;
+      if (ensureLivePromise) return ensureLivePromise;
+      const connecting = isConnecting || reconnectTimer || (pc && ["new", "connecting", "connected"].includes(pc.connectionState));
+      if (!connecting) {
+        const overlay = document.getElementById("livePausedOverlay");
+        if (overlay) overlay.style.display = "none";
+        connectAvatar();
+      }
+      const stops = stopCount;
+      window.setAudioStateBadge && window.setAudioStateBadge("connecting");
+      ensureLivePromise = new Promise((resolve, reject) => {
+        const started = Date.now();
+        const timer = setInterval(() => {
+          let error = "";
+          if (liveMediaReady()) {
+            clearInterval(timer);
+            if (window.LiveAudioControl) window.LiveAudioControl.ensureLiveAudioPlaying();
+            resolve();
+            return;
           }
-        } catch (err) {
-          addSubtitle("Lỗi /human: " + err.message);
-        }
-      }
+          if (stops !== stopCount) error = "Đã Tắt Live nên không phát câu này.";
+          else if (!isConnecting && !pc && !reconnectTimer) error = "Không kết nối được WebRTC nên chưa phát âm thanh.";
+          else if (Date.now() - started > timeoutMs) error = "Chờ kết nối Live quá lâu.";
+          if (error) {
+            clearInterval(timer);
+            reject(new Error(error));
+          }
+        }, 80);
+      }).finally(() => { ensureLivePromise = null; });
+      return ensureLivePromise;
+    }
+    window.ensureLive = ensureLive;
 
-      const tag = (mode === "chat" ? "AI" : "TTS") + (usedEngine ? ` [${usedEngine}]` : "");
-      addSubtitle(`${tag}: ${replyText}`);
-
-      // Khi WebRTC đang live: âm thanh phát trực tiếp qua audio track của <video id="avatarVideo">
-      if (webrtcActive) {
-        if (window.LiveAudioControl) window.LiveAudioControl.ensureLiveAudioPlaying();
-        return;
-      }
-
-      // Khi dùng fallback MJPEG (/video_feed): phát qua <audio id="ttsAudio">
-      if (serverAudioUrl) {
-        playDirectAudioUrl(serverAudioUrl);
-        return;
-      }
-
-      // Dự phòng khi chưa kết nối phiên WebRTC
-      if (window.playLiveTts) {
-        window.playLiveTts(replyText, voice);
-      } else {
-        const audioEl = document.getElementById("ttsAudio");
-        const url = "/api/tts_play?sessionid=" + encodeURIComponent(sessionId || "") + "&avatar_id=" + encodeURIComponent(avatarId) + "&text=" + encodeURIComponent(replyText) + "&voice=" + encodeURIComponent(voice) + "&t=" + Date.now();
-        if (audioEl) {
-          audioEl.src = url;
-          if (window.LiveAudioControl) window.LiveAudioControl.apply();
-          audioEl.play().catch(() => {});
-        }
+    // Chạy một yêu cầu nói: Bật Live -> gửi máy chủ -> theo dõi trạng thái phát thật
+    async function speakThroughLive(send) {
+      try {
+        await ensureLive();
+        window.LiveSpeech.pending();
+        const res = await send(sessionId);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Máy chủ báo lỗi " + res.status);
+        window.LiveSpeech.watch();
+        return data;
+      } catch (err) {
+        window.LiveSpeech.reset();
+        addSubtitle("⚠️ " + err.message);
+        return null;
       }
     }
 
-    function syncServerLipAudio(action, offsetSec = 0, playbackRate = 1.0) {
-      if (!sessionId) return;
-      fetch(`/api/session_audio/${encodeURIComponent(sessionId)}/sync`, {
+    async function sendTalk(textOverride) {
+      const text = (typeof textOverride === "string" ? textOverride : document.getElementById("inputText").value).trim();
+      if (!text) return;
+      const mode = document.getElementById("talkMode").value;
+      const interrupt = document.getElementById("interruptSwitch").checked;
+      const voice = document.getElementById("refAudio").value.trim() || "vi-VN-HoaiMyNeural";
+      const avatarId = document.getElementById("avatarId").value.trim() || "chinh";
+      const data = await speakThroughLive((sid) => fetch("/human", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action,
-          offset_sec: Number(offsetSec || 0),
-          playback_rate: Number(playbackRate || 1.0)
-        })
-      }).catch(() => {});
+        body: JSON.stringify({ sessionid: sid, avatar_id: avatarId, voice, text, type: mode, interrupt, defer_play: false })
+      }));
+      if (data) {
+        const tag = (mode === "chat" ? "AI" : "TTS") + (data.tts_engine ? ` [${data.tts_engine}]` : "");
+        addSubtitle(`${tag}: ${data.reply || text}`);
+      }
     }
 
     let _avatarVoicesCache = null;
@@ -1420,88 +1457,40 @@
       } catch (_) {}
     }
 
-    function playDirectAudioUrl(url) {
-      const audioEl = document.getElementById("ttsAudio");
-      if (!audioEl || !url) return;
-      audioEl.pause();
-      audioEl.srcObject = null;
-      audioEl.src = url;
-      if (window.LiveAudioControl) {
-        window.LiveAudioControl.apply();
-      }
-      audioEl.load();
-      audioEl.play().then(() => {
-        if (window.LiveAudioControl) window.LiveAudioControl.apply();
-      }).catch(() => {});
-    }
-
     async function interruptTalk(silent = false) {
-      const audioEl = document.getElementById("ttsAudio");
-      if (audioEl) {
-        try { audioEl.pause(); } catch (_) {}
-      }
+      if (window.LiveSpeech) window.LiveSpeech.reset();
       if (!sessionId) return;
       await fetch("/interrupt_talk", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sessionid: sessionId })
       });
-      if (window.LiveAudioControl) window.LiveAudioControl.apply();
       if (!silent) addSubtitle("Đã gửi lệnh ngắt lời.");
     }
 
     async function uploadAudio() {
-      if (!sessionId) return alert("Hãy bấm 'Bắt đầu kết nối' trước!");
       const f = document.getElementById("audioFile").files[0];
       if (!f) return alert("Vui lòng chọn tệp âm thanh!");
-      const avatarId = (document.getElementById("avatarId") && document.getElementById("avatarId").value.trim()) || "chinh";
-      const webrtcActive = isWebRtcLive();
-      if (webrtcActive) {
-        const audioEl = document.getElementById("ttsAudio");
-        if (audioEl && audioEl.hasAttribute("src")) { try { audioEl.removeAttribute("src"); } catch (_) {} }
-        if (window.LiveAudioControl) window.LiveAudioControl.ensureLiveAudioPlaying();
-      }
-      const fd = new FormData();
-      fd.append("sessionid", sessionId);
-      fd.append("avatar_id", avatarId);
-      fd.append("defer_play", webrtcActive ? "0" : "1");
-      fd.append("file", f);
-      const res = await fetch("/humanaudio", { method: "POST", body: fd });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        addSubtitle(`Đang phát âm thanh (${f.name}, ${data.duration_sec || 0}s) khớp khẩu hình...`);
-        if (!webrtcActive && data.audio_url) playDirectAudioUrl(data.audio_url);
-      } else {
-        addSubtitle("Lỗi /humanaudio: " + (data.error || res.status));
-      }
+      const avatarId = document.getElementById("avatarId").value.trim() || "chinh";
+      const data = await speakThroughLive((sid) => {
+        const fd = new FormData();
+        fd.append("sessionid", sid);
+        fd.append("avatar_id", avatarId);
+        fd.append("defer_play", "0");
+        fd.append("file", f);
+        return fetch("/humanaudio", { method: "POST", body: fd });
+      });
+      if (data) addSubtitle(`Đang phát âm thanh (${f.name}, ${data.duration_sec || 0}s) khớp khẩu hình...`);
     }
 
     async function playAvatarRefAudio() {
-      if (!sessionId) return alert("Hãy bấm 'Bắt đầu kết nối' trước!");
-      const avatarId = (document.getElementById("avatarId") && document.getElementById("avatarId").value.trim()) || "chinh";
-      const webrtcActive = isWebRtcLive();
-      if (webrtcActive) {
-        const audioEl = document.getElementById("ttsAudio");
-        if (audioEl && audioEl.hasAttribute("src")) { try { audioEl.removeAttribute("src"); } catch (_) {} }
-        if (window.LiveAudioControl) window.LiveAudioControl.ensureLiveAudioPlaying();
-      }
-      const res = await fetch("/humanaudio", {
+      const avatarId = document.getElementById("avatarId").value.trim() || "chinh";
+      const data = await speakThroughLive((sid) => fetch("/humanaudio", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionid: sessionId,
-          avatar_id: avatarId,
-          use_ref: true,
-          defer_play: !webrtcActive
-        })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        addSubtitle(`Đang phát giọng gốc của '${avatarId}' (${data.duration_sec || 0}s) khớp khẩu hình...`);
-        if (!webrtcActive && data.audio_url) playDirectAudioUrl(data.audio_url);
-      } else {
-        addSubtitle("Không phát được giọng gốc: " + (data.error || res.status));
-      }
+        body: JSON.stringify({ sessionid: sid, avatar_id: avatarId, use_ref: true, defer_play: false })
+      }));
+      if (data) addSubtitle(`Đang phát giọng gốc của '${avatarId}' (${data.duration_sec || 0}s) khớp khẩu hình...`);
     }
 
     async function recordAction(type) {
@@ -2017,233 +2006,6 @@
 
 <script src="/web/live-toggle.js"></script>
 
-<!-- SOFT_LIVE_TOGGLE_START -->
-<style>
-  .lt-video-wrap { position: relative !important; }
-  #ltStandbyOverlay {
-    position: absolute;
-    inset: 0;
-    display: none;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    background: rgba(15, 23, 42, 0.92);
-    color: #fff;
-    border-radius: 10px;
-    z-index: 20;
-    font-family: inherit;
-    text-align: center;
-    padding: 16px;
-  }
-  #ltStandbyOverlay.show { display: flex; }
-  #ltStandbyOverlay .lt-ov-title { font-size: 16px; font-weight: 600; }
-  #ltStandbyOverlay .lt-ov-sub { font-size: 13px; color: #cbd5e1; }
-  #ltStandbyOverlay .lt-ov-btn {
-    margin-top: 4px;
-    border: none;
-    border-radius: 8px;
-    padding: 8px 16px;
-    font-size: 13px;
-    font-weight: 600;
-    background: #22c55e;
-    color: #fff;
-    cursor: pointer;
-  }
-  #ltStandbyOverlay .lt-ov-btn:hover { opacity: 0.92; }
-</style>
-
-<script>
-(function () {
-  let softPaused = false;
-  let savedImgSrc = null;
-  let frozenTimerText = "";
-  let timerObserver = null;
-
-  function findLiveButton() {
-    return Array.from(document.querySelectorAll("button")).find((b) =>
-      /Tắt Live|Bật Live|Tiếp tục Live|Stop Live|Start Live/i.test(b.textContent || "")
-    );
-  }
-
-  function findLiveSwitch() {
-    const liveBtn = findLiveButton();
-    const container = liveBtn ? liveBtn.closest("div")?.parentElement : document;
-    return (container || document).querySelector('input[type="checkbox"]');
-  }
-
-  function findTimerAndLiveBadge() {
-    const allEls = Array.from(document.querySelectorAll("span, div"));
-    const timerEl = allEls.find((el) => el.children.length === 0 && /^\d{2}:\d{2}$/.test((el.textContent || "").trim()));
-    const liveBadgeEl = allEls.find((el) => el.children.length === 0 && /•\s*LIVE|LIVE|TẠM NGHỈ/i.test((el.textContent || "").trim()));
-    return { timerEl, liveBadgeEl };
-  }
-
-  function ensureOverlay() {
-    const media = document.querySelector("video") || document.querySelector("img[alt*='Live'], img[id*='video']");
-    if (!media || !media.parentElement) return null;
-    media.parentElement.classList.add("lt-video-wrap");
-
-    let ov = document.getElementById("ltStandbyOverlay");
-    if (!ov) {
-      ov = document.createElement("div");
-      ov.id = "ltStandbyOverlay";
-      ov.innerHTML = `
-        <div class="lt-ov-title">⏸ Live đang tạm nghỉ</div>
-        <div class="lt-ov-sub">Kết nối WebRTC vẫn được giữ nguyên</div>
-        <button type="button" class="lt-ov-btn" id="ltResumeOverlayBtn">▶ Bật lại ngay</button>
-      `;
-      media.parentElement.appendChild(ov);
-      ov.querySelector("#ltResumeOverlayBtn").addEventListener("click", () => setSoftLive(true));
-    }
-    return ov;
-  }
-
-  async function interruptSpeech() {
-    try {
-      const sid =
-        (typeof window.getCurrentSessionId === "function" && window.getCurrentSessionId()) ||
-        (typeof sessionId !== "undefined" && sessionId) ||
-        "";
-      if (!sid) return;
-      await fetch("/interrupt_talk", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionid: sid })
-      });
-    } catch (_) {}
-  }
-
-  function toggleTimerFreeze(freeze) {
-    const { timerEl, liveBadgeEl } = findTimerAndLiveBadge();
-    if (liveBadgeEl) {
-      liveBadgeEl.textContent = freeze ? "• TẠM NGHỈ" : "• LIVE";
-      liveBadgeEl.style.color = freeze ? "#64748b" : "";
-    }
-    if (!timerEl) return;
-
-    if (freeze) {
-      frozenTimerText = timerEl.textContent;
-      if (timerObserver) timerObserver.disconnect();
-      timerObserver = new MutationObserver(() => {
-        if (softPaused && timerEl.textContent !== frozenTimerText) {
-          timerEl.textContent = frozenTimerText;
-        }
-      });
-      timerObserver.observe(timerEl, { childList: true, characterData: true, subtree: true });
-    } else if (timerObserver) {
-      timerObserver.disconnect();
-      timerObserver = null;
-    }
-  }
-
-  function updateUI(active) {
-    const liveBtn = findLiveButton();
-    const sw = findLiveSwitch();
-    const ov = ensureOverlay();
-
-    if (sw) sw.checked = active;
-    if (ov) ov.classList.toggle("show", !active);
-
-    if (liveBtn) {
-      if (active) {
-        liveBtn.textContent = "■ Tắt Live";
-        liveBtn.style.background = "#ef4444";
-        liveBtn.style.color = "#fff";
-      } else {
-        liveBtn.textContent = "▶ Bật Live";
-        liveBtn.style.background = "#16a34a";
-        liveBtn.style.color = "#fff";
-      }
-    }
-    toggleTimerFreeze(!active);
-  }
-
-  function hasActiveConnection() {
-    if (typeof window.isAvatarConnecting === "function" && window.isAvatarConnecting()) {
-      return false;
-    }
-    const v = document.getElementById("avatarVideo") || document.querySelector("video");
-    const fb = document.getElementById("avatarFallback");
-    const pcLive =
-      typeof pc !== "undefined" &&
-      pc &&
-      ["connected", "connecting"].includes(pc.connectionState);
-    const vLive = Boolean(v && v.srcObject && v.srcObject.active);
-    const fbLive = Boolean(fb && fb.style.display !== "none" && /video_feed/.test(fb.getAttribute("src") || ""));
-    return Boolean(pcLive || vLive || fbLive);
-  }
-
-  async function setSoftLive(active) {
-    softPaused = !active;
-
-    // 1. Tắt/bật toàn bộ <video> và <audio> + track WebRTC
-    document.querySelectorAll("video, audio").forEach((el) => {
-      if (el.srcObject && typeof el.srcObject.getTracks === "function") {
-        el.srcObject.getTracks().forEach((t) => (t.enabled = active));
-      }
-      if (!active) {
-        el.muted = true;
-        el.pause();
-      }
-    });
-
-    if (active) {
-      if (window.LiveAudioControl) {
-        window.LiveAudioControl.ensureLiveAudioPlaying();
-      } else {
-        const v = document.getElementById("avatarVideo") || document.querySelector("video");
-        if (v) {
-          v.muted = false;
-          v.play().catch(() => {});
-        }
-      }
-    }
-
-    // 2. Nếu khung hình là <img> (luồng MJPEG) thì ngắt tải frame ngầm khi tắt
-    const liveImg = document.querySelector("img[alt*='Live'], img[id*='video']");
-    if (liveImg) {
-      if (!active && liveImg.src) {
-        savedImgSrc = liveImg.src;
-        liveImg.removeAttribute("src");
-      } else if (active && savedImgSrc) {
-        liveImg.src = savedImgSrc;
-      }
-    }
-
-    if (!active) {
-      await interruptSpeech();
-    }
-    updateUI(active);
-  }
-
-  window.addEventListener("DOMContentLoaded", () => {
-    ensureOverlay();
-
-    document.addEventListener("click", (e) => {
-      const btn = e.target.closest("button");
-      if (btn && /Tắt Live|Bật Live|Tiếp tục Live/i.test(btn.textContent || "")) {
-        if (!softPaused && !hasActiveConnection()) return;
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        setSoftLive(softPaused);
-      }
-    }, true);
-
-    document.addEventListener("change", (e) => {
-      const sw = findLiveSwitch();
-      if (sw && e.target === sw) {
-        if (!softPaused && !hasActiveConnection()) return;
-        e.stopImmediatePropagation();
-        setSoftLive(sw.checked);
-      }
-    }, true);
-  });
-})();
-</script>
-<!-- SOFT_LIVE_TOGGLE_END -->
-
-
 <!-- ROOM_AVATAR_SYNC_START -->
 <script>
 (function () {
@@ -2424,296 +2186,98 @@
 </style>
 <script id="live-audio-sync-patch">
 (function () {
-  let ttsAbort = null;
-  let lastBlobUrl = null;
-  let lastPayload = null;
-  let usingSpeechFallback = false;
+  // Trạng thái hiển thị lấy từ máy chủ (câu nói đang phát trong track WebRTC), không suy từ nút tắt tiếng.
+  let state = "paused";
+  let pollTimer = null;
+  let pollSeq = 0;
 
-  const getAudio = () => document.getElementById("ttsAudio");
-  const getVideo = () => document.getElementById("avatarVideo");
-  const hasSource = (a) => Boolean(a && (a.srcObject || a.currentSrc || a.src));
-
-  function getCurrentVolume() {
-    if (window.LiveAudioControl && typeof window.LiveAudioControl.getState === "function") {
-      const st = window.LiveAudioControl.getState();
-      return st.muted ? 0 : st.volume;
-    }
-    const sl = document.querySelector('#live-control-console input[type="range"]');
-    if (!sl) return 0.8;
-    const max = parseFloat(sl.max) || 1;
-    return Math.max(0, Math.min(1, parseFloat(sl.value) / max));
-  }
-
-  function setStatus(state, msg) {
+  function setStatus(next) {
+    if (next === state && document.getElementById("audioStateBadge")?.dataset.state === next) return;
+    state = next;
     const badge = document.getElementById("audioStateBadge");
     const playBtn = document.querySelector("#live-control-console .cc-play-btn");
     const icPlay = playBtn && playBtn.querySelector(".ic-play");
     const icPause = playBtn && playBtn.querySelector(".ic-pause");
-
     if (icPlay && icPause) {
-      icPlay.style.display = state === "playing" ? "none" : "block";
-      icPause.style.display = state === "playing" ? "block" : "none";
+      icPlay.style.display = next === "playing" ? "none" : "block";
+      icPause.style.display = next === "playing" ? "block" : "none";
     }
-    if (playBtn) playBtn.classList.toggle("needs-click", state === "blocked");
-
-    if (badge) {
-      const map = {
-        playing: ["audio-state-badge", "● Đang phát âm thanh"],
-        loading: ["audio-state-badge loading", "● Đang tạo giọng nói..."],
-        error: ["audio-state-badge error", "● Lỗi nguồn âm thanh"],
-        blocked: ["audio-state-badge paused", "● Chờ bấm Play"],
-        paused: ["audio-state-badge paused", "● Sẵn sàng"]
-      };
-      const [cls, txt] = map[state] || map.paused;
-      badge.className = cls;
-      badge.textContent = txt;
-    }
+    if (!badge) return;
+    const map = {
+      connecting: ["audio-state-badge loading", "● Đang Bật Live..."],
+      loading: ["audio-state-badge loading", "● Đang tạo giọng nói..."],
+      playing: ["audio-state-badge", "● Đang phát âm thanh"],
+      held: ["audio-state-badge paused", "● Đã tạm dừng"],
+      paused: ["audio-state-badge paused", "● Sẵn sàng"]
+    };
+    const [cls, txt] = map[next] || map.paused;
+    badge.className = cls;
+    badge.textContent = txt;
+    badge.dataset.state = next;
   }
   window.setAudioStateBadge = setStatus;
 
-  function stopSpeechFallback() {
-    usingSpeechFallback = false;
-    if ("speechSynthesis" in window) {
-      try { window.speechSynthesis.cancel(); } catch (_) {}
-    }
+  const sid = () => (typeof window.getCurrentSessionId === "function" && window.getCurrentSessionId()) || "";
+  const speechApi = (action) => fetch(`/api/session/${encodeURIComponent(sid())}/speech`, action ? {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action })
+  } : undefined).then((r) => (r.ok ? r.json() : { state: "idle" }));
+
+  function show(info) {
+    setStatus({ playing: "playing", preparing: "loading", paused: "held" }[info.state] || "paused");
   }
 
-  function speakWithBrowser(text, reason) {
-    if (!("speechSynthesis" in window) || !text) {
-      setStatus("error", reason || "Không thể phát âm thanh.");
-      return;
+  window.LiveSpeech = {
+    pending() {
+      this.reset();
+      setStatus("loading");
+    },
+    watch() {
+      clearTimeout(pollTimer);
+      const seq = ++pollSeq;
+      const tick = async () => {
+        let info = null;
+        try { info = sid() ? await speechApi() : { state: "idle" }; } catch (_) {}
+        if (seq !== pollSeq) return;
+        if (info) {
+          show(info);
+          if (info.state === "idle") return;
+        }
+        pollTimer = setTimeout(tick, 300);
+      };
+      tick();
+    },
+    reset() {
+      pollSeq += 1;
+      clearTimeout(pollTimer);
+      setStatus("paused");
     }
-    stopSpeechFallback();
-    usingSpeechFallback = true;
-    const u = new SpeechSynthesisUtterance(text);
-    const hasZh = /[\u4e00-\u9fff]/.test(text);
-    const hasVi = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(text);
-    u.lang = hasZh ? "zh-CN" : (hasVi ? "vi-VN" : "en-US");
-    u.volume = Math.max(0.1, getCurrentVolume());
-    const spd = document.querySelector("#live-control-console .cc-speed-sel");
-    if (spd) u.rate = parseFloat(spd.value) || 1.0;
-
-    u.onstart = () => setStatus("playing", "Đang phát qua giọng đọc trình duyệt (dự phòng khi EdgeTTS bận)");
-    u.onend = () => { usingSpeechFallback = false; setStatus("paused", "Đã phát xong. Bấm nút Play để nghe lại."); };
-    u.onerror = () => { usingSpeechFallback = false; setStatus("error", reason || "Trình duyệt không hỗ trợ đọc giọng nói."); };
-    window.speechSynthesis.speak(u);
-  }
-
-  window.playLiveTts = async function (text, voice) {
-    const audioEl = getAudio();
-    const videoEl = getVideo();
-    const cleanText = (text || "").trim();
-    if (!audioEl || !cleanText) return;
-
-    const useVoice = (voice || (document.getElementById("refAudio") && document.getElementById("refAudio").value) || "vi-VN-HoaiMyNeural").trim();
-    lastPayload = { text: cleanText, voice: useVoice };
-    stopSpeechFallback();
-
-    if (ttsAbort) ttsAbort.abort();
-    ttsAbort = new AbortController();
-
-    setStatus("loading", "Đang tổng hợp giọng nói từ server (/api/tts_play)...");
-    try {
-      const res = await fetch("/api/tts_play", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: cleanText,
-          voice: useVoice,
-          lang: "auto",
-          sessionid: (typeof sessionId !== "undefined" && sessionId) ? sessionId : "",
-          avatar_id: (document.getElementById("avatarId") && document.getElementById("avatarId").value.trim()) || ""
-        }),
-        signal: ttsAbort.signal
-      });
-      const ct = (res.headers.get("content-type") || "").toLowerCase();
-      if (!res.ok || ct.includes("application/json") || ct.includes("text/")) {
-        const errBody = await res.text().catch(() => "");
-        let msg = "Server /api/tts_play lỗi (" + res.status + ")";
-        try { const j = JSON.parse(errBody); if (j.error) msg = j.error; } catch (_) {}
-        speakWithBrowser(cleanText, msg);
-        return;
-      }
-
-      const blob = await res.blob();
-      if (!blob.size) {
-        speakWithBrowser(cleanText, "File âm thanh trả về rỗng (0 byte).");
-        return;
-      }
-
-      audioEl.pause();
-      if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
-      lastBlobUrl = URL.createObjectURL(blob);
-      audioEl.srcObject = null;
-      audioEl.src = lastBlobUrl;
-      const spd = document.querySelector("#live-control-console .cc-speed-sel");
-      if (spd) audioEl.playbackRate = parseFloat(spd.value) || 1.0;
-      if (window.LiveAudioControl) window.LiveAudioControl.apply();
-      audioEl.load();
-
-      try {
-        await audioEl.play();
-        if (window.LiveAudioControl) window.LiveAudioControl.apply();
-        setStatus("playing");
-      } catch (_) {
-        if (window.LiveAudioControl) window.LiveAudioControl.apply();
-        setStatus("blocked", "Bấm nút Play màu xanh ở thanh âm thanh phía trên để nghe");
-      }
-    } catch (err) {
-      if (err.name === "AbortError") return;
-      speakWithBrowser(cleanText, "Lỗi tải âm thanh: " + err.message);
-    }
-  };
-
-  window.playLiveTtsUrl = function (url) {
-    try {
-      const u = new URL(url, window.location.origin);
-      const t = u.searchParams.get("text") || "";
-      const v = u.searchParams.get("voice") || "";
-      if (t) return window.playLiveTts(t, v);
-    } catch (_) {}
   };
 
   function bindConsoleControls() {
-    const consoleEl = document.getElementById("live-control-console");
-    const audioEl = getAudio();
-    if (!consoleEl || !audioEl) return false;
-
-    const playBtn = consoleEl.querySelector(".cc-play-btn");
-    if (!playBtn || playBtn.dataset.bound === "2") return Boolean(playBtn);
+    const playBtn = document.querySelector("#live-control-console .cc-play-btn");
+    if (!playBtn) return false;
+    if (playBtn.dataset.bound === "2") return true;
     playBtn.dataset.bound = "2";
-
     playBtn.addEventListener("click", async () => {
-      if (usingSpeechFallback && "speechSynthesis" in window && window.speechSynthesis.speaking) {
-        stopSpeechFallback();
-        setStatus("paused", "Đã dừng phát. Bấm nút Play để nghe lại.");
-        return;
-      }
-
-      const videoEl = getVideo();
-      if (videoEl && videoEl.srcObject && !audioEl.getAttribute("src") && !audioEl.srcObject) {
-        if (window.LiveAudioControl) {
-          window.LiveAudioControl.toggleMute();
-          const st = window.LiveAudioControl.getState();
-          setStatus(st.muted ? "paused" : "playing");
-        }
-        return;
-      }
-
-      if (!hasSource(audioEl)) {
-        const inputEl = document.getElementById("inputText");
-        const fallbackTxt = (lastPayload && lastPayload.text) || (inputEl && inputEl.value.trim()) || "";
-        if (fallbackTxt) {
-          if (typeof sessionId !== "undefined" && sessionId && typeof sendTalk === "function") {
-            sendTalk();
-          } else {
-            window.playLiveTts(fallbackTxt);
-          }
-        } else {
-          setStatus("paused", "Hãy nhập nội dung vào ô văn bản rồi bấm Play hoặc Gửi.");
-        }
-        return;
-      }
-
-      if (audioEl.srcObject) {
-        if (audioEl.paused) {
-          try {
-            if (window.LiveAudioControl) window.LiveAudioControl.ensureLiveAudioPlaying();
-            else await audioEl.play();
-            setStatus("playing");
-          } catch (_) {
-            setStatus("blocked");
-          }
-        } else if (window.LiveAudioControl) {
-          window.LiveAudioControl.toggleMute();
-        }
-        return;
-      }
-
-      if (audioEl.paused) {
+      if (state === "connecting" || state === "loading") return;
+      if (state === "playing" || state === "held") {
         try {
-          if (window.LiveAudioControl) {
-            const st = window.LiveAudioControl.getState();
-            if (st.muted) window.LiveAudioControl.toggleMute();
-            window.LiveAudioControl.apply();
-          }
-          await audioEl.play();
-          if (window.LiveAudioControl) window.LiveAudioControl.apply();
-          setStatus("playing");
-        } catch (e) {
-          setStatus("error", "Không phát được âm thanh: " + e.message);
+          await speechApi(state === "playing" ? "pause" : "resume");
+          window.LiveSpeech.watch();
+        } catch (_) {
+          window.LiveSpeech.reset();
         }
-      } else {
-        audioEl.pause();
-        if (window.LiveAudioControl) window.LiveAudioControl.apply();
-        setStatus("paused", "Đã tạm dừng. Bấm nút Play để nghe tiếp.");
-      }
-    });
-
-    let syncTickTimer = null;
-    const startSyncTick = () => {
-      if (syncTickTimer) clearInterval(syncTickTimer);
-      syncTickTimer = setInterval(() => {
-        if (!audioEl || audioEl.paused || audioEl.ended) {
-          clearInterval(syncTickTimer);
-          syncTickTimer = null;
-          return;
-        }
-        if (typeof syncServerLipAudio === "function") {
-          syncServerLipAudio("tick", audioEl.currentTime || 0, audioEl.playbackRate || 1.0);
-        }
-      }, 450);
-    };
-    const stopSyncTick = () => {
-      if (syncTickTimer) {
-        clearInterval(syncTickTimer);
-        syncTickTimer = null;
-      }
-    };
-
-    audioEl.addEventListener("error", () => {
-      if (!audioEl.srcObject && !audioEl.getAttribute("src")) {
-        setStatus("paused");
         return;
       }
-      setStatus("error");
+      sendTalk();
     });
-    audioEl.addEventListener("playing", () => {
-      if (window.LiveAudioControl) window.LiveAudioControl.apply();
-      if (!audioEl.srcObject) {
-        if (typeof syncServerLipAudio === "function") {
-          syncServerLipAudio("play", audioEl.currentTime || 0, audioEl.playbackRate || 1.0);
-        }
-        startSyncTick();
-      }
-      setStatus("playing");
-    });
-    audioEl.addEventListener("ratechange", () => {
-      if (!audioEl.srcObject && !audioEl.paused && !audioEl.ended && typeof syncServerLipAudio === "function") {
-        syncServerLipAudio("tick", audioEl.currentTime || 0, audioEl.playbackRate || 1.0);
-      }
-    });
-    audioEl.addEventListener("pause", () => {
-      stopSyncTick();
-      if (window.LiveAudioControl) window.LiveAudioControl.apply();
-      if (!audioEl.srcObject && typeof syncServerLipAudio === "function") {
-        syncServerLipAudio("pause", audioEl.currentTime || 0, audioEl.playbackRate || 1.0);
-      }
-      if (!audioEl.ended) setStatus("paused", "Đã tạm dừng. Bấm nút Play để nghe tiếp.");
-    });
-    audioEl.addEventListener("ended", () => {
-      stopSyncTick();
-      if (window.LiveAudioControl) window.LiveAudioControl.apply();
-      if (!audioEl.srcObject && typeof syncServerLipAudio === "function") {
-        syncServerLipAudio("ended", 0, 1.0);
-      }
-      if (typeof window._onLiveScriptAudioEnded === "function") {
-        window._onLiveScriptAudioEnded();
-      }
-    });
-    audioEl.addEventListener("ended", () => setStatus("paused", "Đã phát xong. Bấm nút Play để nghe lại."));
     return true;
   }
+
+  // Giữ tên hàm cũ cho các phần khác của trang; nay cũng đi qua WebRTC
+  window.playLiveTts = (text) => sendTalk(String(text || ""));
 
   const tryBind = () => {
     if (bindConsoleControls()) return;
@@ -2726,33 +2290,6 @@
   else tryBind();
 })();
 </script>
-
-  <script id="pauseOverlayFix">
-    (function() {
-      const getOverlay = () => document.getElementById("livePausedOverlay");
-      const showPause = () => {
-        const ov = getOverlay();
-        if (ov) ov.style.display = "flex";
-        const v = document.getElementById("avatarVideo");
-        if (v) { try { v.pause(); } catch (_) {} }
-      };
-      const hidePause = () => {
-        const ov = getOverlay();
-        if (ov) ov.style.display = "none";
-      };
-
-      document.addEventListener("click", (e) => {
-        const btn = e.target.closest("button");
-        if (!btn) return;
-        const txt = (btn.innerText || btn.textContent || "").toLowerCase();
-        if (txt.includes("tắt live") || txt.includes("dừng") || txt.includes("ngắt kết nối")) {
-          showPause();
-        } else if (txt.includes("kết nối") || txt.includes("bật live")) {
-          hidePause();
-        }
-      }, true);
-    })();
-  </script>
 
 <style id="live-stage-controls-style">
   .video-box.portrait-9-16 {

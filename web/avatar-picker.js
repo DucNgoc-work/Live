@@ -133,6 +133,22 @@
     menu.className = "ap-menu";
     (host || document.body).appendChild(menu);
 
+    // Báo trước khi Bật Live nếu nhân vật chưa có dữ liệu riêng cho model đang chọn
+    const modelSelect = document.getElementById("avatarModel");
+    const hint = document.createElement("div");
+    hint.style.cssText = "display:none;margin-top:6px;font-size:12px;line-height:1.4;color:#b45309;";
+    if (modelSelect) {
+      modelSelect.insertAdjacentElement("afterend", hint);
+      modelSelect.addEventListener("change", updateModelHint);
+      input.addEventListener("change", updateModelHint);
+    }
+    function updateModelHint() {
+      const av = avatars.find((a) => a.id === input.value.trim());
+      const note = av && av.model_notes && av.model_notes[modelSelect.value];
+      hint.textContent = note ? "⚠️ " + note : "";
+      hint.style.display = note ? "block" : "none";
+    }
+
     function renderMenu() {
       const current = (input.value || "").trim();
       menu.innerHTML = "";
@@ -175,6 +191,7 @@
     });
 
     if (input.value.trim()) showPreview(input.value.trim());
+    if (modelSelect) updateModelHint();
   }
 
   if (document.readyState === "loading") {
