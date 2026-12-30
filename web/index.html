@@ -6,233 +6,459 @@
   <title>Live Talking Avatar - Lê Đức Ngọc</title>
   <style>
     :root {
-      --bg: #eef2f9;
+      --bg: #f3f5fb;
       --card: #ffffff;
       --border: #e2e8f0;
-      --text: #1e293b;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-secondary: #334155;
       --muted: #64748b;
-      --primary: #4353d8;
-      --primary-hover: #3645c2;
-      --primary-soft: #eef2ff;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --primary-border: #bfdbfe;
+      --header-start: #2f49c6;
+      --header-end: #3b5bdb;
       --danger: #ef4444;
       --success: #10b981;
-      --shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+      --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05), 0 6px 18px rgba(15, 23, 42, 0.03);
+      --shadow-card-hover: 0 6px 20px rgba(37, 99, 235, 0.09);
+      --radius-card: 12px;
+      --radius-control: 8px;
+      --control-h: 38px;
     }
     * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
     body {
-      margin: 0;
-      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
       background: var(--bg);
       color: var(--text);
       min-height: 100vh;
+      font-size: 14px;
+      line-height: 1.5;
     }
 
-    /* Header */
-    header {
-      background: linear-gradient(90deg, #3b5bdb 0%, #4c51bf 100%);
+    /* ===== Header ===== */
+    header.topbar {
+      width: 100%;
+      background: linear-gradient(90deg, var(--header-start) 0%, var(--header-end) 100%);
       color: #fff;
-      padding: 12px 28px;
+      padding: 0 24px;
+      height: 60px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      box-shadow: 0 2px 10px rgba(59, 91, 219, 0.25);
+      gap: 16px;
+      box-shadow: 0 2px 12px rgba(47, 73, 198, 0.24);
+      position: sticky;
+      top: 0;
+      z-index: 100;
     }
-    .brand { font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
-    .lang-link { color: rgba(255,255,255,0.85); font-size: 13px; text-decoration: none; }
+    .brand {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: #fff;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .brand-logo {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.18);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .header-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      margin-left: auto;
+      min-width: 0;
+    }
+    #mainHeaderRightGroup { order: 1; gap: 10px !important; margin-left: 0 !important; }
+    .lang-link {
+      order: 1;
+      color: #fff;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      padding: 6px 12px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .lang-link:hover { background: rgba(255, 255, 255, 0.25); }
     .status-badge {
+      order: 1;
       background: #fff;
       color: var(--text);
-      padding: 5px 14px;
+      padding: 6px 13px;
       border-radius: 999px;
-      font-size: 12px;
+      font-size: 12.5px;
       font-weight: 600;
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 7px;
+      white-space: nowrap;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
     }
-    .status-badge .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
-    .status-badge.online .dot { background: var(--success); }
+    .status-badge .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--danger);
+      flex-shrink: 0;
+    }
+    .status-badge.online .dot {
+      background: var(--success);
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+    }
+    .header-avatar-pill {
+      order: 2;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: rgba(255, 255, 255, 0.15);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      color: #fff;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      max-width: 190px;
+    }
+    .header-avatar-pill .ha-dot {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.24);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+    #headerAvatarName {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
 
-    /* Container */
+    /* ===== Main Container ===== */
     .container {
-      max-width: 1120px;
-      margin: 22px auto 40px;
-      padding: 0 18px;
+      width: 100%;
+      max-width: 1480px;
+      margin: 20px auto 36px;
+      padding: 0 24px;
     }
 
-    /* Top 3 shortcut cards */
+    /* ===== Quick Nav (3 equal columns) ===== */
     .quick-nav {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 16px;
-      max-width: 780px;
-      margin: 0 auto 22px;
+      margin-bottom: 20px;
     }
     .quick-card {
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 18px 14px;
-      text-align: center;
+      border-radius: var(--radius-card);
+      padding: 15px 18px;
       text-decoration: none;
       color: var(--text);
-      box-shadow: var(--shadow);
-      transition: transform 0.15s, border-color 0.15s;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+      min-width: 0;
     }
-    .quick-card:hover { transform: translateY(-2px); border-color: #c7d2fe; }
-    .quick-card .icon { font-size: 22px; color: var(--primary); margin-bottom: 6px; }
-    .quick-card .title { font-weight: 600; font-size: 14px; color: var(--primary); margin-bottom: 4px; }
-    .quick-card .sub { font-size: 12px; color: var(--muted); }
+    .quick-card:hover {
+      transform: translateY(-1px);
+      border-color: var(--primary-border);
+      box-shadow: var(--shadow-card-hover);
+    }
+    .quick-card .icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      border: 1px solid #dbeafe;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 19px;
+      flex-shrink: 0;
+    }
+    .quick-card-body { min-width: 0; flex: 1; }
+    .quick-card .title {
+      font-weight: 600;
+      font-size: 14.5px;
+      color: var(--text);
+      line-height: 1.3;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .quick-card .sub {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
 
-    /* Main 2-column grid */
+    /* ===== Main 2-column grid (56% / 44%) ===== */
     .grid {
       display: grid;
-      grid-template-columns: 1.15fr 1fr;
-      gap: 18px;
+      grid-template-columns: minmax(0, 56fr) minmax(0, 44fr);
+      gap: 20px;
       align-items: start;
     }
-    @media (max-width: 900px) {
-      .quick-nav, .grid { grid-template-columns: 1fr; }
-    }
-    .col { display: flex; flex-direction: column; gap: 18px; }
+    .col { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+    .col-right { gap: 16px; }
 
-    /* Card */
+    /* ===== Cards ===== */
     .card {
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 18px;
-      box-shadow: var(--shadow);
+      border-radius: var(--radius-card);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-card);
+      min-width: 0;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
     }
     .card-title {
-      font-size: 14px;
-      font-weight: 700;
-      margin: 0 0 14px;
-      display: flex;
+      font-size: 15px;
+      font-weight: 600;
+      margin: 0;
+      display: inline-flex;
       align-items: center;
       gap: 8px;
       color: var(--text);
+      letter-spacing: -0.01em;
+    }
+    .card-title-icon {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13.5px;
+      flex-shrink: 0;
     }
 
-    /* Form elements */
-    .row-3 {
-      display: grid;
-      grid-template-columns: 1fr 1fr 1fr;
-      gap: 10px;
-      margin-bottom: 12px;
+    /* ===== Controls & Inputs ===== */
+    label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 5px;
+      font-weight: 500;
     }
-    @media (max-width: 600px) { .row-3 { grid-template-columns: 1fr; } }
-    label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; font-weight: 500; }
-    input[type="text"], input[type="number"], input[type="file"], select, textarea {
+    input[type="text"],
+    input[type="number"],
+    input[type="file"],
+    select,
+    textarea {
       width: 100%;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 10px;
-      font-size: 13px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-control);
+      padding: 0 11px;
+      height: var(--control-h);
+      font-size: 13.5px;
       color: var(--text);
       background: #fff;
       outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
-    input:focus, select:focus, textarea:focus { border-color: var(--primary); }
-    textarea { height: 78px; resize: vertical; }
+    select {
+      line-height: 36px !important;
+      padding: 0 11px !important;
+      white-space: nowrap !important;
+      cursor: pointer;
+    }
+    #mainUiLangSelect {
+      height: 34px !important;
+      line-height: 32px !important;
+      padding: 0 10px !important;
+      background-color: rgba(255, 255, 255, 0.16) !important;
+    }
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+    textarea {
+      height: 112px;
+      padding: 10px 12px;
+      resize: vertical;
+      line-height: 1.5;
+    }
 
-    /* Buttons */
+    /* ===== Buttons ===== */
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 6px;
-      border-radius: 8px;
-      padding: 8px 16px;
+      height: var(--control-h);
+      padding: 0 14px;
+      border-radius: var(--radius-control);
       font-size: 13px;
       font-weight: 600;
       cursor: pointer;
       border: 1px solid transparent;
-      transition: all 0.15s;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
     }
-    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary {
+      background: var(--primary);
+      color: #fff;
+    }
     .btn-primary:hover { background: var(--primary-hover); }
-    .btn-outline { background: #fff; color: var(--primary); border-color: #c7d2fe; }
-    .btn-outline:hover { background: var(--primary-soft); }
-    .btn-sm { padding: 6px 12px; font-size: 12px; }
+    .btn-outline {
+      background: #fff;
+      color: var(--text-secondary);
+      border-color: var(--border-strong);
+    }
+    .btn-outline:hover {
+      background: #f8fafc;
+      border-color: #94a3b8;
+      color: var(--text);
+    }
+    .btn-soft {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border-color: var(--primary-border);
+    }
+    .btn-soft:hover { background: #dbeafe; }
+    .btn-sm {
+      height: 36px;
+      padding: 0 12px;
+      font-size: 12.5px;
+    }
 
-    /* Video */
-    .video-box {
-      margin-top: 12px;
-      background: #0f172a;
+    /* ===== Avatar Connection Toolbar ===== */
+    .avatar-toolbar {
+      display: flex;
+      align-items: flex-end;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .avatar-field-wrap {
+      position: relative;
+      flex: 1 1 150px;
+      min-width: 140px;
+      max-width: 200px;
+    }
+    .model-field-wrap {
+      flex: 1 1 140px;
+      min-width: 130px;
+      max-width: 180px;
+    }
+    .avatar-toolbar input[type="text"],
+    .avatar-toolbar select {
+      height: 38px;
+      border-radius: 8px;
+      border-color: #e2e8f0;
+    }
+    .stage-btn-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-left: auto;
+      flex-wrap: nowrap;
+    }
+    .stage-btn-group .btn {
+      height: 38px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border-color: #e2e8f0;
+      font-size: 13px;
+      white-space: nowrap;
+    }
+    .advanced-voice-panel {
+      display: none;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      padding: 12px;
+      margin-bottom: 12px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
       border-radius: 10px;
+    }
+    .advanced-voice-panel.open { display: grid; }
+
+    /* ===== Video Stage ===== */
+    .video-box {
+      position: relative !important;
+      margin-top: 4px;
+      background: #0f172a;
+      border-radius: 12px;
       overflow: hidden;
       aspect-ratio: 16 / 9;
-      position: relative;
+      width: 100%;
+      border: 1px solid #1e293b;
     }
-    video { width: 100%; height: 100%; object-fit: cover; display: block; }
-
-    /* Subtitle box */
-    .subtitle-box {
-      min-height: 180px;
-      max-height: 260px;
-      overflow-y: auto;
-      background: #f8fafc;
-      border: 1px dashed #cbd5e1;
-      border-radius: 10px;
-      padding: 12px;
-      font-size: 13px;
-      color: var(--muted);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
+    #avatarVideo,
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 20%;
+      display: block;
+      border-radius: 12px;
+      background: #0f172a;
     }
-    .sub-line { color: var(--text); background: #fff; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); }
-
-    /* Controls bar */
-    .action-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 10px;
+    #avatarFallback {
+      width: 100%;
+      height: 100%;
+      object-fit: cover !important;
+      object-position: center 20% !important;
+      background: #0f172a !important;
     }
-    .action-left, .action-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .switch-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; margin: 0; }
-    .inline-form { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; }
-  
-/* === TĂNG CỠ CHỮ & LÀM GỌN ĐẸP GIAO DIỆN === */
-:root {
-  --bg: #f4f6fb;
-  --card: #ffffff;
-  --border: #e5e9f2;
-  --text: #1e293b;
-  --muted: #64748b;
-  --primary: #3b5bdb;
-  --primary-hover: #2f4ac4;
-}
-body { font-size: 16px; line-height: 1.55; color: var(--text); background: var(--bg); }
-header, .header, nav { font-size: 16px; padding: 14px 28px; }
-.container { max-width: 1400px; margin: 28px auto 48px; padding: 0 28px; }
-.quick-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; max-width: 980px; margin: 0 auto 28px; }
-.quick-card { padding: 20px 18px; border-radius: 14px; border: 1px solid var(--border); box-shadow: 0 4px 14px rgba(15,23,42,0.04); transition: transform .15s, box-shadow .15s; }
-.quick-card:hover { transform: translateY(-2px); box-shadow: 0 8px 22px rgba(59,91,219,0.12); }
-.quick-card h3, .quick-card .title, .quick-card a { font-size: 17px; font-weight: 600; }
-.quick-card p, .quick-card .desc { font-size: 14px; color: var(--muted); }
-.card, .panel, .section { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 22px 24px; box-shadow: 0 4px 16px rgba(15,23,42,0.04); }
-.card h2, .card h3, .card-title { font-size: 18px; font-weight: 600; margin-bottom: 14px; }
-label { font-size: 14.5px; font-weight: 500; margin-bottom: 6px; display: inline-block; }
-input[type="text"], input[type="number"], input[type="file"], select, textarea { font-size: 15.5px; padding: 10px 13px; border-radius: 10px; border: 1px solid #cbd5e1; line-height: 1.45; box-sizing: border-box; }
-textarea { min-height: 100px; }
-button, .btn { font-size: 15px; font-weight: 500; padding: 10px 18px; border-radius: 10px; cursor: pointer; }
-video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px; background: #0f172a; }
-.status-badge { font-size: 14px; padding: 6px 14px; border-radius: 999px; }
-
+    .ap-preview-img {
+      object-fit: cover !important;
+      object-position: center 20% !important;
+      border-radius: 12px !important;
+    }
+    .ap-arrow {
+      right: 10px !important;
+      bottom: 11px !important;
+      color: #64748b !important;
+    }
 
     /* Fix overlay Tam nghi giua video */
-    .video-box { position: relative !important; }
     #livePausedOverlay {
       display: none;
       position: absolute !important;
       inset: 0 !important;
-      background: rgba(15, 23, 42, 0.72) !important;
-      backdrop-filter: blur(3px);
+      background: rgba(15, 23, 42, 0.74) !important;
+      backdrop-filter: blur(4px);
       z-index: 9999 !important;
       align-items: center;
       justify-content: center;
@@ -244,14 +470,281 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     #livePausedOverlay .pause-pill {
       background: rgba(255, 255, 255, 0.16);
       border: 1px solid rgba(255, 255, 255, 0.35);
-      padding: 12px 26px;
+      padding: 10px 22px;
       border-radius: 999px;
-      font-size: 18px;
+      font-size: 16px;
       font-weight: 700;
-      letter-spacing: 0.5px;
+      letter-spacing: 0.4px;
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
     }
 
+    /* ===== Harmonize #live-control-console injected by live-toggle.js ===== */
+    #live-control-console {
+      margin-top: 12px !important;
+      border: 1px solid var(--border) !important;
+      border-radius: 10px !important;
+      background: #f8fafc !important;
+      padding: 10px 12px !important;
+      gap: 8px !important;
+      box-shadow: none !important;
+    }
+    #live-control-console .cc-row {
+      width: 100% !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+      gap: 8px !important;
+      flex-wrap: nowrap !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
+    #live-control-console .cc-left,
+    #live-control-console .cc-right {
+      display: flex !important;
+      align-items: center !important;
+      gap: 8px !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
+    #live-control-console .cc-divider { background: var(--border) !important; margin: 1px 0 !important; }
+    #live-control-console .cc-timer,
+    #live-control-console .cc-vol-wrap {
+      box-sizing: border-box !important;
+      height: 36px !important;
+      background: #fff !important;
+      border: 1px solid var(--border-strong) !important;
+      border-radius: 8px !important;
+      display: inline-flex !important;
+      align-items: center !important;
+      margin: 0 !important;
+    }
+    #live-control-console .cc-timer {
+      padding: 0 10px !important;
+      gap: 6px !important;
+      line-height: 1 !important;
+    }
+    #live-control-console .cc-speed-sel {
+      box-sizing: border-box !important;
+      height: 36px !important;
+      background: #fff !important;
+      border: 1px solid var(--border-strong) !important;
+      border-radius: 8px !important;
+      margin: 0 !important;
+      width: auto !important;
+      min-width: 72px !important;
+      padding: 0 8px 0 10px !important;
+      font-size: 12.5px !important;
+      line-height: 34px !important;
+      white-space: nowrap !important;
+      vertical-align: middle !important;
+    }
+    #live-control-console .cc-vol-wrap {
+      padding: 0 10px 0 6px !important;
+      gap: 7px !important;
+    }
+    #live-control-console .cc-play-btn {
+      width: 28px !important;
+      height: 28px !important;
+      min-width: 28px !important;
+      min-height: 28px !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      border-radius: 50% !important;
+      display: inline-flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      flex-shrink: 0 !important;
+    }
+    #live-control-console .cc-mute-btn {
+      width: 20px !important;
+      height: 20px !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      display: inline-flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      flex-shrink: 0 !important;
+    }
+    #live-control-console .cc-vol-slider {
+      width: 74px !important;
+      margin: 0 !important;
+    }
+    #live-control-console .cc-vol-pct {
+      min-width: 32px !important;
+      margin: 0 !important;
+      line-height: 1 !important;
+      text-align: right !important;
+    }
+    #live-control-console .cc-btn-act,
+    #live-control-console .cc-btn-reconnect {
+      height: 36px !important;
+      padding: 0 14px !important;
+      margin: 0 !important;
+      border-radius: 8px !important;
+      white-space: nowrap !important;
+      display: inline-flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      box-sizing: border-box !important;
+    }
+    #live-control-console .cc-btn-reconnect {
+      background: #fff !important;
+      color: var(--text-secondary) !important;
+      border: 1px solid var(--border-strong) !important;
+    }
+    #live-control-console .cc-btn-reconnect:hover {
+      background: #f1f5f9 !important;
+      color: var(--text) !important;
+    }
+
+    /* ===== Subtitle card ===== */
+    .subtitle-head-row {
+      display: flex !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+      gap: 12px !important;
+      margin-bottom: 12px !important;
+      flex-wrap: wrap !important;
+    }
+    .subtitle-box {
+      min-height: 150px;
+      max-height: 220px;
+      overflow-y: auto;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .sub-line {
+      color: var(--text);
+      background: #fff;
+      padding: 7px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .audio-link-note {
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .audio-link-note .note-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--primary);
+      flex-shrink: 0;
+    }
+
+    /* ===== Right column forms ===== */
+    .action-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .action-left, .action-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: nowrap;
+    }
+    #talkMode { width: auto; min-width: 155px; }
+    .switch-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      margin: 0;
+      white-space: nowrap;
+      height: var(--control-h);
+      padding: 0 4px;
+    }
+    .switch-label input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      margin: 0;
+      accent-color: var(--primary);
+      cursor: pointer;
+    }
+
+    .audio-upload-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: center;
+    }
+    .file-input-host { min-width: 0; }
+    .file-input-host .custom-file-wrap {
+      height: var(--control-h) !important;
+      padding: 0 10px 0 6px !important;
+      border: 1px solid var(--border-strong) !important;
+      border-radius: var(--radius-control) !important;
+      background: #fff !important;
+    }
+    .file-input-host .custom-file-btn {
+      height: 28px !important;
+      padding: 0 10px !important;
+      display: inline-flex !important;
+      align-items: center !important;
+      font-size: 12.5px !important;
+    }
+
+    .record-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .record-row .btn { width: 100%; }
+    .card-divider {
+      height: 1px;
+      background: var(--border);
+      margin: 4px 0 14px;
+    }
+    .inline-form {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: end;
+    }
+
+    /* ===== Responsive ===== */
+    @media (max-width: 1024px) {
+      .container { padding: 0 16px; margin-top: 16px; }
+      .grid { grid-template-columns: 1fr; }
+      .quick-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 720px) {
+      header.topbar { padding: 0 14px; height: auto; min-height: 58px; flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; }
+      .header-avatar-pill { display: none; }
+      .quick-nav { grid-template-columns: 1fr; gap: 10px; }
+      .avatar-field-wrap,
+      .model-field-wrap { max-width: none; flex: 1 1 100%; }
+      .stage-btn-group { margin-left: 0; width: 100%; flex-wrap: wrap; }
+      .advanced-voice-panel.open,
+      .record-row,
+      .audio-upload-row,
+      .inline-form { grid-template-columns: 1fr; }
+      .action-left, .action-right { flex-wrap: wrap; }
+    }
   </style>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -297,43 +790,66 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
 </style>
 </head>
 <body>
-  <header>
-    <div class="brand">LiveTalking</div>
-    <a href="/index-en.html" class="lang-link">English</a>
-    <div id="statusBadge" class="status-badge">
-      <span class="dot"></span>
-      <span id="statusText">Chưa kết nối</span>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-logo" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="5" width="15" height="14" rx="2.5"></rect>
+          <polygon points="17 9 22 6 22 18 17 15 17 9" fill="#fff"></polygon>
+        </svg>
+      </span>
+      <span>LiveTalking</span>
+    </div>
+    <div class="header-right">
+      <a href="/index-en.html" class="lang-link">English</a>
+      <div id="statusBadge" class="status-badge">
+        <span class="dot"></span>
+        <span id="statusText">Chưa kết nối</span>
+      </div>
+      <div id="headerAvatarPill" class="header-avatar-pill" title="Avatar đang chọn">
+        <span class="ha-dot" aria-hidden="true">👤</span>
+        <span id="headerAvatarName">ngoclinh</span>
+      </div>
     </div>
   </header>
 
   <div class="container">
-    <!-- 3 thẻ điều hướng trên cùng -->
+    <!-- Hàng 3 thẻ điều hướng nhanh -->
     <div class="quick-nav">
-      <a href="/avatars" class="quick-card">
+      <a href="/avatars.html" class="quick-card">
         <div class="icon">👤</div>
-        <div class="title">Quản lý nhân vật</div>
-        <div class="sub">Tạo · Sửa · Dựng</div>
+        <div class="quick-card-body">
+          <div class="title">Quản lý nhân vật</div>
+          <div class="sub">Tạo · Sửa · Dựng</div>
+        </div>
       </a>
-      <a href="/admin" class="quick-card">
+      <a href="/admin.html" class="quick-card">
         <div class="icon">📊</div>
-        <div class="title">Trang quản trị</div>
-        <div class="sub">Giám sát phiên và cấu hình</div>
+        <div class="quick-card-body">
+          <div class="title">Trang quản trị</div>
+          <div class="sub">Giám sát phiên và cấu hình</div>
+        </div>
       </a>
       <a href="/tts/index.html" class="quick-card">
         <div class="icon">🎙️</div>
-        <div class="title">TTS Quản lý giọng nói</div>
-        <div class="sub">Danh sách giọng · Nhân bản · Tổng hợp</div>
+        <div class="quick-card-body">
+          <div class="title">TTS Quản lý giọng nói</div>
+          <div class="sub">Danh sách giọng · Nhân bản · Tổng hợp</div>
+        </div>
       </a>
     </div>
 
-    <!-- Lưới 2 cột -->
+    <!-- Khu vực chính 2 cột (56% / 44%) -->
     <div class="grid">
       <!-- Cột trái -->
       <div class="col">
         <section class="card">
-          <h3 class="card-title">🔗 WebRTC Kết nối</h3>
-          <div class="row-3">
-            <div>
+          <div class="card-head">
+            <h3 class="card-title"><span class="card-title-icon">🔗</span><span>Kết nối Avatar</span></h3>
+          </div>
+
+          <div class="avatar-toolbar">
+            <div class="avatar-field-wrap">
               <label for="avatarId">Avatar ID</label>
               <input type="text" id="avatarId" value="ngoclinh" list="avatarOptions" />
               <datalist id="avatarOptions">
@@ -344,6 +860,23 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
                 <option value="thu"></option>
               </datalist>
             </div>
+            <div class="model-field-wrap">
+              <label for="avatarModel">Mô hình</label>
+              <select id="avatarModel">
+                <option value="wav2lip">Wav2Lip</option>
+                <option value="ultralight">Ultralight</option>
+                <option value="musetalk">MuseTalk</option>
+              </select>
+            </div>
+            <div class="stage-btn-group">
+              <button class="btn btn-primary btn-sm" style="display:none;" onclick="connectAvatar()">▶ Bắt đầu kết nối</button>
+              <button class="btn btn-outline btn-sm" id="btnRatioToggle" onclick="togglePortraitMode()">📱 Khung dọc 9:16</button>
+              <button class="btn btn-outline btn-sm" id="btnShopOverlay" style="display: none;" onclick="toggleShopOverlay()">🛍️ Lớp phủ</button>
+              <button class="btn btn-outline btn-sm" onclick="openObsFullscreen()">⛶ Toàn màn hình</button>
+            </div>
+          </div>
+
+          <div id="advancedVoicePanel" class="advanced-voice-panel" style="display: none;">
             <div>
               <label for="refAudio">Âm thanh tham chiếu</label>
               <input type="text" id="refAudio" value="vi-VN-HoaiMyNeural" />
@@ -353,21 +886,11 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
               <input type="text" id="refText" placeholder="Văn bản tham chiếu (tùy chọn)" />
             </div>
           </div>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
-            <select id="avatarModel" style="width:auto;min-width:190px;">
-              <option value="wav2lip">Wav2Lip (Nhanh · GPU)</option>
-              <option value="ultralight">Ultralight (Siêu nhẹ)</option>
-              <option value="musetalk">MuseTalk (Chất lượng cao · GPU)</option>
-            </select>
-            <button class="btn btn-primary btn-sm" onclick="connectAvatar()">▶ Bắt đầu kết nối</button>
-            <button class="btn btn-outline btn-sm" id="btnRatioToggle" onclick="togglePortraitMode()">📱 Khung dọc 9:16</button>
-            <button class="btn btn-outline btn-sm" id="btnShopOverlay" onclick="toggleShopOverlay()">🛍️ Lớp phủ</button>
-            <button class="btn btn-outline btn-sm" onclick="openObsFullscreen()">⛶ Toàn màn hình</button>
-          </div>
+
           <div class="video-box" id="mainVideoBox">
             <div id="livePausedOverlay">
               <div class="pause-pill">⏸ TẠM NGHỈ</div>
-              <div style="font-size:12px;opacity:0.85;">Bấm "Kết nối lại" để tiếp tục phát Live</div>
+              <div style="font-size:12.5px;opacity:0.88;">Bấm "Kết nối lại" để tiếp tục phát Live</div>
             </div>
             <div id="shopLiveOverlay" class="shop-live-overlay" style="display:none;">
               <div class="shop-top-bar">
@@ -393,32 +916,38 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
               </div>
             </div>
             <video id="avatarVideo" autoplay playsinline></video>
-            <img id="avatarFallback" style="display:none;width:100%;height:100%;object-fit:contain;background:#000;" alt="Live Avatar" />
+            <img id="avatarFallback" style="display:none;width:100%;height:100%;object-fit:cover;background:#0f172a;" alt="Live Avatar" />
           </div>
           <audio id="ttsAudio" autoplay style="display:none;"></audio>
         </section>
 
         <section class="card">
-            <div class="subtitle-head-row">
-              <h3 class="card-title" style="margin:0;">Phụ đề (DataChannel)</h3>
-              <span id="audioStateBadge" class="audio-state-badge paused">● Sẵn sàng</span>
-            </div>
-            <div id="subtitleBox" class="subtitle-box">
+          <div class="subtitle-head-row">
+            <h3 class="card-title"><span class="card-title-icon">📝</span><span>Phụ đề</span></h3>
+            <span id="audioStateBadge" class="audio-state-badge paused">● Sẵn sàng</span>
+          </div>
+          <div id="subtitleBox" class="subtitle-box">
             Hiển thị phụ đề thời gian thực sau khi kết nối...
           </div>
-          </section>
+          <div class="audio-link-note">
+            <span class="note-dot"></span>
+            <span>Âm thanh Live đồng bộ trực tiếp với thanh điều khiển âm lượng phía trên</span>
+          </div>
+        </section>
       </div>
 
       <!-- Cột phải -->
-      <div class="col">
+      <div class="col col-right">
         <section class="card">
-          <h3 class="card-title">💬 Điều khiển bằng văn bản (POST /human)</h3>
+          <div class="card-head">
+            <h3 class="card-title"><span class="card-title-icon">💬</span><span>Điều khiển bằng văn bản</span></h3>
+          </div>
           <label for="inputText">Nhập văn bản</label>
           <textarea id="inputText">Xin chào, chào mừng bạn sử dụng LiveTalking</textarea>
           <div class="action-bar">
             <div class="action-left">
-              <select id="talkMode" style="width:auto;">
-                <option value="echo">Echo Đọc lại</option>
+              <select id="talkMode">
+                <option value="echo">Đọc lại văn bản (Echo)</option>
                 <option value="chat">Chat AI (LLM)</option>
               </select>
               <label class="switch-label">
@@ -427,42 +956,71 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
               </label>
             </div>
             <div class="action-right">
-              <button class="btn btn-primary btn-sm" onclick="sendTalk()">➤ Gửi</button>
-              <button class="btn btn-outline btn-sm" onclick="interruptTalk()">⊘ Ngắt lời</button>
+              <button class="btn btn-primary" onclick="sendTalk()">➤ Gửi</button>
+              <button class="btn btn-outline" onclick="interruptTalk()">⊘ Ngắt lời</button>
             </div>
           </div>
         </section>
 
         <section class="card">
-          <h3 class="card-title">🎙️ Điều khiển bằng âm thanh (POST /humanaudio)</h3>
+          <div class="card-head">
+            <h3 class="card-title"><span class="card-title-icon">🎙️</span><span>Tệp âm thanh để phát</span></h3>
+          </div>
           <label for="audioFile">Chọn tệp</label>
-          <input type="file" id="audioFile" accept="audio/*" />
-          <div style="margin-top:10px;">
-            <button class="btn btn-primary btn-sm" onclick="uploadAudio()">⬆ Tải lên và phát</button>
+          <div class="audio-upload-row">
+            <div class="file-input-host">
+              <input type="file" id="audioFile" accept="audio/*" />
+            </div>
+            <button class="btn btn-primary" onclick="uploadAudio()">⬆ Tải lên và phát</button>
           </div>
         </section>
 
         <section class="card">
-          <h3 class="card-title">🎬 Điều khiển quay video (POST /record)</h3>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button class="btn btn-outline btn-sm" onclick="recordAction('start')">⏺ Bắt đầu quay</button>
-            <button class="btn btn-outline btn-sm" onclick="recordAction('download')">⬇ Tải xuống video đã quay</button>
+          <div class="card-head">
+            <h3 class="card-title"><span class="card-title-icon">🎬</span><span>Quay video &amp; Động tác</span></h3>
           </div>
-        </section>
-
-        <section class="card">
-          <h3 class="card-title">🎛️ Biên đạo động tác (POST /set_audiotype)</h3>
+          <div class="record-row">
+            <button class="btn btn-outline" onclick="recordAction('start')">⏺ Bắt đầu quay</button>
+            <button class="btn btn-outline" onclick="recordAction('download')">⬇ Tải xuống video đã quay</button>
+          </div>
+          <div class="card-divider"></div>
           <div class="inline-form">
             <div>
-              <label for="audioTypeIdx">Audiotype Chỉ mục</label>
+              <label for="audioTypeIdx">Chỉ mục động tác</label>
               <input type="number" id="audioTypeIdx" value="1" min="0" />
             </div>
-            <button class="btn btn-primary btn-sm" onclick="setAudioType()">↻ Chuyển đổi trạng thái</button>
+            <button class="btn btn-primary" onclick="setAudioType()">↻ Chuyển đổi trạng thái</button>
           </div>
         </section>
       </div>
     </div>
   </div>
+
+  <script id="saas-ui-helpers">
+    (function syncHeaderAvatarName() {
+      function updateName(val) {
+        const nameEl = document.getElementById("headerAvatarName");
+        if (!nameEl) return;
+        const clean = (val || "").trim();
+        if (clean) nameEl.textContent = clean;
+      }
+      function bind() {
+        const inp = document.getElementById("avatarId");
+        if (!inp) return;
+        updateName(inp.value);
+        inp.addEventListener("input", () => updateName(inp.value));
+        inp.addEventListener("change", () => updateName(inp.value));
+        inp.addEventListener("avatar-user-selection", (e) => {
+          updateName((e.detail && e.detail.avatarId) || inp.value);
+        });
+      }
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", bind);
+      } else {
+        bind();
+      }
+    })();
+  </script>
 
   <script>
     let pc = null;

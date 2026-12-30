@@ -47,3 +47,4 @@ data/tts_cache/
 data/tts_test/
 *.pt
 *.npz
+debug_musetalk_*
