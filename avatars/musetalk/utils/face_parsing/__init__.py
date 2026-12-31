@@ -115,8 +115,8 @@ class FaceParsing():
                     lw = max(24, lx2 - lx1)
                     cx = int(round((lx1 + lx2) * 0.5))
                     cy = int(round((ly1 + ly2) * 0.5 + 0.04 * lh))
-                    rx = max(12, int(round(lw * 0.54)))
-                    ry = max(10, int(round(lh * 0.68)))
+                    rx = max(12, int(round(lw * 0.58)))
+                    ry = max(10, int(round(lh * 0.72)))
 
                     ell = np.zeros((H_p, W_p), dtype=np.uint8)
                     cv2.ellipse(ell, (cx, cy), (rx, ry), 0, 0, 360, 255, -1)

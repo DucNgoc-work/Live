@@ -452,8 +452,8 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
               <label for="avatarModel">Chọn Model</label>
               <select id="avatarModel">
                 <option value="wav2lip" selected>Wav2Lip</option>
-                <option value="wav2lip_gan" disabled>Wav2Lip GAN (chưa có trọng số)</option>
-                <option value="ultralight" disabled>Ultralight (chưa có trọng số)</option>
+                <option value="ultralight" disabled title="Chưa có file trọng số ultralight.pth">Ultralight</option>
+                <option value="musetalk" disabled title="Cần GPU CUDA để chạy MuseTalk">MuseTalk</option>
               </select>
             </div>
             <button type="button" class="btn btn-outline btn-sm" id="btnRatioToggle" onclick="togglePortraitMode()">📱 Khung dọc 9:16</button>
@@ -1374,7 +1374,8 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
               const m = avail[o.value];
               if (!m) return;
               o.disabled = !m.available;
-              if (m.label) o.textContent = m.label;
+              if (m.label) o.textContent = String(m.label).replace(/\s*\([^)]*\)\s*/g, "").trim();
+              o.title = m.hint || m.error || "";
             });
             const targetM = info.effective_model || info.model || "wav2lip";
             const targetOpt = Array.from(modelSel.options).find((o) => o.value === targetM && !o.disabled);
@@ -1627,8 +1628,8 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         const fbEl = document.getElementById("avatarFallback");
         const aid = (document.getElementById("avatarId") && document.getElementById("avatarId").value.trim()) || "minhthu";
         if (idleEl) {
-          const wantUrl = "/api/idle_video/" + encodeURIComponent(aid);
-          if (idleEl.dataset.avatarId !== aid) {
+          const wantUrl = "/api/idle_video/" + encodeURIComponent(aid) + "?t=" + Date.now();
+          if (idleEl.dataset.avatarId !== aid || !idleEl.getAttribute("src")) {
             idleEl.dataset.avatarId = aid;
             idleEl.src = wantUrl;
             idleEl.load();
@@ -1823,7 +1824,8 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         };
         applyRateWithPitch();
         lastPlayedChunk = { ...chunk, ready: true };
-        muxEl.src = chunk.video_url;
+        const sep = (chunk.video_url || "").includes("?") ? "&" : "?";
+        muxEl.src = chunk.video_url + sep + "t=" + Date.now();
         muxEl.addEventListener("loadedmetadata", applyRateWithPitch, { once: true });
         muxEl.load();
 
@@ -1846,6 +1848,10 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
           muxEl.addEventListener("error", finishR, { once: true });
         });
         if (mySeq !== seq) return;
+        hideIdleClosedLoop();
+        if (fbEl) fbEl.style.display = "none";
+        if (avatarEl) avatarEl.style.display = "none";
+        muxEl.style.display = "block";
         try { muxEl.currentTime = 0; } catch (_) {}
 
         prewarmNext();

@@ -552,7 +552,7 @@ async def admin_page(request):
 
 
 async def dashboard_page(request):
-    return web.FileResponse("web/dashboard.html")
+    return web.FileResponse("web/admin.html")
 
 
 async def tts_page(request):
@@ -788,12 +788,38 @@ async def human(request):
     text = (params.get("text") or "").strip()
     mode = params.get("type", "echo")
 
-    session = session_manager.get(session_id)
-    if not session:
-        return web.json_response({"error": "Chưa kết nối WebRTC"}, status=400)
-    session_manager.touch(session_id)
+    session = session_manager.get(session_id) if session_id else None
     if not text:
         return web.json_response({"error": "Thiếu nội dung"}, status=400)
+
+    avatar_id_req = (params.get("avatar_id") or "").strip()
+    if not session:
+        # Chế độ mặc định Poster + Direct .mp4: KHÔNG bắt buộc mở WebRTC mới gửi được văn bản!
+        import uuid as _uuid
+        from server.webrtc import _get_or_create_avatar, _resolve_avatar_model, _resolve_avatar_video
+
+        aid_new = avatar_id_req or str((CONFIG.get("avatar", {}) or {}).get("default_id") or "minhthu").strip()
+        mdl_new = _resolve_avatar_model(aid_new, params.get("model"))
+        vpath_new = _resolve_avatar_video(aid_new)
+        fps_new = 25
+        av_new = await _get_or_create_avatar(aid_new, mdl_new, vpath_new, fps_new)
+        session_id = (session_id or _uuid.uuid4().hex[:8]).strip()
+        voice_init = _resolve_avatar_ref_wav(aid_new, (params.get("voice") or params.get("ref_file") or "").strip())
+        session_manager.register(
+            sid=session_id,
+            avatar_id=aid_new,
+            model=mdl_new,
+            voice=voice_init,
+            transport="poster_mp4",
+            pc=None,
+            video_track=None,
+            audio_track=None,
+        )
+        session = session_manager.get(session_id)
+        if session is not None:
+            session["avatar"] = av_new
+            session["requested_model"] = mdl_new
+    session_manager.touch(session_id)
 
     if params.get("interrupt") and session.get("audio_track"):
         session["audio_track"].clear()
@@ -815,9 +841,14 @@ async def human(request):
     auto_audiotype = _analyze_expression_audiotype(reply)
     session["audiotype"] = auto_audiotype
     vtrack = session.get("video_track")
-    if vtrack is not None and hasattr(vtrack, "avatar") and hasattr(vtrack.avatar, "set_audiotype"):
+    active_avatar = (
+        vtrack.avatar
+        if (vtrack is not None and hasattr(vtrack, "avatar"))
+        else session.get("avatar")
+    )
+    if active_avatar is not None and hasattr(active_avatar, "set_audiotype"):
         try:
-            vtrack.avatar.set_audiotype(auto_audiotype)
+            active_avatar.set_audiotype(auto_audiotype)
         except Exception:
             pass
 
@@ -826,11 +857,11 @@ async def human(request):
         audio_track.clear()
 
     # === CHẾ ĐỘ ĐÓNG GÓI ĐỒNG BỘ TỪNG CÂU (ASYNC NON-BLOCKING: trả 200 OK ngay, worker nền dựng cuốn chiếu) ===
-    if use_muxed and vtrack is not None and hasattr(vtrack, "avatar"):
+    if use_muxed and active_avatar is not None:
         import numpy as _np
 
-        avatar = vtrack.avatar
-        actual_model = str(getattr(avatar, "model_name", "ultralight"))
+        avatar = active_avatar
+        actual_model = str(getattr(avatar, "model_name", "wav2lip"))
         requested_model = str(params.get("model") or session.get("requested_model") or session.get("model") or actual_model).strip().lower()
         model_fallback_note = ""
         if requested_model and requested_model != actual_model.lower():
@@ -848,7 +879,7 @@ async def human(request):
                     status=503,
                 )
 
-        sentences = _split_sentences(reply, soft_words=18)
+        sentences = _split_sentences(reply, soft_words=16)
         if not sentences:
             sentences = [reply]
         logger.info(f"[SentenceSplit] count={len(sentences)} chunks={sentences}")
@@ -1120,7 +1151,7 @@ async def humanaudio(request):
         ref_path = _resolve_avatar_ref_wav(aid)
         if not ref_path or not os.path.isfile(ref_path):
             return web.json_response(
-                {"error": f"Nhân vật '{aid}' chưa có âm thanh gốc (ref.wav) trong video."},
+                {"error": f"Nhân vật '{aid}' chưa có âm thanh gốc (ref_voice.wav / ref.wav) trong video."},
                 status=404,
             )
         with open(ref_path, "rb") as f:
@@ -1837,7 +1868,7 @@ async def api_muxed_chunk(request):
         mp4_path,
         headers={
             "Content-Type": "video/mp4",
-            "Cache-Control": "public, max-age=86400",
+            "Cache-Control": "no-store",
             "Access-Control-Allow-Origin": "*",
         },
     )
@@ -2133,14 +2164,12 @@ async def api_tts_defaults(request):
     aid = (request.query.get("avatar_id") or avatar_cfg.get("default_id") or "minhthu").strip()
     ref_wav = _resolve_avatar_ref_wav(aid)
     ref_txt = _resolve_avatar_ref_text(aid, ref_wav=ref_wav)
-    avail = get_available_models(aid, include_gpu=False)
+    avail = get_available_models(aid)
     has_ul_weights = _has_ultralight_weights(aid)
     resolved_model = _resolve_avatar_model(aid, None)
     if resolved_model == "ultralight" and not has_ul_weights:
         resolved_model = "wav2lip"
-    elif resolved_model == "wav2lip_gan" and not (avail.get("wav2lip_gan") or {}).get("available"):
-        resolved_model = "wav2lip"
-    elif resolved_model == "musetalk":
+    elif resolved_model == "musetalk" and not (avail.get("musetalk") or {}).get("available"):
         resolved_model = "wav2lip"
     effective_model = resolved_model
     return web.json_response({
@@ -2172,8 +2201,8 @@ async def api_tts_voices(request: web.Request) -> web.Response:
     avatars_root = os.path.join("data", "avatars")
     if os.path.isdir(avatars_root):
         for name in sorted(os.listdir(avatars_root)):
-            p = os.path.join(avatars_root, name, "ref_voice.wav")
-            if os.path.isfile(p):
+            p = _resolve_avatar_ref_wav(name)
+            if p and os.path.isfile(p):
                 voices.append({
                     "id": p.replace("\\", "/"),
                     "name": f"{name} (Giọng thật)",
@@ -2293,7 +2322,7 @@ async def api_tts_synthesize_unified(request: web.Request) -> web.Response:
     if not text:
         return web.json_response({"error": "Thiếu nội dung text."}, status=400)
 
-    is_clone = voice.lower().endswith(".wav") or os.path.isfile(os.path.join("data", "avatars", voice, "ref_voice.wav"))
+    is_clone = voice.lower().endswith(".wav") or bool(_resolve_avatar_ref_wav(voice))
     mode = "clone" if is_clone else "custom"
     avatar_id = voice if os.path.isdir(os.path.join("data", "avatars", voice)) else ""
     try:
@@ -2335,16 +2364,32 @@ def _build_idle_closed_mp4_sync(avatar_id: str) -> str:
     if not ffmpeg_bin:
         raise RuntimeError("Thiếu FFmpeg để dựng idle_closed.mp4")
 
-    av = Wav2LipAvatar(avatar_id=aid, fps=25)
-    av._select_natural_closed_idle_frames(count=24)
-    src_idxs = list(av._idle_closed_indices[:24]) or [0]
-    av.index = src_idxs[0]
-    av._frame_pos = float(src_idxs[0])
-    av.direction = 1
-    silence = _np.zeros(int(round(len(src_idxs) * 48000.0 / 25.0)), dtype=_np.int16)
-    frames, _ = av.render_muxed_frames(silence, n_frames=len(src_idxs), fps=25, offset_frames=0, batch_size=4)
+    # Ưu tiên silence_frames/ đã tạo sẵn bởi avatars/wav2lip/inference_silence.py nếu có
+    frames = []
+    silence_dir = os.path.join("data", "avatars", aid, "silence_frames")
+    if os.path.isdir(silence_dir):
+        import cv2 as _cv2
+        s_paths = sorted(
+            os.path.join(silence_dir, fn)
+            for fn in os.listdir(silence_dir)
+            if fn.lower().endswith((".png", ".jpg", ".jpeg"))
+        )[:24]
+        for sp in s_paths:
+            img = _cv2.imread(sp)
+            if img is not None:
+                frames.append(img)
+
     if not frames:
-        frames = [av.frames[i].copy() for i in src_idxs]
+        av = Wav2LipAvatar(avatar_id=aid, fps=25)
+        av._select_natural_closed_idle_frames(count=24)
+        src_idxs = list(av._idle_closed_indices[:24]) or [0]
+        av.index = src_idxs[0]
+        av._frame_pos = float(src_idxs[0])
+        av.direction = 1
+        silence = _np.zeros(int(round(len(src_idxs) * 48000.0 / 25.0)), dtype=_np.int16)
+        frames, _ = av.render_muxed_frames(silence, n_frames=len(src_idxs), fps=25, offset_frames=0, batch_size=4)
+        if not frames:
+            frames = [av.frames[i].copy() for i in src_idxs]
 
     # Nối ping-pong mượt để không giật khi lặp vô hạn
     loop_frames = list(frames) + list(reversed(frames[1:-1])) if len(frames) > 2 else list(frames)
@@ -2353,7 +2398,7 @@ def _build_idle_closed_mp4_sync(avatar_id: str) -> str:
     cmd = [
         ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
         "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{out_w}x{out_h}", "-r", "25", "-i", "pipe:0",
-        "-r", "25", "-fps_mode", "cfr", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
+        "-r", "25", "-fps_mode", "cfr", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
         "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", tmp_mp4,
     ]
     proc = _sp.Popen(cmd, stdin=_sp.PIPE, stdout=_sp.DEVNULL, stderr=_sp.PIPE)
@@ -2387,7 +2432,7 @@ async def api_idle_video(request: web.Request) -> web.Response:
             mp4_path,
             headers={
                 "Content-Type": "video/mp4",
-                "Cache-Control": "public, max-age=86400",
+                "Cache-Control": "no-store",
                 "Access-Control-Allow-Origin": "*",
             },
         )
@@ -2584,7 +2629,7 @@ def _register_extra_routes(app: web.Application):
         "/avatar.html": "web/avatar.html",
         "/avatars.html": "web/avatars.html",
         "/admin.html": "web/admin.html",
-        "/dashboard.html": "web/dashboard.html",
+        "/dashboard.html": "web/admin.html",
         "/admin-en.html": "web/admin-en.html",
         "/avatars-en.html": "web/avatars-en.html",
         "/avatar-en.html": "web/avatar-en.html",

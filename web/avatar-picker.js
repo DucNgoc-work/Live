@@ -155,7 +155,7 @@
           const modelSel = document.getElementById("avatarModel");
           if (modelSel && av.model) {
             const targetModel = String(av.model).trim().toLowerCase();
-            if (Array.from(modelSel.options).some((o) => o.value === targetModel)) {
+            if (Array.from(modelSel.options).some((o) => o.value === targetModel && !o.disabled)) {
               modelSel.value = targetModel;
             }
           }

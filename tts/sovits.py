@@ -22,7 +22,7 @@ class SoVITSTTS:
         text_lang: str = "auto",
         sample_rate: int = 24000,
     ):
-        self.server_url = (server_url or os.getenv("SOVITS_URL", "http://127.0.0.1:9880")).rstrip("/")
+        self.server_url = (server_url or os.getenv("SOVITS_URL", "")).rstrip("/")
         self.ref_audio_path = ref_audio_path or voice
         self.voice = self.ref_audio_path
         self.prompt_text = prompt_text

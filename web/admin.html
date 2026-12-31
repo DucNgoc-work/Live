@@ -244,23 +244,23 @@
       </section>
     </div>
 
-    <!-- Quản lý trọng số Model CPU (Single Source of Truth) -->
+    <!-- Quản lý trọng số Model (Single Source of Truth) -->
     <section class="card" id="cpuWeightsCard" style="margin-top:20px;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
-        <h2 class="card-title" style="margin:0;">🧩 Quản lý Trọng số Model (CPU)</h2>
+        <h2 class="card-title" style="margin:0;">🧩 Quản lý Trọng số Model</h2>
         <button type="button" class="btn-refresh" id="mwRefreshBtn" style="padding:5px 12px;font-size:12.5px;">↻ Kiểm tra lại</button>
       </div>
       <div id="mwTableWrap" style="overflow-x:auto;">
-        <div style="font-size:13px;color:#64748b;">Đang kiểm tra trọng số chạy CPU...</div>
+        <div style="font-size:13px;color:#64748b;">Đang kiểm tra trọng số model...</div>
       </div>
       <div id="mwUltralightRow" style="margin-top:12px;"></div>
       <div id="mwSupportRow" style="margin-top:10px;"></div>
       <div style="margin-top:14px;padding-top:12px;border-top:1px solid #e2e8f0;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
         <select id="mwUploadTarget" style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;">
-          <option value="wav2lip">Wav2Lip (wav2lip.pth)</option>
-          <option value="wav2lip_gan">Wav2Lip GAN (wav2lip_gan.pth)</option>
-          <option value="ultralight">Ultralight (theo nhân vật / dùng chung)</option>
-          <option value="scrfd_onnx">SCRFD ONNX (scrfd_2.5g_kps.onnx)</option>
+          <option value="wav2lip" title="Lưu vào models/wav2lip.pth hoặc models/wav2lip_gan.pth">Wav2Lip</option>
+          <option value="ultralight" title="Lưu theo nhân vật data/avatars/{id}/ultralight.pth hoặc dùng chung models/ultralight.pth">Ultralight</option>
+          <option value="musetalk" title="Tải trước trọng số MuseTalk vào models/musetalk/musetalkV15/unet.pth">MuseTalk</option>
+          <option value="scrfd_onnx" title="Lưu vào models/scrfd_2.5g_kps.onnx">SCRFD ONNX</option>
         </select>
         <select id="mwUploadAvatar" style="display:none;padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;">
           <option value="">Dùng chung (models/ultralight.pth)</option>
@@ -1242,9 +1242,9 @@
             <div class="ds-field">
               <label for="dsNewModel">Mô hình nhép môi</label>
               <select id="dsNewModel" class="ds-input">
-                <option value="wav2lip" selected>wav2lip (Nhẹ, ổn định trên CPU)</option>
-                <option value="wav2lip_gan">wav2lip_gan (GAN sắc nét hơn)</option>
-                <option value="ultralight">ultralight (Siêu nhẹ)</option>
+                <option value="wav2lip" selected title="Nhẹ, ổn định trên CPU">Wav2Lip</option>
+                <option value="ultralight" title="Siêu nhẹ khi có ultralight.pth">Ultralight</option>
+                <option value="musetalk" disabled title="Cần GPU CUDA để chạy MuseTalk">MuseTalk</option>
               </select>
             </div>
             <div class="ds-field">
@@ -1901,6 +1901,7 @@
   .mw-badge.ok { background: #dcfce7; color: #166534; }
   .mw-badge.miss { background: #fef3c7; color: #92400e; }
   .mw-badge.err { background: #fee2e2; color: #991b1b; }
+  .mw-badge.gpu { background: #ede9fe; color: #5b21b6; }
   .mw-badge.active { background: #dbeafe; color: #1d4ed8; }
   .mw-btn { padding: 4px 10px; border-radius: 7px; border: 1px solid #cbd5e1; background: #fff; color: #0f172a; font-size: 12px; font-weight: 600; cursor: pointer; margin-right: 4px; }
   .mw-btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
@@ -1917,6 +1918,7 @@
   function badgeFor(status, isActive) {
     if (isActive) return '<span class="mw-badge active">● Đang dùng</span>';
     if (status === "ready") return '<span class="mw-badge ok">✓ Sẵn sàng</span>';
+    if (status === "gpu_required") return '<span class="mw-badge gpu">⚡ Cần GPU</span>';
     if (status === "invalid_weights") return '<span class="mw-badge err">✕ Trọng số lỗi</span>';
     return '<span class="mw-badge miss">! Thiếu trọng số</span>';
   }
@@ -1967,8 +1969,10 @@
         const actBtn = `<button type="button" class="mw-btn ${isAct ? "" : "primary"}" data-mw-activate="${escHtml(m.key)}" ${(!m.available || isAct) ? "disabled" : ""}>${isAct ? "Đang bật" : "Kích hoạt"}</button>`;
         const bakBtn = m.has_backup ? `<button type="button" class="mw-btn" data-mw-rollback="${escHtml(m.key)}">Khôi phục .bak</button>` : "";
         const errHtml = m.error ? `<div style="color:#b91c1c;font-size:11px;margin-top:2px;">${escHtml(m.error)}</div>` : "";
+        const cleanName = String(m.label || m.key).replace(/\s*\([^)]*\)\s*/g, "").trim();
+        const hintTitle = escHtml(m.hint || m.error || "");
         return `<tr>
-          <td><strong>${escHtml(m.label || m.key)}</strong><div style="font-size:11px;color:#64748b;">${escHtml(m.file_name || "")}</div>${errHtml}</td>
+          <td title="${hintTitle}"><strong>${escHtml(cleanName)}</strong><div style="font-size:11px;color:#64748b;">${escHtml(m.file_name || "")}</div>${errHtml}</td>
           <td>${badgeFor(m.status, isAct)}</td>
           <td>${sizeTxt}</td>
           <td>${shaTxt}</td>
@@ -1978,7 +1982,7 @@
         </tr>`;
       }).join("");
       wrap.innerHTML = `<table class="mw-table">
-        <thead><tr><th>Model (CPU)</th><th>Trạng thái</th><th>Dung lượng</th><th>SHA256</th><th>CPU/frame</th><th>Cập nhật</th><th>Thao tác</th></tr></thead>
+        <thead><tr><th>Model</th><th>Trạng thái</th><th>Dung lượng</th><th>SHA256</th><th>CPU/frame</th><th>Cập nhật</th><th>Thao tác</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>`;
 

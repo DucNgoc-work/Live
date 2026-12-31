@@ -55,15 +55,17 @@ def apply_lab_color_transfer(
     src_bgr: np.ndarray,
     dst_bgr: np.ndarray,
     ring_mask: np.ndarray,
+    color_strength: float = 0.60,
 ) -> np.ndarray:
     """
-    Khớp màu da & ánh sáng trong không gian CIE-LAB dựa CHỈ trên vành da quanh miệng (ring_mask),
-    loại bỏ loang màu và bóng ma quanh môi mà không làm lệch sắc đỏ của môi hay màu trắng của răng.
+    Khớp màu da & ánh sáng nhẹ trong không gian CIE-LAB dựa CHỈ trên vành da quanh miệng (ring_mask),
+    loại bỏ loang màu và bóng ma quanh môi mà không làm nhạt tương phản môi/răng.
     """
     if src_bgr is None or dst_bgr is None or ring_mask is None:
         return src_bgr
     if int(np.count_nonzero(ring_mask)) < 30:
         return src_bgr
+    cs = max(0.0, min(1.0, float(color_strength)))
     src_lab = cv2.cvtColor(src_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
     dst_lab = cv2.cvtColor(dst_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
     out_lab = src_lab.copy()
@@ -76,12 +78,8 @@ def apply_lab_color_transfer(
         d_std = float(d_pix.std())
         scale = float(np.clip(d_std / (s_std + 1e-4), 0.78, 1.25))
         transferred = (src_lab[:, :, c_idx] - s_mean) * scale + d_mean
-        if c_idx == 0:
-            # Kênh độ sáng L: khớp 100% ánh sáng khung hình gốc
-            out_lab[:, :, c_idx] = transferred
-        else:
-            # Kênh tông màu A/B: pha 85% để cân da tự nhiên nhưng giữ nguyên sắc son môi
-            out_lab[:, :, c_idx] = 0.85 * transferred + 0.15 * src_lab[:, :, c_idx]
+        w = cs if c_idx == 0 else max(0.0, cs - 0.05)
+        out_lab[:, :, c_idx] = w * transferred + (1.0 - w) * src_lab[:, :, c_idx]
     out_lab = np.clip(out_lab, 0.0, 255.0).astype(np.uint8)
     return cv2.cvtColor(out_lab, cv2.COLOR_LAB2BGR)
 

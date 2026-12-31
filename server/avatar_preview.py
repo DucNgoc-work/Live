@@ -16,17 +16,39 @@ def _safe_avatar_dir(avatar_id: str) -> Path:
 
 
 def _extract_preview_jpeg(avatar_dir: Path) -> bytes:
+    preview_file = avatar_dir / "preview.jpg"
+    if preview_file.is_file() and preview_file.stat().st_size > 2048:
+        return preview_file.read_bytes()
+
+    # Ưu tiên khung ngậm miệng tự nhiên trong idle_indices.json để ảnh nghỉ sắc nét & khép môi
+    pick_idx = 0
+    idle_json = avatar_dir / "idle_indices.json"
+    if idle_json.is_file():
+        try:
+            import json as _json
+            idxs = _json.loads(idle_json.read_text(encoding="utf-8"))
+            if isinstance(idxs, list) and idxs:
+                pick_idx = max(0, int(idxs[0]))
+        except Exception:
+            pick_idx = 0
+
     for sub in ("frames", "full_imgs"):
         frames_dir = avatar_dir / sub
         if frames_dir.is_dir():
             for pattern in ("*.png", "*.jpg", "*.jpeg"):
                 files = sorted(frames_dir.glob(pattern))
                 if files:
-                    img = cv2.imread(str(files[0]))
+                    chosen = files[min(pick_idx, len(files) - 1)]
+                    img = cv2.imread(str(chosen))
                     if img is not None:
-                        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+                        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
                         if ok:
-                            return buf.tobytes()
+                            data = buf.tobytes()
+                            try:
+                                preview_file.write_bytes(data)
+                            except OSError:
+                                pass
+                            return data
 
     video_path = avatar_dir / "source.mp4"
     if video_path.is_file():
@@ -34,7 +56,7 @@ def _extract_preview_jpeg(avatar_dir: Path) -> bytes:
         ok, frame = cap.read()
         cap.release()
         if ok and frame is not None:
-            ok_enc, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+            ok_enc, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
             if ok_enc:
                 return buf.tobytes()
     return b""

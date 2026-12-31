@@ -15,10 +15,7 @@ logger = get_logger("Wav2LipAvatar")
 @AVATAR_REGISTRY.register("wav2lip")
 class Wav2LipAvatar(BaseAvatar):
     def __init__(self, avatar_id: str = "chinh", video_path: str | None = None, fps: int = 25, img_size: int = 96, model_name: str = "wav2lip"):
-        req_model = (model_name or "wav2lip").strip().lower()
-        if req_model not in ("wav2lip", "wav2lip_gan"):
-            req_model = "wav2lip"
-        super().__init__(avatar_id=avatar_id, video_path=video_path, model_name=req_model, fps=fps, img_size=96)
+        super().__init__(avatar_id=avatar_id, video_path=video_path, model_name="wav2lip", fps=fps, img_size=96)
         w2l_cfg = (CONFIG.get("avatar", {}) or {}).get("wav2lip", {}) or {}
         raw_pads = w2l_cfg.get("pads", [0, 10, 0, 0])
         if isinstance(raw_pads, (list, tuple)) and len(raw_pads) == 4:
@@ -26,8 +23,8 @@ class Wav2LipAvatar(BaseAvatar):
         else:
             self.pads = (0, 10, 0, 0)
         self.mel_step_size = max(8, int(w2l_cfg.get("mel_step_size", 16)))
-        self.prefer_gan = (req_model == "wav2lip_gan") or bool(w2l_cfg.get("prefer_gan", False))
-        self.unsharp_strength = float(w2l_cfg.get("unsharp_strength", 0.40))
+        self.prefer_gan = bool(w2l_cfg.get("prefer_gan", False))
+        self.unsharp_strength = float(w2l_cfg.get("unsharp_strength", 0.45))
         self.detail_unsharp = float(w2l_cfg.get("detail_unsharp", 0.12))
         self.temporal_smooth = max(0.0, min(0.35, float(w2l_cfg.get("temporal_smooth", 0.0))))
         self._in_muxed_sentence: bool = False
@@ -39,39 +36,27 @@ class Wav2LipAvatar(BaseAvatar):
 
     def _resolve_checkpoint_path(self) -> str:
         """
-        Chọn trọng số chính xác theo model_name (KHÔNG fallback âm thầm khi chọn wav2lip_gan):
-        - wav2lip_gan -> chỉ models/wav2lip_gan.pth (hoặc models/wav2lip/wav2lip_gan.pth)
-        - wav2lip     -> ưu tiên active_weight cấu hình / wav2lip256.pth -> wav2lip.pth
+        Chọn trọng số cho slot Wav2Lip (ưu tiên active_weight cấu hình -> wav2lip256.pth -> wav2lip_gan.pth -> wav2lip.pth).
         """
-        gan_candidates = [
-            os.path.join("models", "wav2lip_gan.pth"),
-            os.path.join("models", "wav2lip", "wav2lip_gan.pth"),
-        ]
-        if self.model_name == "wav2lip_gan":
-            for p in gan_candidates:
-                if os.path.isfile(p):
-                    return p
-            return gan_candidates[0]
-
-        hd_candidates = [
-            os.path.join("models", "wav2lip256.pth"),
-            os.path.join("models", "wav2lip", "wav2lip256.pth"),
-        ]
-        std_candidates = [
-            os.path.join("models", "wav2lip.pth"),
-            os.path.join("models", "wav2lip", "wav2lip.pth"),
-        ]
         w2l_cfg = (CONFIG.get("avatar", {}) or {}).get("wav2lip", {}) or {}
         active_w = str(w2l_cfg.get("active_weight") or "").strip()
         if active_w:
-            custom_p = os.path.join("models", active_w)
-            if os.path.isfile(custom_p):
-                return custom_p
-        search_order = hd_candidates + std_candidates
+            for base_dir in ("models", os.path.join("models", "wav2lip")):
+                custom_p = os.path.join(base_dir, active_w)
+                if os.path.isfile(custom_p):
+                    return custom_p
+        search_order = [
+            os.path.join("models", "wav2lip256.pth"),
+            os.path.join("models", "wav2lip", "wav2lip256.pth"),
+            os.path.join("models", "wav2lip_gan.pth"),
+            os.path.join("models", "wav2lip", "wav2lip_gan.pth"),
+            os.path.join("models", "wav2lip.pth"),
+            os.path.join("models", "wav2lip", "wav2lip.pth"),
+        ]
         for p in search_order:
             if os.path.isfile(p):
                 return p
-        return std_candidates[0]
+        return os.path.join("models", "wav2lip.pth")
 
     def load_model(self):
         if not os.path.exists(self.checkpoint_path):
@@ -122,11 +107,16 @@ class Wav2LipAvatar(BaseAvatar):
 
     def _extract_center_mel(self, audio_16k: np.ndarray) -> np.ndarray:
         """
-        Chuẩn hóa âm thanh 16kHz mono float32 [-1, 1] và cắt đúng cửa sổ Mel-Spectrogram
+        Chuẩn hóa âm thanh 16kHz mono float32 [-1, 1] (peak ~0.90 nếu có tiếng) và cắt đúng cửa sổ Mel-Spectrogram
         16 bước (80x16, hop=200 => 12.5ms/bước) khớp co-articulation look-ahead gốc của Wav2Lip
         ([t_i - 25ms, t_i + 175ms] quanh khung hình t_i).
         """
-        wav = np.clip(np.asarray(audio_16k, dtype=np.float32).reshape(-1), -1.0, 1.0)
+        wav = np.asarray(audio_16k, dtype=np.float32).reshape(-1)
+        rms = float(np.sqrt(np.mean(wav ** 2))) if wav.size else 0.0
+        peak = float(np.max(np.abs(wav))) if wav.size else 0.0
+        if rms > 1e-4 and peak > 1e-4:
+            wav = wav * (0.90 / peak)
+        wav = np.clip(wav, -1.0, 1.0)
         mel = w2l_audio.melspectrogram(wav)
         if mel.shape[1] < self.mel_step_size:
             pad_total = self.mel_step_size - mel.shape[1]
@@ -138,10 +128,13 @@ class Wav2LipAvatar(BaseAvatar):
         return mel[:, start : start + self.mel_step_size].astype(np.float32)
 
     def _infer_face(self, frame: np.ndarray, box: tuple[int, int, int, int], mel_t: torch.Tensor) -> np.ndarray:
+        # Quy ước gốc Wav2Lip: ảnh BGR [0, 1] -> Sigmoid [0, 1] -> BGR uint8 [0, 255]
+        sz = int(self.img_size)
+        half = sz // 2
         y1, y2, x1, x2 = box
-        face = cv2.resize(frame[y1:y2, x1:x2], (96, 96), interpolation=cv2.INTER_AREA)
+        face = cv2.resize(frame[y1:y2, x1:x2], (sz, sz), interpolation=cv2.INTER_AREA)
         img_masked = face.copy()
-        img_masked[48:, :] = 0
+        img_masked[half:, :] = 0
         img_in = np.concatenate((img_masked, face), axis=2).astype(np.float32) / 255.0
         img_t = torch.from_numpy(np.transpose(img_in, (2, 0, 1))).unsqueeze(0).to(self.device)
         pred = self.model(mel_t, img_t)[0].detach().cpu().numpy()
@@ -200,6 +193,8 @@ class Wav2LipAvatar(BaseAvatar):
         bs = max(1, int(batch_size or 4))
         out_frames: list[np.ndarray] = []
 
+        sz = int(self.img_size)
+        half = sz // 2
         for start_f in range(0, int(n_frames), bs):
             cnt = min(bs, int(n_frames) - start_f)
             img_batch = []
@@ -210,9 +205,9 @@ class Wav2LipAvatar(BaseAvatar):
                 idx, frame = self.next_base_frame()
                 box = self._get_wav2lip_box(idx, frame.shape[:2])
                 y1, y2, x1, x2 = box
-                face = cv2.resize(frame[y1:y2, x1:x2], (96, 96), interpolation=cv2.INTER_AREA)
+                face = cv2.resize(frame[y1:y2, x1:x2], (sz, sz), interpolation=cv2.INTER_AREA)
                 img_masked = face.copy()
-                img_masked[48:, :] = 0
+                img_masked[half:, :] = 0
                 img_in = np.concatenate((img_masked, face), axis=2).astype(np.float32) / 255.0
                 img_batch.append(np.transpose(img_in, (2, 0, 1)))
 
@@ -251,7 +246,8 @@ class Wav2LipAvatar(BaseAvatar):
                     mouth_center_y_ratio=0.72,
                     mouth_rx_ratio=0.27,
                     mouth_ry_ratio=0.145,
-                    top_cut_ratio=0.56,
+                    top_cut_ratio=0.55,
+                    bottom_cut_ratio=0.86,
                     feather_ratio=0.055,
                     unsharp_strength=self.unsharp_strength,
                     detail_unsharp=self.detail_unsharp,
@@ -294,11 +290,12 @@ class Wav2LipAvatar(BaseAvatar):
                     self._last_fade_pred,
                     box,
                     frame_idx=idx,
-                    mouth_center_y_ratio=0.77,
-                    mouth_rx_ratio=0.22,
-                    mouth_ry_ratio=0.125,
-                    top_cut_ratio=0.60,
-                    feather_ratio=0.065,
+                    mouth_center_y_ratio=0.72,
+                    mouth_rx_ratio=0.27,
+                    mouth_ry_ratio=0.145,
+                    top_cut_ratio=0.55,
+                    bottom_cut_ratio=0.86,
+                    feather_ratio=0.055,
                     unsharp_strength=self.unsharp_strength,
                     detail_unsharp=self.detail_unsharp,
                     suppress_magenta=True,
@@ -306,9 +303,10 @@ class Wav2LipAvatar(BaseAvatar):
                 )
                 continue
             y1, y2, x1, x2 = box
-            face = cv2.resize(frame[y1:y2, x1:x2], (96, 96), interpolation=cv2.INTER_AREA)
+            sz = int(self.img_size)
+            face = cv2.resize(frame[y1:y2, x1:x2], (sz, sz), interpolation=cv2.INTER_AREA)
             img_masked = face.copy()
-            img_masked[48:, :] = 0
+            img_masked[sz // 2 :, :] = 0
             img_in = np.concatenate((img_masked, face), axis=2).astype(np.float32) / 255.0
             img_batch.append(np.transpose(img_in, (2, 0, 1)))
             mel_batch.append(self._extract_center_mel(self.audio_16k)[None, :, :])
@@ -331,11 +329,12 @@ class Wav2LipAvatar(BaseAvatar):
                     pred,
                     box,
                     frame_idx=idx,
-                    mouth_center_y_ratio=0.77,
-                    mouth_rx_ratio=0.22,
-                    mouth_ry_ratio=0.125,
-                    top_cut_ratio=0.60,
-                    feather_ratio=0.065,
+                    mouth_center_y_ratio=0.72,
+                    mouth_rx_ratio=0.27,
+                    mouth_ry_ratio=0.145,
+                    top_cut_ratio=0.55,
+                    bottom_cut_ratio=0.86,
+                    feather_ratio=0.055,
                     unsharp_strength=self.unsharp_strength,
                     detail_unsharp=self.detail_unsharp,
                     suppress_magenta=True,
@@ -375,11 +374,12 @@ class Wav2LipAvatar(BaseAvatar):
                 pred,
                 box,
                 frame_idx=idx,
-                mouth_center_y_ratio=0.77,
-                mouth_rx_ratio=0.22,
-                mouth_ry_ratio=0.125,
-                top_cut_ratio=0.60,
-                feather_ratio=0.065,
+                mouth_center_y_ratio=0.72,
+                mouth_rx_ratio=0.27,
+                mouth_ry_ratio=0.145,
+                top_cut_ratio=0.55,
+                bottom_cut_ratio=0.82,
+                feather_ratio=0.055,
                 unsharp_strength=self.unsharp_strength,
                 detail_unsharp=self.detail_unsharp,
                 suppress_magenta=True,

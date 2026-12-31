@@ -105,6 +105,8 @@ class BaseAvatar(ABC):
         self._last_fade_pred: np.ndarray | None = None
         self._mask_cache: dict[tuple, np.ndarray] = {}
         self._mouth_parse_cache: dict[int, np.ndarray] = {}
+        self._precomputed_mouth_masks: np.ndarray | None = None
+        self.active_mask_mode: str = "elliptical_blending"
         self._ema_box: np.ndarray | None = None
         self._idle_stride: int = 1
         self._active_audiotype: int = 1
@@ -156,6 +158,19 @@ class BaseAvatar(ABC):
             blank = np.zeros((480, 640, 3), dtype=np.uint8)
             cv2.putText(blank, f"Thieu video: {self.avatar_id}", (60, 240), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
             self.frames = [blank]
+
+        masks_npz = os.path.join(self.avatar_dir, "mouth_masks.npz")
+        if os.path.isfile(masks_npz):
+            try:
+                data = np.load(masks_npz)
+                if "masks" in data and data["masks"].ndim == 3 and data["masks"].shape[0] > 0:
+                    self._precomputed_mouth_masks = data["masks"].astype(np.uint8, copy=False)
+                    self.active_mask_mode = "face_parsing_precomputed"
+                    logger.info(
+                        f"[{self.model_name}] Nạp {len(self._precomputed_mouth_masks)} mặt nạ BiSeNet precomputed từ {masks_npz}"
+                    )
+            except Exception as exc:
+                logger.warning(f"[{self.model_name}] Bỏ qua mouth_masks.npz lỗi ({exc}) -> dùng mặt nạ elip mềm.")
 
         coords_path = os.path.join(self.avatar_dir, "coords.json")
         coords_pkl_path = os.path.join(self.avatar_dir, "coords.pkl")
@@ -509,10 +524,22 @@ class BaseAvatar(ABC):
         roi_bgr: np.ndarray,
         feather_ksize: int = 11,
     ) -> np.ndarray | None:
-        """Tạo & lưu cache mặt nạ elip mềm gọn (GaussianBlur 9-13) CHỈ quanh 2 môi, giữ nguyên 100% đường cằm & hàm gốc."""
+        """Ưu tiên mặt nạ BiSeNet precomputed (<0.2ms/frame CPU); fallback runtime BiSeNet nếu bật; hoặc None -> elip mềm."""
+        fh, fw = roi_bgr.shape[:2]
+        if self._precomputed_mouth_masks is not None and len(self._precomputed_mouth_masks) > 0:
+            pm = self._precomputed_mouth_masks[max(0, min(len(self._precomputed_mouth_masks) - 1, int(idx)))]
+            alpha = cv2.resize(pm, (fw, fh), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255.0
+            guard = 5
+            if fh > guard * 2 and fw > guard * 2:
+                ramp = np.linspace(0.0, 1.0, guard, dtype=np.float32)
+                alpha[:guard, :] *= ramp[:, None]
+                alpha[-guard:, :] *= ramp[::-1, None]
+                alpha[:, :guard] *= ramp[None, :]
+                alpha[:, -guard:] *= ramp[None, ::-1]
+            return np.clip(alpha, 0.0, 1.0).astype(np.float32)
+
         if not bool((CONFIG.get("avatar", {}) or {}).get("use_mouth_face_parsing", False)):
             return None
-        fh, fw = roi_bgr.shape[:2]
         cached = self._mouth_parse_cache.get(idx)
         if cached is not None and cached.shape[:2] == (fh, fw):
             return cached
@@ -587,11 +614,12 @@ class BaseAvatar(ABC):
         *,
         frame_idx: int | None = None,
         custom_mask: np.ndarray | None = None,
-        mouth_center_y_ratio: float = 0.77,
-        mouth_rx_ratio: float = 0.25,
+        mouth_center_y_ratio: float = 0.72,
+        mouth_rx_ratio: float = 0.27,
         mouth_ry_ratio: float = 0.145,
-        top_cut_ratio: float = 0.58,
-        feather_ratio: float = 0.065,
+        top_cut_ratio: float = 0.55,
+        bottom_cut_ratio: float = 0.82,
+        feather_ratio: float = 0.055,
         unsharp_strength: float = 0.40,
         detail_unsharp: float = 0.0,
         suppress_magenta: bool = False,
@@ -655,15 +683,16 @@ class BaseAvatar(ABC):
             mask_2d = self.get_mouth_chin_mask(frame_idx, roi, feather_ksize=11)
 
         if mask_2d is None:
-            cache_key = (fh, fw, cx, cy, ax, ay, int(round(fh * top_cut_ratio)), feather_px)
+            bot_cut = max(top_cut_ratio + 0.08, min(0.95, float(bottom_cut_ratio)))
+            cache_key = (fh, fw, cx, cy, ax, ay, int(round(fh * top_cut_ratio)), int(round(fh * bot_cut)), feather_px)
             mask_2d = self._mask_cache.get(cache_key)
             if mask_2d is None:
                 core = np.zeros((fh, fw), dtype=np.uint8)
                 cv2.ellipse(core, (cx, cy), (ax, ay), 0, 0, 360, 255, -1)
                 if top_cut_ratio > 0.0:
                     core[:int(round(fh * top_cut_ratio)), :] = 0
-                # Bảo vệ viền cằm gốc (12% đáy bbox), giữ 100% môi trên + răng + môi dưới ở alpha=1.0
-                core[int(round(fh * 0.88)):, :] = 0
+                # Bảo vệ viền cằm gốc (~18-20% đáy bbox), giữ 100% môi trên + răng + môi dưới ở alpha=1.0
+                core[int(round(fh * bot_cut)):, :] = 0
                 k = 9
                 mask_2d = cv2.GaussianBlur(core.astype(np.float32) / 255.0, (k, k), 0)
                 mask_2d[core > 127] = 1.0

@@ -3,8 +3,10 @@ import numpy as np
 
 
 def resize_frame(frame: np.ndarray, width: int, height: int) -> np.ndarray:
-    """Thay đổi kích thước khung hình theo đúng chuẩn đầu ra."""
-    return cv2.resize(frame, (width, height), interpolation=cv2.INTER_LINEAR)
+    """Thay đổi kích thước khung hình (INTER_AREA khi thu nhỏ, INTER_LANCZOS4 khi phóng to)."""
+    h, w = frame.shape[:2]
+    interp = cv2.INTER_AREA if (width < w or height < h) else cv2.INTER_LANCZOS4
+    return cv2.resize(frame, (width, height), interpolation=interp)
 
 
 def bgr_to_rgb(frame: np.ndarray) -> np.ndarray:

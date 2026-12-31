@@ -233,8 +233,10 @@
 
   const applyPlaybackRate = (rateVal) => {
     playbackRate = parseFloat(rateVal) || 1.0;
+    window.__livePlaybackRate = playbackRate;
     const { video, audio } = getMediaElements();
-    [video, audio].forEach(m => { if (m) { try { m.playbackRate = playbackRate; } catch (_) {} } });
+    const mux = document.getElementById("muxedVideo");
+    [video, audio, mux].forEach(m => { if (m) { try { m.playbackRate = playbackRate; } catch (_) {} } });
   };
 
   const applyAudioSettings = () => {
@@ -242,6 +244,7 @@
     applyingAudio = true;
     try {
       const { video, audio } = getMediaElements();
+      const mux = document.getElementById("muxedVideo");
       const effectiveMuted = isMuted || currentVolume <= 0.001;
       const effectiveVol = effectiveMuted ? 0 : currentVolume;
       const ttsPlaying = Boolean(audio && !audio.paused && !audio.ended && (audio.currentSrc || audio.src));
@@ -250,6 +253,12 @@
         try {
           audio.volume = currentVolume;
           audio.muted = effectiveMuted;
+        } catch (_) {}
+      }
+      if (mux) {
+        try {
+          mux.volume = currentVolume;
+          mux.muted = effectiveMuted;
         } catch (_) {}
       }
       if (video) {

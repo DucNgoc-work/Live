@@ -53,3 +53,6 @@ data/recordings/
 debug_lip/
 test_sync.mp4
 test_vi.wav
+
+debug_all_avatars/
+debug_wav2lip/

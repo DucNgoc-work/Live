@@ -32,7 +32,7 @@ avatar:
     wav2lip: 0
   ultralight:
     img_size: 168
-    unsharp_strength: 0.4
+    unsharp_strength: 0.45
     temporal_smooth: 0.0
   musetalk:
     audio_padding_length_left: 2
@@ -51,7 +51,7 @@ avatar:
     - 0
     mel_step_size: 16
     prefer_gan: false
-    unsharp_strength: 0.4
+    unsharp_strength: 0.45
     detail_unsharp: 0.12
     temporal_smooth: 0.0
     active_weight: wav2lip.pth
@@ -59,8 +59,7 @@ tts:
   engine: xtts
   voice: data/avatars/minhthu/ref_voice.wav
   ref_file: data/avatars/minhthu/ref_voice.wav
-  ref_text: Xin chào tất cả mọi người, mình là Mai, rất vui được gặp các bạn. Chúc
-    mọi người một ngày mới tràn đầy năng lượng và luôn luôn hạnh phúc nhé.
+  ref_text: ''
   xtts_mode: in_process
   sovits_url: ''
   fallback_voices:

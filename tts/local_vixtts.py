@@ -41,6 +41,7 @@ _MODEL_SR = 24000
 _DEVICE = "cpu"
 _LOADING = False
 _LAST_ERROR = ""
+_LAST_TTS_METRICS: dict = {}
 _LATENT_CACHE: dict[tuple[str, float], tuple] = {}
 _TORCHAUDIO_PATCHED = False
 
@@ -435,6 +436,10 @@ def get_status() -> dict:
     }
 
 
+def get_last_tts_metrics() -> dict:
+    return dict(_LAST_TTS_METRICS)
+
+
 def _validate_speaker_wav(wav_path: str) -> str:
     """Chuẩn hóa đường dẫn Windows (Path.resolve) và kiểm tra file WAV đầu vào hợp lệ (>1024B)."""
     if not wav_path or not str(wav_path).strip():
@@ -479,7 +484,7 @@ def synthesize_wav_bytes(text: str, speaker_wav: str, language: str = "vi") -> b
     if lang not in ("vi", "en", "zh-cn", "ja", "ko", "fr", "de", "es"):
         lang = "vi"
 
-    clauses = _split_vietnamese_clauses(clean_text, soft_words=18)
+    clauses = _split_vietnamese_clauses(clean_text, soft_words=16)
     if not clauses:
         raise ValueError("Văn bản rỗng sau khi chuẩn hóa.")
 
@@ -525,6 +530,16 @@ def synthesize_wav_bytes(text: str, speaker_wav: str, language: str = "vi") -> b
             raise RuntimeError(f"viXTTS trả về header WAV không hợp lệ ({len(wav_bytes)} bytes).")
 
         dt = time.perf_counter() - t0
+        _LAST_TTS_METRICS.clear()
+        _LAST_TTS_METRICS.update({
+            "raw_s": round(raw_wav_s, 3),
+            "trimmed_s": round(trimmed_wav_s, 3),
+            "rms": round(rms_val, 4),
+            "rms_db": round(rms_db, 1),
+            "render_s": round(dt, 2),
+            "clauses": len(clauses),
+            "sample_rate": _MODEL_SR,
+        })
         logger.info(
             f"[TTS_CHECK] raw_wav_s={raw_wav_s:.3f}s trimmed_wav_s={trimmed_wav_s:.3f}s "
             f"sample_rate={_MODEL_SR}Hz rms={rms_val:.4f} rms_db={rms_db:.1f}dB "

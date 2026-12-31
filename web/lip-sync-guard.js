@@ -19,8 +19,18 @@
     const HARD_SYNC = 0.45; // Lệch > 450ms sẽ nhảy thời gian trực tiếp
 
     setInterval(() => {
+      const baseRate = parseFloat(window.__livePlaybackRate) || 1.0;
+      const mux = document.getElementById("muxedVideo");
+      const muxActive = Boolean(mux && mux.style.display !== "none");
+      // Khi đang phát video .mp4 ghép cứng đồng bộ (Muxed A/V), không can thiệp tốc độ video nền
+      if (muxActive) {
+        if (Math.abs(mux.playbackRate - baseRate) > 0.01) {
+          try { mux.playbackRate = baseRate; } catch (_) {}
+        }
+        return;
+      }
       if (audio.paused || audio.ended) {
-        if (video.playbackRate !== 1.0) video.playbackRate = 1.0;
+        if (Math.abs(video.playbackRate - baseRate) > 0.01) video.playbackRate = baseRate;
         return;
       }
       if (video.paused) {
@@ -38,17 +48,17 @@
 
         if (Math.abs(drift) > HARD_SYNC) {
           video.currentTime = targetTime;
-          video.playbackRate = 1.0;
+          video.playbackRate = baseRate;
         } else if (Math.abs(drift) > MAX_DRIFT) {
-          video.playbackRate = drift > 0 ? 1.12 : 0.9;
-        } else if (video.playbackRate !== 1.0) {
-          video.playbackRate = 1.0;
+          video.playbackRate = drift > 0 ? +(baseRate * 1.12).toFixed(2) : +(baseRate * 0.9).toFixed(2);
+        } else if (Math.abs(video.playbackRate - baseRate) > 0.01) {
+          video.playbackRate = baseRate;
         }
       }
     }, 80);
 
     audio.addEventListener("ended", () => {
-      video.playbackRate = 1.0;
+      video.playbackRate = parseFloat(window.__livePlaybackRate) || 1.0;
     });
     console.log("[LipSyncGuard] Đã kích hoạt đồng bộ linh hoạt audio <-> video.");
   }

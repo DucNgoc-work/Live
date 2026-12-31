@@ -576,6 +576,38 @@ class AvatarVideoTrack(VideoStreamTrack):
                 self._fallback_master = time.perf_counter()
             master = self._fallback_master
 
+        # Khi idle (không có âm thanh nói & không quay hình), tạm dừng suy luận/mã hóa 25fps để giải phóng CPU
+        is_speaking_now = bool(
+            self.audio_track is not None
+            and getattr(self.audio_track, "has_active_audio", lambda: False)()
+        )
+        if not is_speaking_now and not self._rec_path:
+            if not hasattr(self, "_idle_poster_frame") or self._idle_poster_frame is None:
+                preview_jpg = os.path.join("data", "avatars", self.avatar_id, "preview.jpg")
+                poster = None
+                if os.path.isfile(preview_jpg):
+                    try:
+                        poster = cv2.imread(preview_jpg)
+                    except Exception:
+                        poster = None
+                if poster is None:
+                    if hasattr(self.avatar, "next_idle_frame"):
+                        poster = self.avatar.next_idle_frame()
+                    else:
+                        _, poster = self.avatar.next_base_frame()
+                self._idle_poster_frame = _prepare_frame(poster)
+            await asyncio.sleep(0.25)
+            elapsed = max(0.0, time.perf_counter() - master)
+            pts = int(round(elapsed * VIDEO_CLOCK_RATE))
+            if pts <= self._last_pts:
+                pts = self._last_pts + 1
+            self._last_pts = pts
+            video_frame = VideoFrame.from_ndarray(self._idle_poster_frame, format="bgr24")
+            video_frame.pts = pts
+            video_frame.dts = pts
+            video_frame.time_base = VIDEO_TIME_BASE
+            return video_frame
+
         now = time.perf_counter()
         if self._next_frame_at is None:
             self._next_frame_at = now

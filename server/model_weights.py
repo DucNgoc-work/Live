@@ -2,12 +2,10 @@
 Quản lý, kiểm tra (strict=True), tải lên dạng stream, sao lưu (.bak),
 kích hoạt an toàn bằng lock và khôi phục trọng số chạy CPU cho LiveTalking (cổng 8030).
 
-Chỉ quản lý các model chạy CPU:
-  - wav2lip      -> models/wav2lip.pth (96x96 Standard)
-  - wav2lip_gan  -> models/wav2lip_gan.pth (96x96 GAN)
+Chỉ quản lý đúng 3 kiến trúc có sẵn trong avatars/:
+  - wav2lip      -> models/wav2lip.pth (hoặc wav2lip_gan.pth / wav2lip256.pth trong cùng slot Wav2Lip)
   - ultralight   -> data/avatars/<id>/ultralight.pth hoặc models/ultralight.pth (kèm HuBERT)
-
-Tạm ẩn MuseTalk (GPU CUDA) khỏi danh sách model CPU hoạt động mặc định.
+  - musetalk     -> models/musetalk/musetalkV15/unet.pth (kèm sd-vae-ft-mse & Whisper, yêu cầu GPU CUDA)
 """
 from __future__ import annotations
 
@@ -35,7 +33,8 @@ MODELS_DIR = (PROJECT_ROOT / "models").resolve()
 AVATARS_DIR = (PROJECT_ROOT / "data" / "avatars").resolve()
 
 ALLOWED_EXTENSIONS = {".pth", ".pt", ".onnx"}
-CPU_MODEL_KEYS = ("wav2lip", "wav2lip_gan", "ultralight")
+MODEL_KEYS = ("wav2lip", "ultralight", "musetalk")
+CPU_MODEL_KEYS = ("wav2lip", "ultralight")
 
 # Lock toàn cục bảo vệ việc ghi file/đổi trọng số đồng thời với render CPU
 _WEIGHT_OP_LOCK = threading.Lock()
@@ -152,23 +151,60 @@ def _rel_posix(path: Path) -> str:
         return path.resolve().as_posix()
 
 
-def resolve_wav2lip_weight_path(variant: str = "wav2lip") -> Path:
-    v = (variant or "wav2lip").strip().lower()
-    if v == "wav2lip_gan":
-        for p in (MODELS_DIR / "wav2lip_gan.pth", MODELS_DIR / "wav2lip" / "wav2lip_gan.pth"):
-            if p.is_file():
-                return p.resolve()
-        return (MODELS_DIR / "wav2lip_gan.pth").resolve()
-    # wav2lip standard (tôn trọng wav2lip256.pth nếu có, mặc định models/wav2lip.pth)
+def resolve_wav2lip_weight_path() -> Path:
+    """Chọn trọng số thực tế cho slot Wav2Lip (ưu tiên active_weight cấu hình -> wav2lip256 -> wav2lip_gan -> wav2lip)."""
+    w2l_cfg = (CONFIG.get("avatar", {}) or {}).get("wav2lip", {}) or {}
+    active_w = str(w2l_cfg.get("active_weight") or "").strip()
+    if active_w:
+        cand = (MODELS_DIR / active_w).resolve()
+        if cand.is_file():
+            return cand
+        cand2 = (MODELS_DIR / "wav2lip" / active_w).resolve()
+        if cand2.is_file():
+            return cand2
     for p in (
         MODELS_DIR / "wav2lip256.pth",
         MODELS_DIR / "wav2lip" / "wav2lip256.pth",
+        MODELS_DIR / "wav2lip_gan.pth",
+        MODELS_DIR / "wav2lip" / "wav2lip_gan.pth",
         MODELS_DIR / "wav2lip.pth",
         MODELS_DIR / "wav2lip" / "wav2lip.pth",
     ):
         if p.is_file():
             return p.resolve()
     return (MODELS_DIR / "wav2lip.pth").resolve()
+
+
+def resolve_musetalk_paths() -> tuple[Path, bool, bool]:
+    """Trả về (unet_path, vae_ok, whisper_ok)."""
+    v15 = (MODELS_DIR / "musetalk" / "musetalkV15" / "unet.pth").resolve()
+    v10 = (MODELS_DIR / "musetalk" / "musetalk" / "pytorch_model.bin").resolve()
+    unet_p = v15 if v15.is_file() else (v10 if v10.is_file() else v15)
+    vae_ok = (
+        (MODELS_DIR / "sd-vae-ft-mse" / "diffusion_pytorch_model.bin").is_file()
+        or (MODELS_DIR / "sd-vae-ft-mse" / "diffusion_pytorch_model.safetensors").is_file()
+    )
+    whisper_ok = (
+        (MODELS_DIR / "whisper" / "pytorch_model.bin").is_file()
+        or (MODELS_DIR / "whisper" / "model.safetensors").is_file()
+    )
+    return unet_p, vae_ok, whisper_ok
+
+
+def validate_musetalk_weight(path: Path) -> dict[str, Any]:
+    """Kiểm tra nhanh file trọng số MuseTalk UNet có hợp lệ (không đọc tràn RAM trên CPU)."""
+    resolved = path.resolve()
+    if not resolved.is_file():
+        return {"ok": False, "status": "missing_weights", "error": f"Không tìm thấy {resolved.name}."}
+    if resolved.stat().st_size < 1024 * 1024:
+        return {"ok": False, "status": "invalid_weights", "error": "File trọng số MuseTalk quá nhỏ."}
+    try:
+        import zipfile
+        if not zipfile.is_zipfile(str(resolved)):
+            return {"ok": False, "status": "invalid_weights", "error": "File trọng số MuseTalk không đúng định dạng PyTorch (.pth/.pt)."}
+        return {"ok": True, "status": "ready", "error": ""}
+    except Exception as exc:
+        return {"ok": False, "status": "invalid_weights", "error": f"Không đọc được file MuseTalk: {exc}"}
 
 
 def resolve_ultralight_weight_path(avatar_id: str | None = None) -> tuple[Path | None, str]:
@@ -193,14 +229,14 @@ def resolve_upload_dest(target: str, filename: str, avatar_id: str | None = None
     clean_name = sanitize_filename(filename)
     ext = Path(clean_name).suffix.lower()
 
-    if t == "wav2lip":
+    if t in ("wav2lip", "wav2lip_gan"):
         if ext not in (".pth", ".pt"):
             raise ValueError("Trọng số Wav2Lip phải có đuôi .pth hoặc .pt.")
+        if clean_name.lower() == "wav2lip_gan.pth" or t == "wav2lip_gan":
+            return "wav2lip", (MODELS_DIR / "wav2lip_gan.pth").resolve()
+        if clean_name.lower() == "wav2lip256.pth":
+            return "wav2lip", (MODELS_DIR / "wav2lip256.pth").resolve()
         return "wav2lip", (MODELS_DIR / "wav2lip.pth").resolve()
-    if t == "wav2lip_gan":
-        if ext not in (".pth", ".pt"):
-            raise ValueError("Trọng số Wav2Lip GAN phải có đuôi .pth hoặc .pt.")
-        return "wav2lip_gan", (MODELS_DIR / "wav2lip_gan.pth").resolve()
     if t == "ultralight":
         if ext not in (".pth", ".pt"):
             raise ValueError("Trọng số Ultralight phải có đuôi .pth hoặc .pt.")
@@ -211,13 +247,17 @@ def resolve_upload_dest(target: str, filename: str, avatar_id: str | None = None
                 raise ValueError(f"Không tìm thấy thư mục nhân vật '{aid}'.")
             return "ultralight", (dest_dir / "ultralight.pth").resolve()
         return "ultralight", (MODELS_DIR / "ultralight.pth").resolve()
+    if t == "musetalk":
+        if ext not in (".pth", ".pt", ".bin"):
+            raise ValueError("Trọng số MuseTalk phải có đuôi .pth hoặc .pt.")
+        return "musetalk", (MODELS_DIR / "musetalk" / "musetalkV15" / "unet.pth").resolve()
     if t in ("onnx", "scrfd_onnx"):
         if ext != ".onnx":
             raise ValueError("File ONNX phải có đuôi .onnx.")
         if t == "scrfd_onnx" or clean_name.lower() == "scrfd_2.5g_kps.onnx":
             return "onnx", (MODELS_DIR / "scrfd_2.5g_kps.onnx").resolve()
         return "onnx", (MODELS_DIR / clean_name).resolve()
-    raise ValueError(f"Đích tải lên '{target}' không hợp lệ. Chọn: wav2lip, wav2lip_gan, ultralight, hoặc onnx.")
+    raise ValueError(f"Đích tải lên '{target}' không hợp lệ. Chọn: wav2lip, ultralight, musetalk, hoặc onnx.")
 
 
 def _extract_state_dict(raw: Any) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -415,71 +455,73 @@ def _list_avatar_ids() -> list[str]:
 
 
 def get_cpu_model_info(avatar_id: str | None = None) -> dict[str, dict[str, Any]]:
-    """Trả về trạng thái trung thực (strict=True, có cache) cho đúng 3 model CPU."""
+    """Trả về trạng thái trung thực của đúng 3 kiến trúc: wav2lip, ultralight, musetalk (label sạch không ngoặc)."""
     aid = _safe_avatar_id(avatar_id) or str((CONFIG.get("avatar", {}) or {}).get("default_id") or "minhthu")
     hubert_ok = (MODELS_DIR / "hubert-large-ls960-ft" / "pytorch_model.bin").is_file()
 
-    # 1. wav2lip (Standard)
-    w2l_p = resolve_wav2lip_weight_path("wav2lip")
+    # 1. wav2lip (gồm wav2lip.pth / wav2lip_gan.pth / wav2lip256.pth trong cùng 1 slot)
+    w2l_p = resolve_wav2lip_weight_path()
     w2l_meta = get_file_meta(w2l_p)
     w2l_val = validate_wav2lip_weight(w2l_p) if w2l_meta["exists"] else {"ok": False, "status": "missing_weights", "error": ""}
-    w2l_label = "Wav2Lip" if w2l_val.get("ok") else (
-        "Wav2Lip (trọng số lỗi)" if w2l_meta["exists"] else "Wav2Lip (chưa có trọng số)"
+    w2l_hint = "" if w2l_val.get("ok") else (
+        "Trọng số không hợp lệ" if w2l_meta["exists"] else "Chưa có file trọng số models/wav2lip.pth"
     )
 
-    # 2. wav2lip_gan (GAN)
-    gan_p = resolve_wav2lip_weight_path("wav2lip_gan")
-    gan_meta = get_file_meta(gan_p)
-    gan_val = validate_wav2lip_weight(gan_p) if gan_meta["exists"] else {"ok": False, "status": "missing_weights", "error": ""}
-    gan_label = "Wav2Lip GAN" if gan_val.get("ok") else (
-        "Wav2Lip GAN (trọng số lỗi)" if gan_meta["exists"] else "Wav2Lip GAN (chưa có trọng số)"
-    )
-
-    # 3. ultralight (theo avatar hoặc shared)
+    # 2. ultralight (theo avatar hoặc shared)
     ul_p, ul_src = resolve_ultralight_weight_path(aid)
     if ul_p is not None and hubert_ok:
         ul_meta = get_file_meta(ul_p)
         ul_val = validate_ultralight_weight(ul_p)
         if ul_val.get("ok"):
             ep = ul_val.get("epochs")
-            ul_label = f"Ultralight (thử nghiệm {ep} epoch)" if (ep is not None and ep < 30) else "Ultralight"
+            ul_hint = f"Bản thử nghiệm {ep} epoch" if (ep is not None and ep < 30) else ""
         else:
-            ul_label = "Ultralight (trọng số lỗi)"
+            ul_hint = "Trọng số không hợp lệ"
     elif not hubert_ok:
         ul_meta = get_file_meta(MODELS_DIR / "ultralight.pth")
         ul_val = {"ok": False, "status": "missing_weights", "error": "Thiếu models/hubert-large-ls960-ft/pytorch_model.bin."}
-        ul_label = "Ultralight (thiếu HuBERT)"
+        ul_hint = "Thiếu HuBERT (models/hubert-large-ls960-ft/pytorch_model.bin)"
     else:
         ul_meta = get_file_meta(AVATARS_DIR / aid / "ultralight.pth")
         ul_val = {"ok": False, "status": "missing_weights", "error": ""}
-        ul_label = "Ultralight (chưa có trọng số)"
+        ul_hint = f"Chưa có file trọng số data/avatars/{aid}/ultralight.pth"
+
+    # 3. musetalk (yêu cầu trọng số + GPU CUDA)
+    mt_unet, mt_vae_ok, mt_whisper_ok = resolve_musetalk_paths()
+    mt_meta = get_file_meta(mt_unet, full_hash=False)
+    mt_weights_ok = mt_meta["exists"] and mt_vae_ok and mt_whisper_ok
+    has_cuda = bool(torch.cuda.is_available())
+    if not mt_weights_ok:
+        mt_status = "missing_weights"
+        mt_avail = False
+        mt_hint = "Chưa đủ trọng số MuseTalk (unet.pth / VAE / Whisper)"
+    elif not has_cuda:
+        mt_status = "gpu_required"
+        mt_avail = False
+        mt_hint = "Cần GPU CUDA để chạy MuseTalk (máy hiện tại đang chạy CPU)"
+    else:
+        mt_status = "ready"
+        mt_avail = True
+        mt_hint = ""
 
     return {
         "wav2lip": {
             "key": "wav2lip",
             "available": bool(w2l_val.get("ok")),
             "status": str(w2l_val.get("status") or "missing_weights"),
-            "label": w2l_label,
+            "label": "Wav2Lip",
+            "hint": w2l_hint,
             "variant": str(w2l_val.get("variant") or "96x96 Standard"),
             "cpu_ms": w2l_val.get("cpu_ms"),
             "error": str(w2l_val.get("error") or ""),
             **w2l_meta,
         },
-        "wav2lip_gan": {
-            "key": "wav2lip_gan",
-            "available": bool(gan_val.get("ok")),
-            "status": str(gan_val.get("status") or "missing_weights"),
-            "label": gan_label,
-            "variant": str(gan_val.get("variant") or "96x96 GAN"),
-            "cpu_ms": gan_val.get("cpu_ms"),
-            "error": str(gan_val.get("error") or ""),
-            **gan_meta,
-        },
         "ultralight": {
             "key": "ultralight",
             "available": bool(ul_val.get("ok")),
             "status": str(ul_val.get("status") or "missing_weights"),
-            "label": ul_label,
+            "label": "Ultralight",
+            "hint": ul_hint,
             "source": ul_src,
             "epochs": ul_val.get("epochs"),
             "cpu_ms": ul_val.get("cpu_ms"),
@@ -487,15 +529,28 @@ def get_cpu_model_info(avatar_id: str | None = None) -> dict[str, dict[str, Any]
             "checkpoint": ul_meta.get("file_path", "") if ul_meta.get("exists") else "",
             **ul_meta,
         },
+        "musetalk": {
+            "key": "musetalk",
+            "available": mt_avail,
+            "status": mt_status,
+            "label": "MuseTalk",
+            "hint": mt_hint,
+            "vae_ok": mt_vae_ok,
+            "whisper_ok": mt_whisper_ok,
+            "cuda_available": has_cuda,
+            "cpu_ms": None,
+            "error": "",
+            **mt_meta,
+        },
     }
 
 
 def get_models_status(avatar_id: str | None = None) -> dict[str, Any]:
-    """Dữ liệu đầy đủ cho GET /api/models/status (chỉ các model CPU)."""
+    """Dữ liệu đầy đủ cho GET /api/models/status (đúng 3 kiến trúc: wav2lip, ultralight, musetalk)."""
     avatar_cfg = CONFIG.get("avatar", {}) or {}
     default_id = _safe_avatar_id(avatar_id) or str(avatar_cfg.get("default_id") or "minhthu")
     active_model = str(avatar_cfg.get("model") or "wav2lip").strip().lower()
-    if active_model not in CPU_MODEL_KEYS:
+    if active_model not in MODEL_KEYS:
         active_model = "wav2lip"
 
     models_map = get_cpu_model_info(default_id)
@@ -568,7 +623,7 @@ def get_models_status(avatar_id: str | None = None) -> dict[str, Any]:
         "active_weight": active_info.get("file_name") or "",
         "active_sha256": active_info.get("sha256") or "",
         "models": models_map,
-        "models_list": [models_map[k] for k in CPU_MODEL_KEYS],
+        "models_list": [models_map[k] for k in MODEL_KEYS],
         "support_weights": {
             "vixtts": {
                 "name": "viXTTS (Giọng thật in-process)",
@@ -622,10 +677,12 @@ def commit_uploaded_weight_sync(tmp_path: Path, target: str, dest_path: Path) ->
         raise ValueError("File tải lên quá nhỏ hoặc rỗng, đã hủy và giữ nguyên bản cũ.")
 
     try:
-        if t in ("wav2lip", "wav2lip_gan"):
+        if t == "wav2lip":
             val = validate_wav2lip_weight(tmp_p, force=True)
         elif t == "ultralight":
             val = validate_ultralight_weight(tmp_p, force=True)
+        elif t == "musetalk":
+            val = validate_musetalk_weight(tmp_p)
         elif t in ("onnx", "scrfd_onnx"):
             val = validate_onnx_weight(tmp_p, force=True)
         else:
@@ -650,6 +707,9 @@ def commit_uploaded_weight_sync(tmp_path: Path, target: str, dest_path: Path) ->
             shutil.copy2(str(dest_p), str(bak_p))
             backed_up = True
         os.replace(str(tmp_p), str(dest_p))
+        if t == "wav2lip":
+            CONFIG.setdefault("avatar", {}).setdefault("wav2lip", {})["active_weight"] = dest_p.name
+            _persist_config_atomic()
         _clear_all_caches()
 
     logger.info(f"[ModelWeights] Đã nạp & xác thực trọng số {t} -> {_rel_posix(dest_p)} (bak={backed_up}, cpu_ms={val.get('cpu_ms')})")
@@ -694,20 +754,27 @@ def _hot_swap_active_sessions(model_key: str, avatar_id: str | None = None, appl
 
 
 def activate_model_sync(model_key: str, avatar_id: str | None = None, apply_all: bool = False) -> dict[str, Any]:
-    """Chuyển đổi model CPU đang dùng an toàn bằng lock; KHÔNG fallback âm thầm nếu thiếu/lỗi trọng số."""
+    """Chuyển đổi model an toàn bằng lock; KHÔNG fallback âm thầm nếu thiếu trọng số hoặc thiếu GPU."""
     key = str(model_key or "").strip().lower()
-    if key == "musetalk":
-        raise ValueError("MuseTalk yêu cầu GPU CUDA, tạm ẩn trên chế độ CPU.")
-    if key not in CPU_MODEL_KEYS:
-        raise ValueError(f"Model '{key}' không hợp lệ. Chỉ hỗ trợ CPU: wav2lip, wav2lip_gan, ultralight.")
+    if key not in MODEL_KEYS:
+        raise ValueError(f"Model '{key}' không hợp lệ. Chỉ hỗ trợ: wav2lip, ultralight, musetalk.")
 
     aid = _safe_avatar_id(avatar_id) or str((CONFIG.get("avatar", {}) or {}).get("default_id") or "minhthu")
-    if key in ("wav2lip", "wav2lip_gan"):
-        wpath = resolve_wav2lip_weight_path(key)
+    if key == "musetalk":
+        if not torch.cuda.is_available():
+            raise ValueError("MuseTalk yêu cầu GPU CUDA, không thể kích hoạt trên máy CPU.")
+        wpath, vae_ok, whisper_ok = resolve_musetalk_paths()
+        if not (wpath.is_file() and vae_ok and whisper_ok):
+            raise ValueError("Chưa đủ trọng số MuseTalk (unet.pth / VAE / Whisper).")
+        val = validate_musetalk_weight(wpath)
+        if not val.get("ok"):
+            raise ValueError(f"Không thể kích hoạt 'musetalk': {val.get('error')}")
+    elif key == "wav2lip":
+        wpath = resolve_wav2lip_weight_path()
         val = validate_wav2lip_weight(wpath)
         if not val.get("ok"):
             raise ValueError(
-                f"Không thể kích hoạt '{key}': {val.get('error') or f'Chưa có file {wpath.name} hợp lệ.'}"
+                f"Không thể kích hoạt 'wav2lip': {val.get('error') or f'Chưa có file {wpath.name} hợp lệ.'}"
             )
     else:
         hubert_ok = (MODELS_DIR / "hubert-large-ls960-ft" / "pytorch_model.bin").is_file()
@@ -726,16 +793,14 @@ def activate_model_sync(model_key: str, avatar_id: str | None = None, apply_all:
         av_cfg = CONFIG.setdefault("avatar", {})
         av_cfg["model"] = key
         w2l_cfg = av_cfg.setdefault("wav2lip", {})
-        if key == "wav2lip_gan":
-            w2l_cfg["prefer_gan"] = True
+        if key == "wav2lip":
             w2l_cfg["active_weight"] = wpath.name
-            av_cfg["img_size"] = 96
-        elif key == "wav2lip":
-            w2l_cfg["prefer_gan"] = False
-            w2l_cfg["active_weight"] = wpath.name
+            w2l_cfg["prefer_gan"] = ("gan" in wpath.name.lower())
             av_cfg["img_size"] = 256 if "256" in wpath.name.lower() else 96
-        else:
+        elif key == "ultralight":
             av_cfg["img_size"] = 160
+        else:
+            av_cfg["img_size"] = 256
         _persist_config_atomic()
 
         # Cập nhật bảng avatars trong admin.db
@@ -772,15 +837,15 @@ def rollback_weight_sync(target: str, avatar_id: str | None = None) -> dict[str,
     """Khôi phục trọng số từ bản .bak (kiểm tra strict=True trước khi đổi, có thể đảo ngược)."""
     t = str(target or "").strip().lower()
     if t == "wav2lip":
-        dest_p = (MODELS_DIR / "wav2lip.pth").resolve()
-    elif t == "wav2lip_gan":
-        dest_p = (MODELS_DIR / "wav2lip_gan.pth").resolve()
+        dest_p = resolve_wav2lip_weight_path()
     elif t == "ultralight":
         aid = _safe_avatar_id(avatar_id)
         if aid and (AVATARS_DIR / aid / "ultralight.pth.bak").is_file():
             dest_p = (AVATARS_DIR / aid / "ultralight.pth").resolve()
         else:
             dest_p = (MODELS_DIR / "ultralight.pth").resolve()
+    elif t == "musetalk":
+        dest_p = (MODELS_DIR / "musetalk" / "musetalkV15" / "unet.pth").resolve()
     elif t in ("onnx", "scrfd_onnx"):
         dest_p = (MODELS_DIR / "scrfd_2.5g_kps.onnx").resolve()
     else:
@@ -790,10 +855,12 @@ def rollback_weight_sync(target: str, avatar_id: str | None = None) -> dict[str,
     if not bak_p.is_file():
         raise FileNotFoundError(f"Chưa có bản sao lưu {bak_p.name} để khôi phục.")
 
-    if t in ("wav2lip", "wav2lip_gan"):
+    if t == "wav2lip":
         val = validate_wav2lip_weight(bak_p, force=True)
     elif t == "ultralight":
         val = validate_ultralight_weight(bak_p, force=True)
+    elif t == "musetalk":
+        val = validate_musetalk_weight(bak_p)
     else:
         val = validate_onnx_weight(bak_p, force=True)
 

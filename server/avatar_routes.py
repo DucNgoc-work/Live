@@ -75,6 +75,14 @@ def _valid_avatar_id(avatar_id: str) -> bool:
     )
 
 
+def _find_avatar_ref_wav(folder: str) -> str:
+    for fname in ("ref_voice.wav", "ref.wav"):
+        candidate = os.path.join(folder, fname)
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
+
+
 async def handle_list_avatars(request: web.Request) -> web.Response:
     """Trả về danh sách avatar và số khung hình thực tế."""
     os.makedirs(AVATARS_DIR, exist_ok=True)
@@ -92,9 +100,7 @@ async def handle_list_avatars(request: web.Request) -> web.Response:
         has_video = os.path.isfile(
             os.path.join(folder, "source.mp4")
         )
-        has_ref_audio = os.path.isfile(
-            os.path.join(folder, "ref.wav")
-        )
+        has_ref_audio = bool(_find_avatar_ref_wav(folder))
 
         frames_dir = os.path.join(folder, "frames")
         frame_count = _count_images(frames_dir)
@@ -416,21 +422,29 @@ async def handle_delete_avatar(request: web.Request) -> web.Response:
 
 
 async def handle_avatar_ref_audio(request: web.Request) -> web.Response:
-    """Trả về tệp giọng mẫu ref.wav của nhân vật (tự tách từ source.mp4 nếu chưa có)."""
+    """Trả về tệp giọng mẫu của nhân vật (ưu tiên ref_voice.wav, dự phòng ref.wav; tự tách từ source.mp4 nếu thiếu)."""
     avatar_id = request.match_info.get("avatar_id", "").strip()
     if not _valid_avatar_id(avatar_id):
         return web.json_response({"error": "Avatar ID không hợp lệ."}, status=400)
 
     target_dir = os.path.join(AVATARS_DIR, avatar_id)
-    ref_wav_path = os.path.join(target_dir, "ref.wav")
+    ref_wav_path = _find_avatar_ref_wav(target_dir)
     video_path = os.path.join(target_dir, "source.mp4")
 
-    if not os.path.isfile(ref_wav_path) and os.path.isfile(video_path):
-        await run_in_thread(extract_ref_wav_from_video, video_path, ref_wav_path)
+    if not ref_wav_path and os.path.isfile(video_path):
+        primary_wav = os.path.join(target_dir, "ref_voice.wav")
+        legacy_wav = os.path.join(target_dir, "ref.wav")
+        await run_in_thread(_extract_clean_ref_voice_wav, video_path, primary_wav)
+        if os.path.isfile(primary_wav) and not os.path.isfile(legacy_wav):
+            try:
+                shutil.copy2(primary_wav, legacy_wav)
+            except Exception:
+                pass
+        ref_wav_path = _find_avatar_ref_wav(target_dir)
 
-    if not os.path.isfile(ref_wav_path):
+    if not ref_wav_path:
         return web.json_response(
-            {"error": f"Nhân vật '{avatar_id}' không có âm thanh gốc (ref.wav)."},
+            {"error": f"Nhân vật '{avatar_id}' không có âm thanh gốc (ref_voice.wav / ref.wav)."},
             status=404,
         )
 

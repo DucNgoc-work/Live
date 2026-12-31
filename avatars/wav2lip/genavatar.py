@@ -52,7 +52,7 @@ def _detect_s3fd_box(frame: np.ndarray, s3fd_pack) -> list[int] | None:
     from avatars.wav2lip.face_detection.detection.sfd.bbox import nms
 
     fh, fw = frame.shape[:2]
-    scale = min(1.0, 360.0 / float(max(fh, fw)))
+    scale = min(1.0, 640.0 / float(max(fh, fw)))
     small = cv2.resize(frame, (max(16, int(fw * scale)), max(16, int(fh * scale)))) if scale < 1.0 else frame
     bboxes = detect(net, small, device=device)
     if bboxes is None or len(bboxes) == 0:
@@ -94,7 +94,7 @@ def _interpolate_keyframe_boxes(total: int, key_boxes: dict[int, list[int]], fal
     return result
 
 
-def compute_smooth_coords_for_frames(frame_paths: list[str], s3fd_pack=None, stride: int = 5) -> list[list[int]]:
+def compute_smooth_coords_for_frames(frame_paths: list[str], s3fd_pack=None, stride: int = 2) -> list[list[int]]:
     """Tính coords.json mượt chuẩn S3FD (tự nội suy & lọc Gaussian 9 khung, fallback Haar nếu thiếu S3FD)."""
     if not frame_paths:
         return []

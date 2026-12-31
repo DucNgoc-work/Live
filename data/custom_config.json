@@ -1,7 +1,8 @@
 {
   "author": "Lê Đức Ngọc",
-  "default_avatar": "phuongloan",
+  "default_avatar": "minhthu",
   "default_model": "wav2lip",
-  "default_voice": "vi-VN-HoaiMyNeural",
+  "tts_engine": "xtts",
+  "default_voice": "data/avatars/minhthu/ref_voice.wav",
   "port": 8030
 }

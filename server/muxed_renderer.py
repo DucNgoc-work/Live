@@ -88,7 +88,7 @@ def make_chunk_id(
     raw = (
         f"{(avatar_id or '').strip().lower()}|{(model_name or '').strip().lower()}|w={w_tag}|"
         f"{(text or '').strip()}|{(voice_key or '').strip()}|"
-        f"fps{int(fps)}|gs{gs:.2f}|off{offset_f}|{tail_tag}|cfr25v9"
+        f"fps{int(fps)}|gs{gs:.2f}|off{offset_f}|{tail_tag}|cfr25v12"
     )
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:24]
 
@@ -342,11 +342,12 @@ def render_muxed_mp4_sync(
                 "-i", "pipe:0",
                 "-i", tmp_wav,
                 "-r", str(fps),
+                "-vf", f"fps={fps}",
                 "-fps_mode", "cfr",
                 "-af", "aresample=async=1:first_pts=0",
                 "-c:v", "libx264",
-                "-preset", "ultrafast",
-                "-crf", "20",
+                "-preset", "veryfast",
+                "-crf", "16",
                 "-pix_fmt", "yuv420p",
                 "-c:a", "aac",
                 "-b:a", "128k",
@@ -565,7 +566,7 @@ def schedule_background_chunks(tasks_spec: list[dict]) -> None:
                         continue
                     out_mp4 = _chunk_mp4_path(cid)
                     logger.info(f"[SYNC] Start TTS clone chunk={cid[:8]} text='{spec.get('text', '')[:50]}'")
-                    pcm_48k, _eng = await asyncio.wait_for(spec["synth_coro_factory"](), timeout=90.0)
+                    pcm_48k, _eng = await asyncio.wait_for(spec["synth_coro_factory"](), timeout=120.0)
                     pcm_f = np.asarray(pcm_48k, dtype=np.float32) / 32768.0
                     c_rms = float(np.sqrt(np.mean(pcm_f ** 2))) if pcm_f.size else 0.0
                     c_db = 20.0 * float(np.log10(max(c_rms, 1e-6)))
@@ -583,12 +584,12 @@ def schedule_background_chunks(tasks_spec: list[dict]) -> None:
                             4,
                             bool(spec.get("is_last_chunk", False)),
                         ),
-                        timeout=90.0,
+                        timeout=120.0,
                     )
                     if not fut.done():
                         fut.set_result(out_mp4)
                 except asyncio.TimeoutError:
-                    err_msg = "TimeoutError: quá 90s cho TTS/render câu trên CPU."
+                    err_msg = "TimeoutError: quá 120s cho TTS/render câu trên CPU."
                     logger.error(f"[SYNC] {err_msg} chunk={cid[:8]}")
                     while len(_CHUNK_ERRORS) >= 64:
                         _CHUNK_ERRORS.pop(next(iter(_CHUNK_ERRORS)), None)
