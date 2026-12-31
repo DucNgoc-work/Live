@@ -48,3 +48,6 @@ data/tts_test/
 *.pt
 *.npz
 debug_musetalk_*
+
+debug_lip/
+debug_out/
