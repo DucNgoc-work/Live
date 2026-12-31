@@ -1,0 +1,72 @@
+{
+  "default": {
+    "mask_preset": "natural_jaw",
+    "pads": [0, 10, 0, 0],
+    "mouth_cy_ratio": 0.72,
+    "audio_lip_offset_frames": 0
+  },
+  "presets": {
+    "natural_jaw": {
+      "mouth_rx_ratio": 0.4,
+      "mouth_ry_ratio": 0.26,
+      "mouth_ry_top_ratio": 0.15,
+      "bottom_fade_start": 0.92,
+      "bottom_fade_end": 0.99,
+      "feather_kernel": 13,
+      "color_strength": 0.2,
+      "sharpen_amount": 0.25
+    },
+    "mouth_only": {
+      "mouth_rx_ratio": 0.3,
+      "mouth_ry_ratio": 0.16,
+      "mouth_ry_top_ratio": 0.0,
+      "bottom_fade_start": 0.85,
+      "bottom_fade_end": 0.92,
+      "feather_kernel": 9,
+      "color_strength": 0.2,
+      "sharpen_amount": 0.45
+    }
+  },
+  "chinh": {
+    "note": "cận mặt lớn",
+    "pads": [0, 10, 0, 0],
+    "mouth_cy_ratio": 0.75,
+    "audio_lip_offset_frames": 0
+  },
+  "mai": {
+    "note": "cười hở răng, nghiêng đầu nhiều",
+    "pads": [0, 10, 0, 0],
+    "mouth_cy_ratio": 0.74,
+    "audio_lip_offset_frames": 0
+  },
+  "minhthu": {
+    "note": "cười hở răng, nghiêng đầu",
+    "pads": [0, 10, 0, 0],
+    "mouth_cy_ratio": 0.73,
+    "audio_lip_offset_frames": 0
+  },
+  "ngoclinh": {
+    "note": "khung dọc 720x1280, mặt lớn nhất",
+    "pads": [0, 10, 0, 0],
+    "mouth_cy_ratio": 0.74,
+    "audio_lip_offset_frames": 0
+  },
+  "phuongloan": {
+    "note": "mặt quay lệch trái, cười hở răng",
+    "pads": [0, 10, 0, 0],
+    "mouth_cy_ratio": 0.73,
+    "audio_lip_offset_frames": 0
+  },
+  "tam": {
+    "note": "cười hở răng gần như liên tục",
+    "pads": [0, 10, 0, 0],
+    "mouth_cy_ratio": 0.74,
+    "audio_lip_offset_frames": 0
+  },
+  "thu": {
+    "note": "dùng chung video nguồn với mai",
+    "pads": [0, 10, 0, 0],
+    "mouth_cy_ratio": 0.74,
+    "audio_lip_offset_frames": 0
+  }
+}

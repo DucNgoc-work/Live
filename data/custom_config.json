@@ -3,6 +3,6 @@
   "default_avatar": "minhthu",
   "default_model": "wav2lip",
   "tts_engine": "xtts",
-  "default_voice": "data/avatars/minhthu/ref_voice.wav",
+  "default_voice": "data/avatars/minhthu/ref.wav",
   "port": 8030
 }
