@@ -37,7 +37,7 @@ from tts.local_vixtts import ensure_loaded, synthesize_wav_bytes
 from utils.audio import decode_bytes_to_pcm16
 
 TEST_TEXT = "Xin chào mọi người, hôm nay mình bán bộ mỹ phẩm mới."
-REF_WAV = str((ROOT / "data" / "avatars" / "minhthu" / "ref_voice.wav").resolve())
+REF_WAV = str((ROOT / "data" / "avatars" / "minhthu" / "ref.wav").resolve())
 OUT_WAV = ROOT / "test_vi.wav"
 OUT_MP4 = ROOT / "test_sync.mp4"
 

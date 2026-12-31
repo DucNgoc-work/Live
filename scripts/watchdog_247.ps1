@@ -40,7 +40,7 @@ $env:WEBRTC_HEIGHT = "$Height"
 if (-not $env:ULTRALIGHT_OFFSET_MS) { $env:ULTRALIGHT_OFFSET_MS = "20" }
 if (-not $env:WAV2LIP_OFFSET_MS) { $env:WAV2LIP_OFFSET_MS = "0" }
 
-$RefFile = "data/avatars/$AvatarId/ref_voice.wav"
+$RefFile = "data/avatars/$AvatarId/ref.wav"
 if (-not (Test-Path (Join-Path $Root $RefFile))) {
     $RefFile = "data/avatars/$AvatarId/ref.wav"
 }

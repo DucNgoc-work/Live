@@ -5,6 +5,7 @@ import torch
 from avatars.base_avatar import BaseAvatar
 from config import CONFIG
 from registry import AVATAR_REGISTRY
+from utils.audio import to_float16k
 from utils.logger import get_logger
 
 logger = get_logger("UltralightAvatar")
@@ -15,10 +16,10 @@ class UltralightAvatar(BaseAvatar):
     def __init__(self, avatar_id: str = "chinh", video_path: str | None = None, fps: int = 25, img_size: int = 160):
         super().__init__(avatar_id=avatar_id, video_path=video_path, model_name="ultralight", fps=fps, img_size=160)
         ul_cfg = (CONFIG.get("avatar", {}) or {}).get("ultralight", {}) or {}
-        self.unsharp_strength = float(ul_cfg.get("unsharp_strength", 0.40))
+        self.unsharp_strength = float(self.profile["sharpen_amount"])
         self.temporal_smooth = max(0.0, min(0.35, float(ul_cfg.get("temporal_smooth", 0.0))))
         self._in_muxed_sentence: bool = False
-        self.coord_mode = "landmark"  # "landmark" (coords.pkl chuẩn Ultralight) | "full_face" (legacy train_ultralight.py)
+        self.coord_mode = "landmark"  # "landmark" (coords_ultralight.json) | "full_face" (legacy train_ultralight.py)
         self.model = None
         self.audio_feat = None
         self._prev_pred: np.ndarray | None = None
@@ -27,7 +28,7 @@ class UltralightAvatar(BaseAvatar):
     def _detect_coord_mode(self, ckpt_meta: dict | None) -> str:
         """
         Tự động chọn đúng hệ tọa độ crop/paste-back khớp tuyệt đối với checkpoint:
-        - Checkpoint chuẩn Ultralight (hoặc train_ultralight bản mới lưu coord_mode='landmark'): dùng coords.pkl (vuông theo landmark).
+        - Checkpoint chuẩn Ultralight (hoặc train_ultralight bản mới lưu coord_mode='landmark'): dùng coords_ultralight.json (vuông theo landmark).
         - Checkpoint train bằng train_ultralight bản cũ (có key 'epochs' nhưng chưa có 'coord_mode'): dùng coords.json full_face.
         """
         if isinstance(ckpt_meta, dict) and ckpt_meta.get("coord_mode") in ("landmark", "full_face"):
@@ -96,7 +97,7 @@ class UltralightAvatar(BaseAvatar):
                 f"Đã nạp Ultralight ({len(state)} tensors, coord_mode={self.coord_mode}{epochs_info}) từ {ckpt_path} trên {self.device.upper()}"
             )
         except Exception as exc:
-            logger.warning(f"Không nạp được Ultralight ({exc}) -> dùng đồng bộ miệng nhẹ.")
+            logger.warning(f"Không nạp được Ultralight ({exc}) ")
             self.model = None
 
     def _get_ultralight_box(self, idx: int, frame_shape: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -122,13 +123,14 @@ class UltralightAvatar(BaseAvatar):
         fps: int = 25,
         offset_samples: int = 0,
         batch_size: int = 2,
+        sample_rate: int = 48000,
     ) -> list[np.ndarray]:
         """
         Tối ưu cực mạnh trên CPU cho Muxed Chunk:
-        - Chuyển PCM 48kHz -> 16kHz mono float32 [-1.0, 1.0] 1 lần duy nhất.
+        - Chuyển PCM (sample_rate) -> 16kHz mono float32 [-1.0, 1.0] 1 lần duy nhất.
         - Chạy HuBERT ĐÚNG 1 LẦN cho cả đoạn âm thanh (nhanh gấp ~10-15x so với gọi từng frame).
         - Chạy UltralightUNet theo lô nhỏ (batch_size=2) và ghép mượt bằng Mouth-Only Elliptical Feather Mask.
-        - Giữ nguyên self.index / self._frame_pos / self.direction chạy liên tục qua các câu.
+        - offset_samples luôn tính theo thang 48 kHz, không phụ thuộc sample_rate.
         """
         if self.model is None or self.audio_feat is None:
             return []
@@ -136,23 +138,9 @@ class UltralightAvatar(BaseAvatar):
         raw = np.asarray(pcm_48k).reshape(-1)
         if raw.size == 0 or n_frames <= 0:
             return []
-        if np.issubdtype(raw.dtype, np.integer):
-            arr_48 = raw.astype(np.float32) / 32768.0
-        else:
-            arr_48 = raw.astype(np.float32)
-            if np.max(np.abs(arr_48)) > 1.5:
-                arr_48 = arr_48 / 32768.0
-
-        n_trim = (len(arr_48) // 3) * 3
-        if n_trim >= 3:
-            try:
-                from scipy.signal import resample_poly as _rp
-                pcm_16k = _rp(arr_48[:n_trim], up=1, down=3).astype(np.float32, copy=False)
-            except Exception:
-                pcm_16k = arr_48[:n_trim].reshape(-1, 3).mean(axis=1).astype(np.float32)
-        else:
-            pcm_16k = np.zeros(640, dtype=np.float32)
-        pcm_16k = np.clip(pcm_16k, -1.0, 1.0)
+        pcm_16k = to_float16k(raw, sample_rate)
+        if pcm_16k.size < 640:
+            pcm_16k = np.pad(pcm_16k, (0, 640 - pcm_16k.size))
 
         # Đệm 200ms im lặng ở 2 đầu để HuBERT có đầy đủ ngữ cảnh cho frame đầu & cuối
         pad_16k = 3200
@@ -260,12 +248,12 @@ class UltralightAvatar(BaseAvatar):
         rms = self.update_audio_48k(audio_chunk)
 
         if self.model is None or self.audio_feat is None:
-            return self._audio_reactive_mouth(frame, idx, rms)
+            return frame
 
         speaking, alpha = self._step_speech_state(rms, force_lip)
         if alpha <= 0.01 and not getattr(self, "_in_muxed_sentence", False):
             self._prev_pred = None
-            return frame if self._building_idle else self.next_idle_frame()
+            return frame
 
         try:
             box = self._get_ultralight_box(idx, frame.shape[:2])
@@ -289,7 +277,7 @@ class UltralightAvatar(BaseAvatar):
                 if feat.ndim == 3:
                     feat = feat[0]
                 if feat.ndim != 2 or feat.shape[0] == 0:
-                    return self._audio_reactive_mouth(frame, idx, rms)
+                    return frame
 
                 if feat.shape[0] >= 16:
                     start = (feat.shape[0] - 16) // 2
@@ -301,7 +289,7 @@ class UltralightAvatar(BaseAvatar):
                     win = np.pad(feat, ((pad_l, pad_r), (0, 0)))
 
                 if win.size != 16 * 32 * 32:
-                    return self._audio_reactive_mouth(frame, idx, rms)
+                    return frame
                 a_win = win.reshape(1, 16, 32, 32)
 
                 # Cắt 168x168 -> lấy lõi 160x160 [4:164, 4:164] đưa vào UNet
@@ -357,5 +345,5 @@ class UltralightAvatar(BaseAvatar):
         except Exception as exc:
             if not self._err_logged:
                 self._err_logged = True
-                logger.warning(f"Lỗi suy luận Ultralight -> fallback: {exc}")
-            return self._audio_reactive_mouth(frame, idx, rms)
+                logger.warning(f"Lỗi suy luận Ultralight, giữ khung gốc: {exc}")
+            return frame

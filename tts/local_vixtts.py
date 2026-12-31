@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import traceback
+import warnings
 import wave
 from pathlib import Path
 
@@ -25,6 +26,7 @@ import numpy as np
 import torch
 
 from utils.logger import get_logger
+from utils.text_split import split_text
 
 logger = get_logger("LocalViXTTS")
 
@@ -44,6 +46,21 @@ _LAST_ERROR = ""
 _LAST_TTS_METRICS: dict = {}
 _LATENT_CACHE: dict[tuple[str, float], tuple] = {}
 _TORCHAUDIO_PATCHED = False
+
+# Tham số giọng. TTS_VERSION nằm trong khóa cache .wav nên đổi tham số thì phải tăng số này.
+TTS_VERSION = "v4"
+TTS_SPEED = 0.94
+TTS_TEMPERATURE = 0.55
+TTS_REPETITION_PENALTY = 2.0
+KEEP_LEAD_MS = 60
+KEEP_TRAIL_MS = 120
+# Khoảng lặng thêm vào hai đầu của cả câu sau khi cắt lặng, để lúc nối video câu sau không bị mất âm đầu
+PAD_LEAD_MS = 60
+PAD_TRAIL_MS = 100
+
+
+class LanguagePackMissingError(RuntimeError):
+    """Thiếu gói phụ của riêng một ngôn ngữ. viXTTS vẫn chạy bình thường với các ngôn ngữ khác."""
 
 
 def _ensure_tts_import_path() -> None:
@@ -147,92 +164,6 @@ def _patch_vixtts_vietnamese(model) -> None:
         tok._vixtts_vi_patched = True
 
 
-_VI_CONJUNCTIONS = {"và", "nhưng", "rồi", "khi", "để", "nên", "vì", "hoặc", "hay"}
-
-
-def _soft_split_long_clause(clause: str, soft_words: int = 18) -> list[str]:
-    """Tách mềm mệnh đề dài (>18 từ, không dấu câu) tại ranh giới mệnh đề tự nhiên (không cắt giữa cụm 'dường như', 'cùng với')."""
-    words = clause.split()
-    if len(words) <= soft_words:
-        return [clause]
-    mid = len(words) // 2
-    best_i = -1
-    best_dist = 999
-    for i in range(max(5, mid - 5), min(len(words) - 5, mid + 6)):
-        tok = re.sub(r"[^\w]", "", words[i]).lower()
-        if tok in _VI_CONJUNCTIONS:
-            d = abs(i - mid)
-            if d < best_dist:
-                best_dist = d
-                best_i = i
-    if best_i <= 0:
-        return [clause]
-    left = " ".join(words[:best_i]).strip()
-    right = " ".join(words[best_i:]).strip()
-    out: list[str] = []
-    if left:
-        out.extend(_soft_split_long_clause(left, soft_words=soft_words))
-    if right:
-        out.extend(_soft_split_long_clause(right, soft_words=soft_words))
-    return out or [clause]
-
-
-def _ensure_terminal_punct(text: str) -> str:
-    """Đảm bảo mọi mảnh câu đưa vào viXTTS kết thúc bằng dấu câu (tránh GPT-2 tự sinh 3-4s im lặng cuối)."""
-    s = str(text or "").strip().rstrip(",;:")
-    if not s:
-        return s
-    if s[-1] not in ".?!…":
-        s = s + "."
-    return s
-
-
-def _split_vietnamese_clauses(text: str, soft_words: int = 18) -> list[tuple[str, int]]:
-    """
-    Tách văn bản tiếng Việt thành các câu tự nhiên ~10-18 từ:
-    - Tách câu theo `. ? ! ; : …` -> nghỉ thở 280ms.
-    - Chỉ tách mềm theo `,` hoặc từ nối khi dài > 18 từ -> nghỉ thở 160ms.
-    - Giữ nguyên cụm từ liền mạch ("dường như chậm lại đôi chút").
-    """
-    cleaned = str(text or "").replace("\r", " ").replace("\n", " ")
-    cleaned = cleaned.replace('"', "").replace("\u201c", "").replace("\u201d", "")
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    if not cleaned:
-        return []
-
-    sent_parts = [p.strip() for p in re.split(r"(?<=[.?!;…])\s+", cleaned) if p.strip()]
-    clauses: list[tuple[str, int]] = []
-    for s_idx, sent in enumerate(sent_parts):
-        is_last_sent = (s_idx == len(sent_parts) - 1)
-        words = sent.split()
-        if len(words) <= soft_words:
-            clauses.append((_ensure_terminal_punct(sent), 0 if is_last_sent else 280))
-            continue
-
-        comma_parts = [p.strip() for p in re.split(r"(?<=,)\s+", sent) if p.strip()]
-        sub_out: list[str] = []
-        if len(comma_parts) > 1:
-            buf = ""
-            for sp in comma_parts:
-                cand = f"{buf} {sp}".strip() if buf else sp
-                if buf and len(cand.split()) > soft_words:
-                    sub_out.extend(_soft_split_long_clause(buf, soft_words=soft_words))
-                    buf = sp
-                else:
-                    buf = cand
-            if buf:
-                sub_out.extend(_soft_split_long_clause(buf, soft_words=soft_words))
-        else:
-            sub_out.extend(_soft_split_long_clause(sent, soft_words=soft_words))
-
-        for c_idx, ch in enumerate(sub_out):
-            if c_idx < len(sub_out) - 1:
-                clauses.append((_ensure_terminal_punct(ch), 160))
-            else:
-                clauses.append((_ensure_terminal_punct(ch), 0 if is_last_sent else 280))
-    return clauses
-
-
 def _collapse_internal_silence(
     wav_arr: np.ndarray,
     sample_rate: int = 24000,
@@ -280,12 +211,12 @@ def _collapse_internal_silence(
 def _trim_clause_silence(
     wav_arr: np.ndarray,
     sample_rate: int = 24000,
-    keep_lead_ms: int = 55,
-    keep_trail_ms: int = 110,
+    keep_lead_ms: int = KEEP_LEAD_MS,
+    keep_trail_ms: int = KEEP_TRAIL_MS,
     rms_thresh: float | None = None,
 ) -> np.ndarray:
     """
-    VAD/Energy trim mạnh tay cắt sạch khoảng im lặng thừa đầu (>55ms) và cuối (>110ms),
+    VAD/Energy trim mạnh tay cắt sạch khoảng im lặng thừa đầu (>60ms) và cuối (>120ms),
     thu gọn khoảng lặng giữa câu bất thường (>0.45s -> 0.18s) và giữ fade-in/out mềm 15ms.
     """
     arr = np.asarray(wav_arr, dtype=np.float32).reshape(-1)
@@ -316,6 +247,12 @@ def _trim_clause_silence(
     return out
 
 
+def _has_pypinyin() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("pypinyin") is not None
+
+
 def _wav_float_to_bytes(wav_arr: np.ndarray, sample_rate: int = 24000, target_peak: float = 0.90) -> bytes:
     arr = np.asarray(wav_arr, dtype=np.float32).reshape(-1)
     peak = float(np.max(np.abs(arr))) if arr.size else 0.0
@@ -344,6 +281,32 @@ def _get_latents(wav_path: str):
         _LATENT_CACHE.clear()
     _LATENT_CACHE[key] = latents
     return latents
+
+
+def _load_checkpoint_mmap(model_path) -> dict:
+    """
+    state_dict trỏ thẳng vào tệp qua ánh xạ CHỈ ĐỌC. torch.load(mmap=True) dùng copy-on-write nên trên Windows
+    vẫn bị tính đủ 1.8GB bộ nhớ ảo; ánh xạ chỉ đọc thì không.
+    """
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    try:
+        with FakeTensorMode():
+            fake = torch.load(str(model_path), map_location="cpu", weights_only=False)["model"]
+        data = np.memmap(str(model_path), dtype=np.uint8, mode="r")
+        out = {}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)  # mảng chỉ đọc: load_state_dict chỉ sao chép từ đây ra
+            for name, t in fake.items():
+                begin = int(t.untyped_storage()._checkpoint_offset) + t.storage_offset() * t.element_size()
+                if t.numel() == 0 or not t.is_contiguous() or begin % t.element_size():
+                    raise ValueError(f"tensor {name} không đọc trực tiếp được")
+                flat = torch.from_numpy(data[begin:begin + t.numel() * t.element_size()])
+                out[name] = flat.view(t.dtype).view(tuple(t.shape))
+        return out
+    except Exception as exc:
+        logger.warning(f"[LocalViXTTS] Không ánh xạ được {model_path} ({exc}); nạp theo cách thường, tốn RAM hơn.")
+        return torch.load(str(model_path), map_location="cpu", weights_only=False)["model"]
 
 
 def ensure_loaded(model_dir: str = "", default_speaker_wav: str = "") -> bool:
@@ -387,6 +350,11 @@ def ensure_loaded(model_dir: str = "", default_speaker_wav: str = "") -> bool:
             cfg = XttsConfig()
             cfg.load_json(str(target_dir / "config.json"))
             model = Xtts(cfg) if "config" in Xtts.__init__.__code__.co_varnames else Xtts.init_from_config(cfg)
+            # Coqui dựng toàn bộ mạng 2 lần (trong __init__ rồi lại trong load_checkpoint) và giữ thêm bản sao
+            # checkpoint: đỉnh RAM 6.3GB, máy 16GB cạn bộ nhớ ảo và tiến trình chết mà không ghi lỗi nào.
+            model._load_checkpoint = _load_checkpoint_mmap
+            if getattr(model, "gpt", None) is not None and getattr(model, "hifigan_decoder", None) is not None:
+                model.init_models = lambda: None
             vocab_file = target_dir / "vocab.json"
             model.load_checkpoint(
                 cfg,
@@ -431,6 +399,7 @@ def get_status() -> dict:
         "model": "vixtts",
         "device": _DEVICE,
         "sample_rate": _MODEL_SR,
+        "languages": {"vi": True, "en": True, "zh-cn": _has_pypinyin()},
         "cached_speakers": len(_LATENT_CACHE),
         "error": _LAST_ERROR,
     }
@@ -462,6 +431,32 @@ def _validate_speaker_wav(wav_path: str) -> str:
     return str(p)
 
 
+def _max_clause_seconds(text: str, lang: str) -> float:
+    """Độ dài tối đa hợp lý của một mảnh tiếng Việt; 0 = không kiểm tra (số và ngôn ngữ khác khó đoán theo số chữ)."""
+    if lang != "vi" or any(c.isdigit() for c in text):
+        return 0.0
+    return 1.3 + 0.55 * len(text.split())
+
+
+def _infer_clause(text: str, lang: str, gpt_cond_latent, speaker_embedding) -> tuple[np.ndarray, np.ndarray]:
+    """Trả về (âm thanh thô, âm thanh đã cắt lặng) của một mảnh câu."""
+    out = _MODEL.inference(
+        text=text,
+        language=lang,
+        gpt_cond_latent=gpt_cond_latent,
+        speaker_embedding=speaker_embedding,
+        temperature=TTS_TEMPERATURE,
+        length_penalty=1.0,
+        repetition_penalty=TTS_REPETITION_PENALTY,
+        top_k=45,
+        top_p=0.82,
+        speed=TTS_SPEED,
+        enable_text_splitting=False,
+    )
+    raw = np.asarray(out["wav"], dtype=np.float32).reshape(-1)
+    return raw, _trim_clause_silence(raw, sample_rate=_MODEL_SR)
+
+
 def synthesize_wav_bytes(text: str, speaker_wav: str, language: str = "vi") -> bytes:
     """Tổng hợp WAV PCM 16-bit mono 24kHz trực tiếp bằng viXTTS nội bộ (không qua HTTP)."""
     clean_text = str(text or "").strip()
@@ -484,7 +479,13 @@ def synthesize_wav_bytes(text: str, speaker_wav: str, language: str = "vi") -> b
     if lang not in ("vi", "en", "zh-cn", "ja", "ko", "fr", "de", "es"):
         lang = "vi"
 
-    clauses = _split_vietnamese_clauses(clean_text, soft_words=16)
+    if lang == "zh-cn" and not _has_pypinyin():
+        raise LanguagePackMissingError(
+            "Thiếu gói pypinyin để đọc tiếng Trung (zh-cn). Chạy: venv\\Scripts\\python -m pip install pypinyin. "
+            "Tiếng Việt và tiếng Anh không bị ảnh hưởng."
+        )
+
+    clauses = split_text(clean_text)
     if not clauses:
         raise ValueError("Văn bản rỗng sau khi chuẩn hóa.")
 
@@ -495,28 +496,27 @@ def synthesize_wav_bytes(text: str, speaker_wav: str, language: str = "vi") -> b
             gpt_cond_latent, speaker_embedding = _get_latents(wav_path)
             wav_parts: list[np.ndarray] = []
             for idx, (clause_txt, pause_ms_after) in enumerate(clauses):
-                out = _MODEL.inference(
-                    text=clause_txt,
-                    language=lang,
-                    gpt_cond_latent=gpt_cond_latent,
-                    speaker_embedding=speaker_embedding,
-                    temperature=0.60,
-                    length_penalty=1.0,
-                    repetition_penalty=2.0,
-                    top_k=45,
-                    top_p=0.82,
-                    speed=0.95,
-                    enable_text_splitting=False,
-                )
-                part_raw = np.asarray(out["wav"], dtype=np.float32).reshape(-1)
+                part_raw, part_wav = _infer_clause(clause_txt, lang, gpt_cond_latent, speaker_embedding)
+                limit_s = _max_clause_seconds(clause_txt, lang)
+                if limit_s and part_wav.size > limit_s * _MODEL_SR:
+                    # viXTTS hay đọc thừa ở câu rất ngắn: tổng hợp lại một lần và lấy bản ngắn hơn
+                    raw2, wav2 = _infer_clause(clause_txt, lang, gpt_cond_latent, speaker_embedding)
+                    logger.info(
+                        f"[TTS_CHECK] Câu dài bất thường ({part_wav.size / _MODEL_SR:.2f}s > {limit_s:.2f}s), "
+                        f"đọc lại được {wav2.size / _MODEL_SR:.2f}s"
+                    )
+                    if 0.12 * len(clause_txt.split()) * _MODEL_SR < wav2.size < part_wav.size:
+                        part_raw, part_wav = raw2, wav2
                 raw_total_samples += int(part_raw.size)
-                part_wav = _trim_clause_silence(part_raw, sample_rate=_MODEL_SR, keep_lead_ms=55, keep_trail_ms=110)
                 if part_wav.size:
                     wav_parts.append(part_wav)
-                    if pause_ms_after > 0 and idx < len(clauses) - 1:
-                        wav_parts.append(np.zeros(int(round(_MODEL_SR * pause_ms_after / 1000.0)), dtype=np.float32))
+                    gap_ms = pause_ms_after - KEEP_LEAD_MS - KEEP_TRAIL_MS
+                    if gap_ms > 0 and idx < len(clauses) - 1:
+                        wav_parts.append(np.zeros(int(round(_MODEL_SR * gap_ms / 1000.0)), dtype=np.float32))
             wav_arr = np.concatenate(wav_parts, axis=0) if wav_parts else np.zeros(0, dtype=np.float32)
 
+        if wav_arr.size:
+            wav_arr = np.pad(wav_arr, (int(_MODEL_SR * PAD_LEAD_MS / 1000), int(_MODEL_SR * PAD_TRAIL_MS / 1000)))
         if wav_arr.size == 0:
             raise RuntimeError("viXTTS trả về mảng âm thanh rỗng (0 mẫu).")
         raw_wav_s = raw_total_samples / float(_MODEL_SR) if _MODEL_SR else 0.0

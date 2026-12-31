@@ -35,6 +35,8 @@ models/*.pth
 data/avatars/*/full_imgs/
 data/avatars/*/face_imgs/
 data/avatars/*/*.pkl
+data/avatars/*/musetalk/
+training/ultralight/datasets/
 *.pth.tar
 *.onnx
 

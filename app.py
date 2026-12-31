@@ -21,7 +21,9 @@ os.environ.setdefault("COQUI_TOS_AGREED", "1")
 import cv2
 import torch
 
-if not torch.cuda.is_available():
+from utils.device import get_runtime_capabilities, has_cuda
+
+if not has_cuda():
     try:
         torch.set_num_threads(2)
         torch.set_num_interop_threads(1)
@@ -37,35 +39,14 @@ else:
     except Exception:
         pass
 
-# Nạp engine avatar CPU (chỉ nạp musetalk khi có GPU CUDA để tránh chặn khởi động CPU)
-try:
-    import avatars.ultralight_avatar
-    if torch.cuda.is_available():
-        import avatars.musetalk_avatar
-except Exception as e:
-    print("Cảnh báo nạp ultralight/musetalk:", e)
-
-# Đăng ký chuẩn wav2lip vào AVATAR_REGISTRY
-from registry import AVATAR_REGISTRY
-try:
-    from avatars.wav2lip_avatar import Wav2LipAvatar
-    AVATAR_REGISTRY.register("wav2lip")(Wav2LipAvatar)
-except Exception as e:
-    print("Cảnh báo đăng ký wav2lip:", e)
-
-try:
-    from registry import register_avatar
-    from avatars.wav2lip_avatar import Wav2LipAvatar
-    register_avatar("wav2lip")(Wav2LipAvatar)
-except Exception:
-    pass
-
 from aiohttp import web
 from config import CONFIG, set_model_offset_ms
 from server.routes import cleanup_temp_media_files, setup_routes
+from server.session_manager import session_manager
 from server.webrtc import cleanup_pcs, prewarm_default_avatar
 from streamout.webrtc import configure_webrtc_bitrate
 from utils.logger import get_logger
+from utils.ref_voice import find_ref_wav
 
 logger = get_logger("App")
 
@@ -78,7 +59,8 @@ async def _maintenance_loop():
         try:
             await asyncio.sleep(600)
             stats = await asyncio.to_thread(cleanup_temp_media_files)
-            if torch.cuda.is_available():
+            session_manager.prune_stale(max_idle_sec=1800.0)
+            if has_cuda():
                 torch.cuda.empty_cache()
             gc.collect()
             logger.info(
@@ -95,10 +77,9 @@ async def _maintenance_loop():
 def _resolve_default_ref_wav(avatar_id: str) -> str:
     root = os.path.dirname(os.path.abspath(__file__))
     candidates = [
-        f"data/avatars/{avatar_id}/ref_voice.wav",
-        f"data/avatars/{avatar_id}/ref.wav",
+        find_ref_wav(avatar_id),
         str((CONFIG.get("tts", {}) or {}).get("ref_file") or "").strip(),
-        "data/avatars/chinh/ref_voice.wav",
+        "data/avatars/chinh/ref.wav",
     ]
     for rel in candidates:
         if not rel:
@@ -126,8 +107,8 @@ async def on_startup(app):
     # Làm nóng avatar mặc định và viXTTS nội bộ (in-process) ngay trên cổng 8030
     avatar_cfg = CONFIG.get("avatar", {}) or {}
     tts_cfg = CONFIG.get("tts", {}) or {}
-    default_id = str(avatar_cfg.get("default_id") or avatar_cfg.get("name") or "phuongloan").strip()
-    default_model = str(avatar_cfg.get("model") or "ultralight").strip().lower()
+    default_id = str(avatar_cfg.get("default_id") or avatar_cfg.get("name") or "minhthu").strip()
+    default_model = str(avatar_cfg.get("model") or "wav2lip").strip().lower()
     app["prewarm_task"] = asyncio.create_task(prewarm_default_avatar(default_id, default_model))
     app["maintenance_task"] = asyncio.create_task(_maintenance_loop())
 
@@ -145,9 +126,19 @@ async def on_shutdown(app):
     await cleanup_pcs()
 
 
+@web.middleware
+async def _revalidate_pages(request, handler):
+    """HTML/JS luôn phải hỏi lại server, nếu không trình duyệt giữ bản giao diện cũ sau khi cập nhật."""
+    resp = await handler(request)
+    path = request.path.lower()
+    if path.endswith((".html", ".js")) or path in ("/", "/admin", "/dashboard", "/avatars", "/en"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 def create_app() -> web.Application:
     # Cho phép tải lên trọng số .pth/.pt/.onnx dạng stream tối đa 2 GB
-    app = web.Application(client_max_size=2 * 1024 * 1024 * 1024)
+    app = web.Application(client_max_size=2 * 1024 * 1024 * 1024, middlewares=[_revalidate_pages])
     setup_routes(app)
     app.on_startup.append(on_startup)
     app.on_shutdown.append(on_shutdown)
@@ -162,7 +153,7 @@ def _apply_cli_args():
     parser.add_argument("--avatar_id", type=str, default=None, help="Avatar mặc định (VD: mai, chinh, phuongloan)")
     parser.add_argument("--model", type=str, default=None, help="Model mặc định: ultralight | wav2lip | musetalk")
     parser.add_argument("--tts", type=str, default=None, help="Engine TTS: xtts (in-process) | sovits | edgetts")
-    parser.add_argument("--REF_FILE", "--ref_file", dest="ref_file", type=str, default=None, help="File giọng mẫu .wav (VD: data/avatars/mai/ref_voice.wav)")
+    parser.add_argument("--REF_FILE", "--ref_file", dest="ref_file", type=str, default=None, help="File giọng mẫu .wav (VD: data/avatars/mai/ref.wav)")
     parser.add_argument("--REF_TEXT", "--ref_text", dest="ref_text", type=str, default=None, help="Nội dung văn bản của file giọng mẫu")
     parser.add_argument("--voice", type=str, default=None, help="Giọng mặc định (file .wav hoặc tên giọng EdgeTTS)")
     parser.add_argument("--sovits_url", type=str, default=None, help="URL máy chủ GPT-SoVITS nếu dùng --tts sovits")
@@ -227,7 +218,8 @@ if __name__ == "__main__":
     host = CONFIG["server"]["host"]
     port = int(CONFIG["server"].get("port") or 8030)
     webrtc_cfg = CONFIG.get("webrtc", {}) or {}
-    device_info = "CUDA" if torch.cuda.is_available() else f"CPU ({torch.get_num_threads()} threads)"
+    caps = get_runtime_capabilities()
+    device_info = f"CUDA {caps['gpu_name']} {caps['vram_gb']}GB" if caps["has_cuda"] else f"CPU ({torch.get_num_threads()} threads)"
     logger.info(
         f"Khởi chạy {CONFIG['project']['name']} tại http://localhost:{port} (ALL-IN-ONE: WebRTC + TTS + viXTTS in-process) | "
         f"transport={CONFIG.get('server', {}).get('transport', 'webrtc')} | "

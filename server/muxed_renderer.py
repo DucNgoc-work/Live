@@ -2,7 +2,7 @@
 Muxed A/V Chunk Renderer & Persistent Cache for LiveTalking.
 
 Mỗi câu văn bản được:
-1. Tổng hợp thành âm thanh PCM 48kHz mono (ưu tiên giọng thật ref_voice.wav / cache).
+1. Tổng hợp thành âm thanh PCM 24kHz mono (đúng tần số viXTTS trả về, không đổi lên 48kHz) (ưu tiên giọng thật ref.wav / cache).
 2. Render đủ số khung hình khẩu hình tương ứng đúng độ dài file âm thanh ở 25fps.
 3. Ghép cứng (mux) hình + tiếng bằng FFmpeg thành 1 tệp .mp4 (H.264 + AAC) đồng bộ tuyệt đối.
 4. Lưu cache bền vững tại data/muxed_cache/<hash>.mp4 để phát lặp 24/7 với 0% độ trễ.
@@ -18,20 +18,26 @@ import threading
 import time
 import traceback
 import wave
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Awaitable, Callable
 
 import cv2
 import numpy as np
 
+from avatars.coords import COORDS_FILES
 from config import get_audio_lip_offset_frames, get_gesture_speed, get_model_offset_ms
+from utils.avatar_profiles import profile_signature
+from utils.device import get_device
 from utils.logger import get_logger
 
 logger = get_logger("MuxedRenderer")
 
 MUXED_CACHE_DIR = os.path.join("data", "muxed_cache")
 MUXED_FPS = 25
-MUXED_MAX_DIM = int(os.getenv("MUXED_MAX_DIM", "960"))
+MUXED_SAMPLE_RATE = 24000
+RENDER_VERSION = "v17"  # Tăng khi đổi thuật toán dựng hình/giọng để không phát lại cache cũ
+MUXED_MAX_DIM = int(os.getenv("MUXED_MAX_DIM", "1280"))
 
 _GLOBAL_RENDER_LOCK = threading.Lock()
 _AVATAR_LOCKS: dict[str, threading.Lock] = {}
@@ -39,6 +45,31 @@ _AVATAR_LOCKS_GUARD = threading.Lock()
 _INFLIGHT_FUTURES: dict[str, asyncio.Future] = {}
 _CHUNK_ERRORS: dict[str, str] = {}
 _BG_QUEUE_LOCK = asyncio.Lock()
+_WANTED: dict[str, Callable[[], bool]] = {}  # câu nào còn cần dựng (người dùng có thể đã ngắt lời hoặc gửi đoạn mới)
+_ACTIVE_JOBS = 0  # số lượt văn bản đang dựng; luồng Live nền dựa vào đây để nhường CPU
+_CHUNK_SECONDS: list[float] = []  # thời gian tạo giọng + dựng hình của các câu gần nhất
+
+
+def is_rendering() -> bool:
+    return _ACTIVE_JOBS > 0
+
+
+def average_chunk_seconds() -> float:
+    return round(sum(_CHUNK_SECONDS) / len(_CHUNK_SECONDS), 1) if _CHUNK_SECONDS else 30.0
+
+
+CHUNK_TIMEOUT_SEC = 120.0
+
+
+@contextmanager
+def try_render_lock():
+    """Khóa suy luận chung, không chờ: dùng cho luồng trực tiếp để không chạy song song với dựng .mp4."""
+    got = _GLOBAL_RENDER_LOCK.acquire(blocking=False)
+    try:
+        yield got
+    finally:
+        if got:
+            _GLOBAL_RENDER_LOCK.release()
 
 
 def _sanitize_chunk_id(chunk_id: str) -> str:
@@ -79,17 +110,38 @@ def make_chunk_id(
     fps: int = MUXED_FPS,
     tail_idle_crossfade: bool = False,
     weight_name: str = "",
+    is_first_chunk: bool = False,
 ) -> str:
-    """Tạo mã hash ổn định cho 1 đoạn video .mp4 đã mux theo avatar + model + weight_name + giọng + fps + gesture_speed + offset + câu nói (CFR 25fps v9)."""
-    offset_f = get_audio_lip_offset_frames()
-    gs = float(get_gesture_speed())
-    tail_tag = "t1" if tail_idle_crossfade else "t0"
-    w_tag = (weight_name or model_name or "").strip().lower()
-    raw = (
-        f"{(avatar_id or '').strip().lower()}|{(model_name or '').strip().lower()}|w={w_tag}|"
-        f"{(text or '').strip()}|{(voice_key or '').strip()}|"
-        f"fps{int(fps)}|gs{gs:.2f}|off{offset_f}|{tail_tag}|cfr25v12"
-    )
+    """Khóa cache của 1 câu: model, trọng số, avatar, giọng (kèm mtime), fps, lip_offset, văn bản và mọi thứ làm đổi hình."""
+    voice = (voice_key or "").strip()
+    try:
+        st = os.stat(voice)
+        voice = f"{Path(voice).resolve()}@{int(st.st_mtime)}:{st.st_size}"
+    except OSError:
+        pass
+    coords_sig = ""
+    for name in (COORDS_FILES.get((model_name or "").lower(), "coords.json"), "coords.json", "mouth_masks.npz", "ref_frames.json", "preview.jpg"):
+        try:
+            coords_sig += f"{int(os.path.getmtime(os.path.join('data', 'avatars', avatar_id or '', name)))},"
+        except OSError:
+            coords_sig += "-,"
+    raw = "|".join([
+        f"model_name={(model_name or '').strip().lower()}",
+        f"weight_file={(weight_name or model_name or '').strip().lower()}",
+        f"avatar_id={(avatar_id or '').strip().lower()}",
+        f"voice={voice}",
+        f"fps={int(fps)}",
+        f"device={get_device()}",
+        f"lip_offset={get_audio_lip_offset_frames(avatar_id)}f{float(get_model_offset_ms(model_name) or 0.0):.0f}ms",
+        f"speed={float(get_gesture_speed()):.2f}",
+        f"data={coords_sig}",
+        f"profile={profile_signature(avatar_id)}",
+        f"first={int(bool(is_first_chunk))}",
+        f"last={int(bool(tail_idle_crossfade))}",
+        f"text={(text or '').strip()}",
+        f"max_dim={MUXED_MAX_DIM}",
+        RENDER_VERSION,
+    ])
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:24]
 
 
@@ -108,12 +160,12 @@ def get_cached_mp4(chunk_id: str) -> str | None:
     return None
 
 
-def _write_pcm48k_wav(pcm_48k: np.ndarray, wav_path: str) -> None:
-    arr = np.asarray(pcm_48k, dtype=np.int16).reshape(-1)
+def _write_pcm_wav(pcm: np.ndarray, wav_path: str, sample_rate: int) -> None:
+    arr = np.asarray(pcm, dtype=np.int16).reshape(-1)
     with wave.open(wav_path, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
-        wf.setframerate(48000)
+        wf.setframerate(int(sample_rate))
         wf.writeframes(arr.tobytes())
 
 
@@ -139,9 +191,14 @@ def render_muxed_mp4_sync(
     fps: int = MUXED_FPS,
     batch_size: int = 4,
     tail_idle_crossfade: bool = False,
+    is_first_chunk: bool = False,
+    timeout_sec: float = CHUNK_TIMEOUT_SEC,
+    cancel_event: threading.Event | None = None,
+    sample_rate: int = 48000,
+    variant: int = 0,
 ) -> str:
     """
-    Render đồng bộ tuyệt đối toàn bộ khung hình khẩu hình khớp từng mẫu âm thanh PCM 48kHz,
+    Render đồng bộ tuyệt đối toàn bộ khung hình khẩu hình khớp từng mẫu âm thanh PCM,
     sau đó pipe thẳng vào FFmpeg để đóng gói thành H.264 + AAC MP4 (+faststart).
     """
     ffmpeg_bin = shutil.which("ffmpeg")
@@ -157,7 +214,8 @@ def render_muxed_mp4_sync(
     stem = _sanitize_chunk_id(out_path.stem)
     out_mp4 = str(out_path.parent / f"{stem}.mp4")
     fps = MUXED_FPS
-    duration_sec = pcm.size / 48000.0
+    sr = int(sample_rate)
+    duration_sec = pcm.size / float(sr)
     n_frames = max(1, int(round(duration_sec * fps)))
 
     # Chuẩn hóa nhẹ độ lớn âm thanh CHỈ cho bộ trích xuất đặc trưng khẩu hình (giữ nguyên âm gốc cho AAC)
@@ -168,42 +226,47 @@ def render_muxed_mp4_sync(
         gain = min(6.0, (0.65 * 32767.0) / peak_val)
         pcm_for_lip = np.clip(pcm.astype(np.float32) * gain, -32768.0, 32767.0).astype(np.int16)
 
-    # Đệm 200ms (9600 mẫu @ 48kHz) mỗi đầu để cửa sổ 400ms (19200 mẫu) luôn đối xứng quanh t_target
-    pad = 9600
-    padded = np.pad(pcm_for_lip, (pad, pad), mode="constant")
     model_name = getattr(avatar, "model_name", "wav2lip")
     offset_ms = float(get_model_offset_ms(model_name) or 0.0)
-    offset_frames = get_audio_lip_offset_frames()
+    offset_frames = get_audio_lip_offset_frames(getattr(avatar, "avatar_id", ""))
     total_offset_ms = offset_ms + (offset_frames * (1000.0 / float(fps)))
     offset_samples = int(round(total_offset_ms * 48.0))
 
-    windows: list[np.ndarray] = []
-    for i in range(n_frames):
-        center = pad + int(round((i + 0.5) * 48000.0 / float(fps))) + offset_samples
-        s = center - 9600
-        e = s + 19200
-        if s < 0:
-            left_pad = np.zeros(-s, dtype=np.int16)
-            seg = np.concatenate([left_pad, padded[0:max(0, e)]])
-        elif e > padded.size:
-            right_pad = np.zeros(e - padded.size, dtype=np.int16)
-            seg = np.concatenate([padded[min(padded.size, s):padded.size], right_pad])
-        else:
-            seg = padded[s:e]
-        if seg.size != 19200:
-            seg = np.pad(seg[:19200], (0, max(0, 19200 - seg.size)), mode="constant")
-        windows.append(seg)
+    def _build_windows() -> list[np.ndarray]:
+        """Cửa sổ 400ms @ 48kHz quanh từng khung, chỉ cần cho model không dựng được cả câu một lượt."""
+        from utils.audio import _resample_int16
+
+        pad = 9600
+        padded = np.pad(_resample_int16(pcm_for_lip, sr, 48000), (pad, pad), mode="constant")
+        windows: list[np.ndarray] = []
+        for i in range(n_frames):
+            center = pad + int(round((i + 0.5) * 48000.0 / float(fps))) + offset_samples
+            s = center - 9600
+            e = s + 19200
+            if s < 0:
+                left_pad = np.zeros(-s, dtype=np.int16)
+                seg = np.concatenate([left_pad, padded[0:max(0, e)]])
+            elif e > padded.size:
+                right_pad = np.zeros(e - padded.size, dtype=np.int16)
+                seg = np.concatenate([padded[min(padded.size, s):padded.size], right_pad])
+            else:
+                seg = padded[s:e]
+            if seg.size != 19200:
+                seg = np.pad(seg[:19200], (0, max(0, 19200 - seg.size)), mode="constant")
+            windows.append(seg)
+        return windows
 
     tmp_wav = str(out_path.parent / f"{stem}_tmp.wav")
     tmp_mp4 = str(out_path.parent / f"{stem}_tmp.mp4")
-    tail_frames = 6 if tail_idle_crossfade else 0
-    tail_silence_samples = int(round((tail_frames / float(fps)) * 48000.0)) if tail_frames > 0 else 0
+    # Wav2Lip tự đưa miệng về khung preview.jpg trong khoảng lặng cuối câu nên không cần đoạn chuyển cảnh thêm
+    tail_frames = 6 if tail_idle_crossfade and model_name != "wav2lip" else 0
+    tail_silence_samples = int(round((tail_frames / float(fps)) * sr)) if tail_frames > 0 else 0
     pcm_for_wav = np.concatenate([pcm, np.zeros(tail_silence_samples, dtype=np.int16)]) if tail_silence_samples > 0 else pcm
     if pcm_for_wav.size <= 0:
         raise ValueError("Dữ liệu pcm_for_wav rỗng sau khi chuẩn bị tail silence.")
-    duration_total_sec = pcm_for_wav.size / 48000.0
+    duration_total_sec = pcm_for_wav.size / float(sr)
     n_frames_total = n_frames + tail_frames
-    _write_pcm48k_wav(pcm_for_wav, tmp_wav)
+    _write_pcm_wav(pcm_for_wav, tmp_wav, sr)
     if not os.path.isfile(tmp_wav) or os.path.getsize(tmp_wav) <= 44:
         raise RuntimeError(f"File WAV tạm không hợp lệ: {tmp_wav}")
     with wave.open(tmp_wav, "rb") as _wf_chk:
@@ -219,46 +282,28 @@ def render_muxed_mp4_sync(
         f"(avatar={avatar_id}, model={model_name}, fps={fps}, offset_frames={offset_frames:+d}, total_offset_ms={total_offset_ms:+.1f})"
     )
 
-    def _predict_base_indices(av, count: int) -> list[int]:
-        frames_list = getattr(av, "frames", None) or []
-        n_src = len(frames_list)
-        if n_src <= 1:
-            return [0] * count
-        idx = int(getattr(av, "index", 0))
-        direction = int(getattr(av, "direction", 1))
-        step = max(0, int(getattr(av, "motion_stride", 1)))
-        out_idxs: list[int] = []
-        for _ in range(count):
-            out_idxs.append(max(0, min(n_src - 1, idx)))
-            if step > 0:
-                idx += direction * step
-                if idx >= n_src - 1:
-                    idx = n_src - 1
-                    direction = -1
-                elif idx <= 0:
-                    idx = 0
-                    direction = 1
-        return out_idxs
-
     active_lip_frames = 0
     max_mouth_diff = 0.0
 
-    def _measure_diff(av, base_idx: int, rendered_img: np.ndarray):
+    def _measure_lip_motion(imgs: list[np.ndarray]) -> None:
+        """Đếm khung mà vùng mặt thực sự đổi so với khung trước, để cảnh báo khi hình bị đứng."""
         nonlocal active_lip_frames, max_mouth_diff
-        frames_list = getattr(av, "frames", None) or []
-        if not frames_list or base_idx >= len(frames_list):
-            return
-        orig = frames_list[base_idx]
-        if orig.shape != rendered_img.shape:
-            return
-        diff = float(np.max(np.abs(rendered_img.astype(np.int16) - orig.astype(np.int16))))
-        if diff > max_mouth_diff:
-            max_mouth_diff = diff
-        if diff > 5.0:
-            active_lip_frames += 1
+        for prev, cur in zip(imgs[:-1], imgs[1:]):
+            d = float(cv2.absdiff(prev[::4, ::4], cur[::4, ::4]).max())
+            max_mouth_diff = max(max_mouth_diff, d)
+            active_lip_frames += int(d > 5.0)
 
+    def _should_stop() -> bool:
+        return (time.perf_counter() - t_lock) > timeout_sec or (cancel_event is not None and cancel_event.is_set())
+
+    t_lock = time.perf_counter()
     try:
         with _GLOBAL_RENDER_LOCK, lock:
+            t_lock = time.perf_counter()  # Giới hạn thời gian tính từ lúc tới lượt, không tính lúc chờ khóa
+            if hasattr(avatar, "begin_sentence"):
+                avatar.begin_sentence(n_frames, variant)
+            if hasattr(avatar, "_sentence_fades"):
+                avatar._sentence_fades = True
             # Bật cờ _in_muxed_sentence để không nhảy sang next_idle_frame() ở khoảng thở ngắn giữa câu
             avatar._in_muxed_sentence = True
             # Reset bộ lọc EMA khi bắt đầu dựng 1 câu mới để không lẫn trạng thái từ câu cũ
@@ -278,19 +323,22 @@ def render_muxed_mp4_sync(
             )
             has_batch = callable(getattr(avatar, "render_batch", None))
 
-            all_base_idxs = _predict_base_indices(avatar, n_frames)
             rendered_all: list[np.ndarray] | None = None
             mel_frames_count = 0
             if has_whole_clip:
                 sig_params = inspect.signature(avatar.render_muxed_frames).parameters
                 if "offset_frames" in sig_params:
                     logger.info(f"[SYNC] Start {model_name} render: n_frames={n_frames} fps={fps} offset_frames={offset_frames:+d}")
+                    extra = {"should_stop": _should_stop} if "should_stop" in sig_params else {}
+                    if "sample_rate" in sig_params:
+                        extra["sample_rate"] = sr
                     res_clip = avatar.render_muxed_frames(
                         pcm_for_lip,
                         n_frames=n_frames,
                         fps=fps,
-                        offset_frames=offset_frames,
+                        offset_frames=offset_frames + int(round(offset_ms * fps / 1000.0)),
                         batch_size=max(2, bs),
+                        **extra,
                     )
                 else:
                     if getattr(avatar, "audio_feat", None) is None:
@@ -304,6 +352,7 @@ def render_muxed_mp4_sync(
                             fps=fps,
                             offset_samples=offset_samples,
                             batch_size=bs,
+                            **({"sample_rate": sr} if "sample_rate" in sig_params else {}),
                         )
                 if has_whole_clip:
                     if isinstance(res_clip, tuple):
@@ -313,20 +362,23 @@ def render_muxed_mp4_sync(
                     if not rendered_all:
                         raise RuntimeError(f"{model_name} render_muxed_frames không trả về khung hình nào.")
                     rendered_first = rendered_all
-                    for b_idx, r_img in zip(all_base_idxs, rendered_all):
-                        _measure_diff(avatar, b_idx, r_img)
+                    lip_diffs = getattr(avatar, "last_lip_diffs", None)
+                    if lip_diffs:
+                        max_mouth_diff = max(lip_diffs)
+                        active_lip_frames = sum(d > 5.0 for d in lip_diffs)
+                    else:
+                        _measure_lip_motion(rendered_all)
             if rendered_all is None:
                 # Render lô đầu tiên để lấy kích thước chuẩn (chẵn) cho FFmpeg
+                windows = _build_windows()
                 first_batch = windows[:bs]
-                first_base_idxs = all_base_idxs[: len(first_batch)]
                 if has_batch and len(first_batch) > 1:
                     rendered_first = avatar.render_batch(first_batch)
                 else:
                     rendered_first = [avatar.get_frame(w, force_lip=False) for w in first_batch]
                 if not rendered_first:
                     raise RuntimeError("Model avatar không trả về khung hình nào.")
-                for b_idx, r_img in zip(first_base_idxs, rendered_first):
-                    _measure_diff(avatar, b_idx, r_img)
+                _measure_lip_motion(rendered_first)
 
             first_scaled, out_w, out_h = _resize_frame_keep_hd(rendered_first[0], MUXED_MAX_DIM)
 
@@ -346,17 +398,18 @@ def render_muxed_mp4_sync(
                 "-fps_mode", "cfr",
                 "-af", "aresample=async=1:first_pts=0",
                 "-c:v", "libx264",
-                "-preset", "veryfast",
-                "-crf", "16",
+                "-preset", "ultrafast",
+                "-crf", "18",
                 "-pix_fmt", "yuv420p",
                 "-c:a", "aac",
                 "-b:a", "128k",
-                "-ar", "24000",
+                "-ar", str(sr if sr in (24000, 44100, 48000) else 24000),
                 "-ac", "1",
                 "-movflags", "+faststart",
                 "-shortest",
                 tmp_mp4,
             ]
+            t_mux = time.perf_counter()
             proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.PIPE,
@@ -378,26 +431,25 @@ def render_muxed_mp4_sync(
 
                 if rendered_all is None:
                     for start_i in range(bs, n_frames, bs):
+                        if _should_stop():
+                            raise TimeoutError(f"Quá {timeout_sec:.0f} giây khi dựng khẩu hình cho câu này.")
                         batch = windows[start_i : start_i + bs]
-                        batch_base_idxs = all_base_idxs[start_i : start_i + len(batch)]
                         if has_batch and len(batch) > 1:
                             frames = avatar.render_batch(batch)
                         else:
                             frames = [avatar.get_frame(w, force_lip=False) for w in batch]
-                        if frames:
-                            last_rendered_frame = frames[-1]
-                        for b_idx, f_img in zip(batch_base_idxs, frames):
-                            _measure_diff(avatar, b_idx, f_img)
+                        _measure_lip_motion([last_rendered_frame] + frames)
+                        for f_img in frames:
                             scaled, _, _ = _resize_frame_keep_hd(f_img, MUXED_MAX_DIM)
                             if scaled.shape[1] != out_w or scaled.shape[0] != out_h:
                                 scaled = cv2.resize(scaled, (out_w, out_h), interpolation=cv2.INTER_AREA)
                             proc.stdin.write(scaled.tobytes())
+                        if frames:
+                            last_rendered_frame = frames[-1]
 
                 if tail_frames > 0 and last_rendered_frame is not None:
-                    if not getattr(avatar, "_idle_closed_indices", None) and hasattr(avatar, "_select_natural_closed_idle_frames"):
-                        avatar._select_natural_closed_idle_frames(count=45)
-                    idle_indices = getattr(avatar, "_idle_closed_indices", None) or [0]
-                    idle_target = avatar.frames[idle_indices[0]]
+                    # Kết thúc đúng ở ảnh preview.jpg để lúc giao diện quay về ảnh tĩnh không bị nhảy hình
+                    idle_target = avatar.get_poster_frame()
                     src_tail = last_rendered_frame
                     if idle_target.shape[:2] != src_tail.shape[:2]:
                         idle_target = cv2.resize(idle_target, (src_tail.shape[1], src_tail.shape[0]), interpolation=cv2.INTER_CUBIC)
@@ -408,8 +460,6 @@ def render_muxed_mp4_sync(
                         if scaled.shape[1] != out_w or scaled.shape[0] != out_h:
                             scaled = cv2.resize(scaled, (out_w, out_h), interpolation=cv2.INTER_AREA)
                         proc.stdin.write(scaled.tobytes())
-                    avatar._idle_idx = 0
-                    avatar._idle_dir = 1
                 try:
                     proc.stdin.close()
                 except (BrokenPipeError, OSError):
@@ -427,6 +477,7 @@ def render_muxed_mp4_sync(
             err_msg = stderr_bytes.decode("utf-8", errors="replace").strip()
             raise RuntimeError(f"FFmpeg mux thất bại (rc={ret}): {err_msg}")
 
+        mux_s = time.perf_counter() - t_mux
         os.replace(tmp_mp4, out_mp4)
         elapsed = time.perf_counter() - t0
         mp4_dur = -1.0
@@ -448,7 +499,7 @@ def render_muxed_mp4_sync(
         delta_ms = (mp4_dur - duration_total_sec) * 1000.0 if mp4_dur > 0 else 0.0
         if active_lip_frames == 0 and overall_rms > 0.005:
             logger.warning(
-                f"[LipSync WARNING] Không phát hiện thay đổi khẩu hình so với khung gốc! "
+                f"[LipSync WARNING] Hình đứng yên suốt câu, không thấy khẩu hình thay đổi! "
                 f"(avatar={avatar_id}, model={model_name}, rms={overall_rms:.4f})"
             )
         try:
@@ -456,11 +507,23 @@ def render_muxed_mp4_sync(
             weight_file = get_avatar_weight_tag(avatar)
         except Exception:
             weight_file = os.path.basename(str(getattr(avatar, "checkpoint_path", "") or model_name))
+        tts_m = getattr(avatar, "_last_tts_metrics", None) or {}
+        timing = getattr(avatar, "last_timing", None) or {}
+        raw_txt = f"{tts_m['raw_s']:.3f}" if tts_m.get("raw_s") else "cache"
+        avatar.last_sync_metrics = {
+            "trimmed_s": round(duration_sec, 3), "wav_total_s": round(duration_total_sec, 3), "mp4_s": round(mp4_dur, 3),
+            "delta_s": round(delta_ms / 1000.0, 4), "video_frames": n_frames_total, "mel_frames": mel_frames_count,
+            "render_s": round(elapsed, 2), "max_mouth_diff": round(max_mouth_diff, 1),
+            "inference_s": round(timing.get("inference_s", 0.0), 2), "blend_s": round(timing.get("blend_s", 0.0), 2), "mux_s": round(mux_s, 2),
+            "weight_file": weight_file, "model": model_name,
+        }
         logger.info(
             f"[SYNC] Mux done {os.path.basename(out_mp4)} ({out_w}x{out_h}@{fps}fps CFR) | "
+            f"sample_rate={sr}Hz, raw_wav_s={raw_txt}, trimmed_wav_s={duration_sec:.3f}, rms_db={20.0 * np.log10(max(overall_rms, 1e-6)):.1f}, "
             f"model_used={model_name}, weight_file={weight_file}, mel_frames={mel_frames_count}, video_frames={n_frames_total} (tail={tail_frames}), "
             f"audio_lip_offset={offset_frames:+d}, duration_wav={duration_total_sec:.3f}s, duration_mp4={mp4_dur:.3f}s, "
-            f"delta_s={delta_ms / 1000.0:+.4f}s, active_lip={active_lip_frames}/{n_frames}, max_mouth_diff={max_mouth_diff:.1f}, render_time_s={elapsed:.2f}s"
+            f"delta_s={delta_ms / 1000.0:+.4f}s, active_lip={active_lip_frames}/{n_frames}, max_mouth_diff={max_mouth_diff:.1f} (vùng môi), "
+            f"inference_s={timing.get('inference_s', 0.0):.2f}, blend_s={timing.get('blend_s', 0.0):.2f}, mux_s={mux_s:.2f}, render_time_s={elapsed:.2f}s"
         )
         return out_mp4
     except Exception:
@@ -472,6 +535,10 @@ def render_muxed_mp4_sync(
         raise
     finally:
         avatar._in_muxed_sentence = False
+        if hasattr(avatar, "end_sentence"):
+            avatar.end_sentence()
+        if hasattr(avatar, "_sentence_fades"):
+            avatar._sentence_fades = False
         if proc is not None and proc.poll() is None:
             try:
                 proc.kill()
@@ -483,6 +550,24 @@ def render_muxed_mp4_sync(
                     os.remove(tmp)
                 except OSError:
                     pass
+
+
+async def _render_with_timeout(
+    avatar, pcm, out_mp4: str, fps: int = MUXED_FPS, is_last: bool = False, is_first: bool = False,
+    sample_rate: int = MUXED_SAMPLE_RATE, variant: int = 0,
+) -> str:
+    """
+    Dựng .mp4 trên luồng phụ, tối đa CHUNK_TIMEOUT_SEC giây. Quá hạn thì chính luồng dựng tự dừng ở lô kế tiếp
+    và nhả khóa, nên câu sau không bị kẹt theo.
+    """
+    cancel = threading.Event()
+    try:
+        return await asyncio.to_thread(
+            render_muxed_mp4_sync, avatar, pcm, out_mp4, fps, 6, is_last, is_first, CHUNK_TIMEOUT_SEC, cancel, sample_rate, variant
+        )
+    except asyncio.CancelledError:
+        cancel.set()
+        raise
 
 
 async def render_or_get_chunk(
@@ -513,9 +598,9 @@ async def render_or_get_chunk(
     _INFLIGHT_FUTURES[chunk_id] = fut
     out_mp4 = _chunk_mp4_path(chunk_id)
     try:
-        pcm_48k, used_engine = await synth_coro_factory()
-        await asyncio.to_thread(render_muxed_mp4_sync, avatar, pcm_48k, out_mp4, fps, 4)
-        dur = round(float(len(pcm_48k)) / 48000.0, 2)
+        pcm, used_engine = await synth_coro_factory()
+        await _render_with_timeout(avatar, pcm, out_mp4, fps)
+        dur = round(float(len(pcm)) / MUXED_SAMPLE_RATE, 2)
         if not fut.done():
             fut.set_result(out_mp4)
         return out_mp4, used_engine, dur, False
@@ -541,6 +626,8 @@ def schedule_background_chunks(tasks_spec: list[dict]) -> None:
     for spec in tasks_spec:
         cid = spec["chunk_id"]
         _CHUNK_ERRORS.pop(cid, None)
+        if spec.get("still_wanted"):
+            _WANTED[cid] = spec["still_wanted"]
         if get_cached_mp4(cid):
             continue
         existing = _INFLIGHT_FUTURES.get(cid)
@@ -554,42 +641,62 @@ def schedule_background_chunks(tasks_spec: list[dict]) -> None:
         return
 
     async def _worker():
+        global _ACTIVE_JOBS
+        _ACTIVE_JOBS += 1
+        try:
+            await _run_queue()
+        finally:
+            _ACTIVE_JOBS -= 1
+
+    async def _run_queue():
         async with _BG_QUEUE_LOCK:
             for spec, fut in pending_items:
                 cid = spec["chunk_id"]
                 if fut.done():
                     continue
                 try:
+                    if not _WANTED.get(cid, lambda: True)():
+                        logger.info(f"[SYNC] Bỏ qua câu {cid[:8]}: người dùng đã ngắt lời hoặc gửi đoạn mới")
+                        _CHUNK_ERRORS[cid] = "Câu này bị ngắt lời trước khi dựng xong, hãy gửi lại văn bản."
+                        fut.set_result("")
+                        continue
                     cached = get_cached_mp4(cid)
                     if cached:
                         fut.set_result(cached)
                         continue
                     out_mp4 = _chunk_mp4_path(cid)
                     logger.info(f"[SYNC] Start TTS clone chunk={cid[:8]} text='{spec.get('text', '')[:50]}'")
-                    pcm_48k, _eng = await asyncio.wait_for(spec["synth_coro_factory"](), timeout=120.0)
-                    pcm_f = np.asarray(pcm_48k, dtype=np.float32) / 32768.0
+                    t_chunk = time.perf_counter()
+                    pcm, _eng = await asyncio.wait_for(spec["synth_coro_factory"](), timeout=CHUNK_TIMEOUT_SEC)
+                    tts_s = time.perf_counter() - t_chunk
+                    pcm_f = np.asarray(pcm, dtype=np.float32) / 32768.0
                     c_rms = float(np.sqrt(np.mean(pcm_f ** 2))) if pcm_f.size else 0.0
                     c_db = 20.0 * float(np.log10(max(c_rms, 1e-6)))
                     logger.info(
-                        f"[SYNC] TTS ready chunk={cid[:8]} engine={_eng} duration_wav={pcm_f.size / 48000.0:.3f}s "
-                        f"sample_rate=48000Hz rms_db={c_db:.1f}dB"
+                        f"[SYNC] TTS ready chunk={cid[:8]} engine={_eng} duration_wav={pcm_f.size / MUXED_SAMPLE_RATE:.3f}s "
+                        f"sample_rate={MUXED_SAMPLE_RATE}Hz rms_db={c_db:.1f}dB tts_s={tts_s:.2f}"
                     )
-                    await asyncio.wait_for(
-                        asyncio.to_thread(
-                            render_muxed_mp4_sync,
-                            spec["avatar"],
-                            pcm_48k,
-                            out_mp4,
-                            spec.get("fps", MUXED_FPS),
-                            4,
-                            bool(spec.get("is_last_chunk", False)),
-                        ),
-                        timeout=120.0,
+                    from tts.local_vixtts import get_last_tts_metrics
+
+                    spec["avatar"]._last_tts_metrics = get_last_tts_metrics() if "xtts" in str(_eng) and "cache" not in str(_eng) else {}
+                    await _render_with_timeout(
+                        spec["avatar"], pcm, out_mp4, spec.get("fps", MUXED_FPS),
+                        bool(spec.get("is_last_chunk", False)), bool(spec.get("is_first_chunk", False)),
+                        variant=int(spec.get("index", 0)),
+                    )
+                    total_s = time.perf_counter() - t_chunk
+                    if "cache" not in str(_eng):
+                        _CHUNK_SECONDS.append(total_s)
+                        del _CHUNK_SECONDS[:-8]
+                    m = getattr(spec["avatar"], "last_sync_metrics", None) or {}
+                    logger.info(
+                        f"[SYNC] Câu xong {cid[:8]} tts_s={tts_s:.2f} inference_s={m.get('inference_s', 0)} "
+                        f"blend_s={m.get('blend_s', 0)} mux_s={m.get('mux_s', 0)} total_s={total_s:.2f}"
                     )
                     if not fut.done():
                         fut.set_result(out_mp4)
-                except asyncio.TimeoutError:
-                    err_msg = "TimeoutError: quá 120s cho TTS/render câu trên CPU."
+                except (asyncio.TimeoutError, TimeoutError) as exc:
+                    err_msg = f"Quá {CHUNK_TIMEOUT_SEC:.0f} giây cho một câu. {exc}".strip()
                     logger.error(f"[SYNC] {err_msg} chunk={cid[:8]}")
                     while len(_CHUNK_ERRORS) >= 64:
                         _CHUNK_ERRORS.pop(next(iter(_CHUNK_ERRORS)), None)
@@ -611,6 +718,7 @@ def schedule_background_chunks(tasks_spec: list[dict]) -> None:
                     if not fut.done():
                         fut.set_result("")
                 finally:
+                    _WANTED.pop(cid, None)
                     if _INFLIGHT_FUTURES.get(cid) is fut:
                         _INFLIGHT_FUTURES.pop(cid, None)
 
@@ -660,7 +768,7 @@ def cleanup_muxed_cache(max_files: int = 200, max_age_sec: int = 7 * 86400) -> i
         if not os.path.isfile(fp):
             continue
         low = fn.lower()
-        if low.endswith((".tmp.mp4", ".tmp.wav", ".tmp")):
+        if low.endswith(("_tmp.mp4", "_tmp.wav", ".tmp.mp4", ".tmp.wav", ".tmp")):
             try:
                 if (now - os.path.getmtime(fp)) > 600:
                     os.remove(fp)

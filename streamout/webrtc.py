@@ -174,6 +174,7 @@ class AvatarAudioTrack(MediaStreamTrack):
         self._clock_offset_sec: float = 0.0
         self._clock_rate: float = 1.0
         self._clock_playing: bool = False
+        self._active_until: float = 0.0
 
     def ensure_master_start(self) -> float:
         """Đồng hồ đơn điệu dùng chung giữa Audio Track và Video Track để PTS/DTS khóa tuyệt đối."""
@@ -241,6 +242,16 @@ class AvatarAudioTrack(MediaStreamTrack):
             self._clock_playing = False
             return False
         return True
+
+    def has_active_audio(self) -> bool:
+        """
+        Có tiếng nói đang hoặc sắp phát không. Luồng video dựa vào đây để quyết định có chạy
+        suy luận khẩu hình hay chỉ gửi ảnh tĩnh. Giữ thêm 0.3 giây sau tiếng cuối cho miệng khép hẳn.
+        """
+        if self.is_clock_playing or not self.queue.empty():
+            self._active_until = time.perf_counter() + 0.3
+            return True
+        return time.perf_counter() < self._active_until
 
     def _is_center_active(self, window_48k: np.ndarray) -> bool:
         """Kiểm tra năng lượng RMS ngay tại tâm cửa sổ (±60ms quanh t_target) để khép miệng tức thì khi im lặng."""
@@ -336,6 +347,7 @@ class AvatarAudioTrack(MediaStreamTrack):
 
     def clear(self):
         self._clock_playing = False
+        self._active_until = 0.0
         while not self.queue.empty():
             try:
                 self.queue.get_nowait()
@@ -445,6 +457,7 @@ class AvatarVideoTrack(VideoStreamTrack):
         self._prefetched_frames: list[np.ndarray] = []
         self._last_step_ts: float = 0.0
         self._last_output_frame: np.ndarray | None = None
+        self._idle_poster_frame: np.ndarray | None = None
 
     def start_recording(self, out_path: str) -> str:
         self.stop_recording()
@@ -482,7 +495,25 @@ class AvatarVideoTrack(VideoStreamTrack):
         lead = self._avg_infer_sec + (offset_ms / 1000.0)
         return max(-0.45, min(0.45, lead))
 
+    def poster_frame(self) -> np.ndarray:
+        """Ảnh tĩnh gốc (preview.jpg) gửi đi lúc không nói."""
+        if self._idle_poster_frame is None:
+            self._idle_poster_frame = _prepare_frame(self.avatar.get_poster_frame())
+        return self._idle_poster_frame
+
     def next_synced_frame(self, consume_audio: bool = False, n_chunks: int = 2) -> np.ndarray:
+        """Không chạy suy luận song song với bộ dựng .mp4: nếu nó đang bận thì giữ khung gần nhất."""
+        from server.muxed_renderer import try_render_lock
+
+        with try_render_lock() as got:
+            if got:
+                return self._next_synced_frame(consume_audio, n_chunks)
+        if consume_audio and self.audio_track is not None:
+            self.audio_track.get_window_for_video(consume=True, n_chunks=n_chunks)
+        self._prefetched_frames.clear()
+        return self._last_output_frame if self._last_output_frame is not None else self.poster_frame()
+
+    def _next_synced_frame(self, consume_audio: bool = False, n_chunks: int = 2) -> np.ndarray:
         try:
             # Chống tua nhanh khi có nhiều lời gọi liên tiếp trong < 30ms ở trạng thái nghỉ (khóa chuẩn 25fps)
             now_step = time.perf_counter()
@@ -490,7 +521,7 @@ class AvatarVideoTrack(VideoStreamTrack):
                 self._last_output_frame is not None
                 and not self._prefetched_frames
                 and (now_step - self._last_step_ts) < (self.frame_interval * 0.75)
-                and (self.audio_track is None or not getattr(self.audio_track, "has_active_audio", lambda: False)())
+                and (self.audio_track is None or not self.audio_track.has_active_audio())
             ):
                 return self._last_output_frame
 
@@ -577,32 +608,25 @@ class AvatarVideoTrack(VideoStreamTrack):
             master = self._fallback_master
 
         # Khi idle (không có âm thanh nói & không quay hình), tạm dừng suy luận/mã hóa 25fps để giải phóng CPU
-        is_speaking_now = bool(
-            self.audio_track is not None
-            and getattr(self.audio_track, "has_active_audio", lambda: False)()
-        )
-        if not is_speaking_now and not self._rec_path:
-            if not hasattr(self, "_idle_poster_frame") or self._idle_poster_frame is None:
-                preview_jpg = os.path.join("data", "avatars", self.avatar_id, "preview.jpg")
-                poster = None
-                if os.path.isfile(preview_jpg):
-                    try:
-                        poster = cv2.imread(preview_jpg)
-                    except Exception:
-                        poster = None
-                if poster is None:
-                    if hasattr(self.avatar, "next_idle_frame"):
-                        poster = self.avatar.next_idle_frame()
-                    else:
-                        _, poster = self.avatar.next_base_frame()
-                self._idle_poster_frame = _prepare_frame(poster)
-            await asyncio.sleep(0.25)
+        if not self._rec_path and (self.audio_track is None or not self.audio_track.has_active_audio()):
+            # Nghỉ: chỉ gửi ảnh tĩnh 4 khung/giây, thức dậy ngay khi có tiếng. Trong lúc dựng .mp4 thì gần như
+            # dừng hẳn (1 khung mỗi 5 giây để kết nối không bị coi là chết), nhường CPU cho việc dựng.
+            from server.muxed_renderer import is_rendering
+
+            for tick in range(125):
+                if tick >= 6 and not (is_rendering() and self._last_pts >= VIDEO_CLOCK_RATE):
+                    break
+                await asyncio.sleep(0.04)
+                if self.audio_track is not None and self.audio_track.has_active_audio():
+                    break
+            self._last_output_frame = None
+            self._next_frame_at = None
             elapsed = max(0.0, time.perf_counter() - master)
             pts = int(round(elapsed * VIDEO_CLOCK_RATE))
             if pts <= self._last_pts:
                 pts = self._last_pts + 1
             self._last_pts = pts
-            video_frame = VideoFrame.from_ndarray(self._idle_poster_frame, format="bgr24")
+            video_frame = VideoFrame.from_ndarray(self.poster_frame(), format="bgr24")
             video_frame.pts = pts
             video_frame.dts = pts
             video_frame.time_base = VIDEO_TIME_BASE

@@ -36,16 +36,19 @@ from server.livestream_store import (
 from streamout.rtmp import rtmp_streamer
 from streamout.virtualcam import virtualcam_streamer
 from server.muxed_renderer import (
+    MUXED_SAMPLE_RATE,
+    average_chunk_seconds,
     cleanup_muxed_cache,
     clear_muxed_cache,
     get_chunk_status,
     make_chunk_id,
-    render_or_get_chunk,
     schedule_background_chunks,
     wait_for_chunk,
 )
-from utils.audio import decode_bytes_to_pcm16, extract_ref_wav_from_video, pcm16_to_wav_bytes
+from utils.audio import decode_bytes_to_pcm16, pcm16_to_wav_bytes
 from utils.logger import get_logger
+from utils.ref_voice import REF_NAME, check_wav, find_ref_wav
+from utils.text_split import split_text
 
 logger = get_logger("Routes")
 
@@ -177,70 +180,31 @@ async def audio_feed(request: web.Request) -> web.Response:
     )
 
 
-def _ensure_avatar_ref_voice_wav(avatar_id: str) -> tuple[bool, str, str]:
-    """Tự kiểm tra & sửa lại ref_voice.wav (24000Hz, 1ch, PCM WAV) bằng FFmpeg nếu thiếu hoặc sai định dạng."""
-    import shutil as _shutil
-    import subprocess as _sp
-
-    aid = (avatar_id or "").strip()
+def _ensure_avatar_ref_wav(avatar_id: str) -> tuple[bool, str, str]:
+    """Kiểm tra ref.wav (24000Hz, mono, PCM). Thiếu hoặc hỏng thì tách lại từ source.mp4 của chính nhân vật."""
+    aid = _Path((avatar_id or "").strip()).name
     if not aid:
         return False, "", "avatar_id trống"
-    avatar_dir = os.path.join("data", "avatars", aid)
-    ref_voice_path = os.path.join(avatar_dir, "ref_voice.wav")
-    ok, info = _validate_wav_file(ref_voice_path)
+    found = find_ref_wav(aid)
+    if found:
+        return True, found, _validate_wav_file(found)[1]
+
+    from server.avatar_routes import _extract_clean_ref_wav
+
+    ref_path = f"data/avatars/{aid}/{REF_NAME}"
+    src = _Path("data", "avatars", aid, "source.mp4")
+    if src.is_file():
+        try:
+            _extract_clean_ref_wav(str(src), ref_path)
+        except Exception as exc:
+            logger.warning(f"[RefWav] Không tách được giọng mẫu cho '{aid}': {exc}")
+    ok, info = _validate_wav_file(ref_path)
     if ok:
-        return True, ref_voice_path, info
-
-    ffmpeg_bin = _shutil.which("ffmpeg")
-    sources = [os.path.join(avatar_dir, "source.mp4"), os.path.join(avatar_dir, "ref.wav")]
-    for src in sources:
-        if not os.path.isfile(src):
-            continue
-        os.makedirs(avatar_dir, exist_ok=True)
-        if ffmpeg_bin:
-            cmd = [
-                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
-                "-i", src, "-vn", "-t", "9.5",
-                "-af", "highpass=f=80,lowpass=f=11000,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11",
-                "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", ref_voice_path,
-            ]
-            try:
-                proc = _sp.run(cmd, capture_output=True, text=True, timeout=45)
-                if proc.returncode == 0:
-                    ok2, info2 = _validate_wav_file(ref_voice_path)
-                    if ok2:
-                        logger.info(f"[RefVoice AutoHeal] Đã tách lại {ref_voice_path} từ {os.path.basename(src)}: {info2}")
-                        return True, ref_voice_path, info2
-            except Exception as exc:
-                logger.warning(f"[RefVoice AutoHeal] FFmpeg lỗi cho '{aid}': {exc}")
-        if extract_ref_wav_from_video(src, ref_voice_path, sample_rate=24000, max_sec=9.5):
-            ok2, info2 = _validate_wav_file(ref_voice_path)
-            if ok2:
-                logger.info(f"[RefVoice AutoHeal] Đã tách lại (PyAV) {ref_voice_path}: {info2}")
-                return True, ref_voice_path, info2
-
-    return False, ref_voice_path, info
+        logger.info(f"[RefWav] Đã tách lại {ref_path}: {info}")
+    return ok, ref_path, info
 
 
-def _validate_wav_file(path: str) -> tuple[bool, str]:
-    """Kiểm tra file giọng mẫu .wav tồn tại, đủ kích thước và đúng định dạng PCM WAV."""
-    if not path or not os.path.isfile(path):
-        return False, f"không tìm thấy file '{path}'"
-    size = os.path.getsize(path)
-    if size < 1024:
-        return False, f"file '{path}' quá nhỏ ({size} bytes)"
-    try:
-        import wave
-
-        with wave.open(path, "rb") as wf:
-            ch = wf.getnchannels()
-            sr = wf.getframerate()
-            n_frames = wf.getnframes()
-        if sr not in (8000, 16000, 22050, 24000, 32000, 44100, 48000) or n_frames < sr // 4:
-            return False, f"file '{path}' sai thông số WAV (sr={sr}, ch={ch}, frames={n_frames})"
-        return True, f"OK ({sr}Hz, {ch}ch, {n_frames / float(sr):.1f}s)"
-    except Exception as exc:
-        return False, f"file '{path}' lỗi đọc WAV: {exc}"
+_validate_wav_file = check_wav
 
 
 def _resolve_avatar_ref_wav(avatar_id: str, voice: str = "") -> str:
@@ -248,14 +212,8 @@ def _resolve_avatar_ref_wav(avatar_id: str, voice: str = "") -> str:
     if v and v.lower().endswith(".wav") and os.path.isfile(v):
         return v
     if avatar_id:
-        for fname in ("ref_voice.wav", "ref.wav"):
-            ref = os.path.join("data", "avatars", avatar_id, fname)
-            if os.path.isfile(ref):
-                return ref
-        ref_default = os.path.join("data", "avatars", avatar_id, "ref.wav")
-        vid = os.path.join("data", "avatars", avatar_id, "source.mp4")
-        if os.path.isfile(vid) and extract_ref_wav_from_video(vid, ref_default):
-            return ref_default
+        # Không mượn giọng của nhân vật khác: thiếu thì để bước kiểm tra phía sau báo lỗi đúng tên file
+        return _ensure_avatar_ref_wav(avatar_id)[1]
     cfg_ref = str((CONFIG.get("tts", {}) or {}).get("ref_file") or "").strip()
     if cfg_ref and os.path.isfile(cfg_ref):
         return cfg_ref
@@ -387,7 +345,14 @@ def _voice_clone_cache_path(avatar_id: str, text: str, ref_wav: str = "") -> str
     cache_dir = os.path.join("data", "tts_cache", "voice_clone")
     os.makedirs(cache_dir, exist_ok=True)
     norm_ref = os.path.abspath(ref_wav) if ref_wav else ""
-    raw_key = f"{(avatar_id or '').strip().lower()}|{norm_ref}|{(text or '').strip()}"
+    try:
+        st = os.stat(norm_ref)
+        norm_ref = f"{norm_ref}@{int(st.st_mtime)}:{st.st_size}"
+    except OSError:
+        pass
+    from tts.local_vixtts import TTS_VERSION
+
+    raw_key = f"{(avatar_id or '').strip().lower()}|{norm_ref}|{TTS_VERSION}|{(text or '').strip()}"
     digest = hashlib.sha1(raw_key.encode("utf-8")).hexdigest()
     return os.path.join(cache_dir, f"{digest}.wav")
 
@@ -412,7 +377,7 @@ async def _synthesize_for_avatar(
 ) -> tuple[bytes, str, str]:
     """
     Tổng hợp giọng nói theo 2 chế độ rõ ràng:
-    - voice_mode == "clone" (MẶC ĐỊNH · STRICT): bắt buộc dùng giọng thật data/avatars/<avatar_id>/ref_voice.wav
+    - voice_mode == "clone" (MẶC ĐỊNH · STRICT): bắt buộc dùng giọng thật data/avatars/<avatar_id>/ref.wav
       qua Voice Cloning (viXTTS nội bộ trên cổng 8030 / SoVITS). TẮT hoàn toàn tự động fallback EdgeTTS / Google TTS.
     - voice_mode == "custom" (TÙY CHỌN): chỉ khi người dùng chủ động chọn giọng EdgeTTS hoặc tải file .wav khác.
     Trả về: (audio_bytes, content_type, engine_used)
@@ -455,7 +420,7 @@ async def _synthesize_for_avatar(
         return res
 
     # === CHẾ ĐỘ 1 (MẶC ĐỊNH · STRICT): GIỌNG THẬT CỦA NHÂN VẬT (KHÔNG FALLBACK EdgeTTS / Google TTS) ===
-    # Khi voice_mode == "clone", LUÔN khóa đúng data/avatars/<avatar_id>/ref_voice.wav (bỏ qua đường dẫn cũ của avatar khác)
+    # Khi voice_mode == "clone", LUÔN khóa đúng data/avatars/<avatar_id>/ref.wav (bỏ qua đường dẫn cũ của avatar khác)
     explicit_ref_override = voice if (mode == "custom" and explicit_wav) else ""
     ref_wav = _resolve_avatar_ref_wav(avatar_id, explicit_ref_override)
     ok_wav, wav_info = _validate_wav_file(ref_wav)
@@ -470,7 +435,7 @@ async def _synthesize_for_avatar(
     if cached is not None:
         return cached
 
-    # Kiểm tra cache giọng thật bền vững theo hash (avatar_id + ref_voice + text)
+    # Kiểm tra cache giọng thật bền vững theo hash (avatar_id + ref.wav + mtime + tham số giọng + text)
     vc_path = _voice_clone_cache_path(avatar_id, text, ref_wav=ref_wav)
     if os.path.isfile(vc_path) and os.path.getsize(vc_path) > 256:
         try:
@@ -506,9 +471,9 @@ async def _synthesize_for_avatar(
             logger.warning(f"[VoiceCloning STRICT] SoVITS ({sovits_url}) lỗi cho '{avatar_id}': {exc}")
 
     # Gọi trực tiếp viXTTS IN-PROCESS ngay bên trong cổng 8030 (không còn HTTP 8020/8091)
-    try:
-        from tts.local_vixtts import synthesize_wav_bytes
+    from tts.local_vixtts import LanguagePackMissingError, synthesize_wav_bytes
 
+    try:
         wav_bytes = await _asyncio.to_thread(synthesize_wav_bytes, text, ref_wav, lang)
         if wav_bytes and len(wav_bytes) > 256:
             res = (wav_bytes, "audio/wav", "vixtts_inprocess")
@@ -518,6 +483,9 @@ async def _synthesize_for_avatar(
             _save_voice_clone_cache(avatar_id, text, wav_bytes, ref_wav=ref_wav)
             return res
         last_err = RuntimeError("viXTTS nội bộ trả về dữ liệu rỗng.")
+    except LanguagePackMissingError as exc:
+        # Chỉ thiếu gói của một ngôn ngữ: báo riêng, không quy thành lỗi viXTTS
+        raise VoiceCloningUnavailableError(str(exc)) from exc
     except Exception as exc:
         last_err = exc
         try:
@@ -572,7 +540,7 @@ async def offer(request):
             params["type"],
             avatar_id=aid,
             model=params.get("model"),
-            voice=params.get("voice") or tts_voice,
+            voice=params.get("voice") or _resolve_avatar_ref_wav(aid, "") or tts_voice,
             session_id=params.get("sessionid"),
         )
         if isinstance(answer, dict):
@@ -584,8 +552,7 @@ async def offer(request):
                 or uuid.uuid4().hex[:8]
             )
             answer["sessionid"] = sid
-            # Tự kiểm tra & tự tách lại ref_voice.wav nếu nhân vật thiếu/lỗi file giọng thật
-            ok_ref, _ref_p, ref_info = await _asyncio.to_thread(_ensure_avatar_ref_voice_wav, aid)
+            ok_ref, _ref_p, ref_info = await _asyncio.to_thread(_ensure_avatar_ref_wav, aid)
             # Khởi tạo ngay bộ đệm âm thanh WAV hợp lệ cho sessionid mới (tránh tuyệt đối 404 / no supported sources)
             idle_wav = _get_silent_idle_wav()
             _PENDING_AUDIO[sid] = {
@@ -606,82 +573,22 @@ async def offer(request):
             answer["ref_voice_info"] = ref_info
             logger.info(
                 f"[SessionInit] sid={sid} avatar={aid} audio_url={audio_url} "
-                f"audio_bytes={len(idle_wav)} ref_voice={ref_info}"
+                f"audio_bytes={len(idle_wav)} ref_wav={ref_info}"
             )
         return web.json_response(answer)
     except FileNotFoundError as exc:
         logger.error(f"Thiếu file video avatar: {exc}")
         return web.json_response({"error": str(exc)}, status=404)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc), "code": "MODEL_UNAVAILABLE"}, status=400)
     except Exception as exc:
         logger.exception("Lỗi xử lý /offer")
         return web.json_response({"error": str(exc)}, status=500)
 
 
-_VI_SPLIT_CONJ = {"và", "nhưng", "rồi", "khi", "để", "nên", "vì", "hoặc", "hay"}
-
-
-def _soft_split_by_conj(text_part: str, soft_words: int = 18) -> list[str]:
-    import re as _re
-
-    words = text_part.split()
-    if len(words) <= soft_words:
-        return [text_part]
-    mid = len(words) // 2
-    best_i = -1
-    best_dist = 999
-    for i in range(max(5, mid - 5), min(len(words) - 5, mid + 6)):
-        tok = _re.sub(r"[^\w]", "", words[i]).lower()
-        if tok in _VI_SPLIT_CONJ:
-            d = abs(i - mid)
-            if d < best_dist:
-                best_dist = d
-                best_i = i
-    if best_i <= 0:
-        return [text_part]
-    left = " ".join(words[:best_i]).strip()
-    right = " ".join(words[best_i:]).strip()
-    out: list[str] = []
-    if left:
-        out.extend(_soft_split_by_conj(left, soft_words=soft_words))
-    if right:
-        out.extend(_soft_split_by_conj(right, soft_words=soft_words))
-    return out or [text_part]
-
-
-def _split_sentences(text: str, soft_words: int = 18, hard_words: int = 40) -> list[str]:
-    """
-    Cắt văn bản thành các câu tự nhiên ~10-18 từ (giữ liền mạch cụm từ như 'dường như chậm lại đôi chút'):
-    - Tách theo `. ? ! ; : … 。！？；：`
-    - Chỉ tách mềm theo `,` hoặc từ nối khi dài > 18 từ.
-    """
-    import re as _re
-
-    cleaned = " ".join((text or "").replace("\r", "\n").splitlines()).strip()
-    cleaned = _re.sub(r"\s+", " ", cleaned)
-    if not cleaned:
-        return []
-    raw_parts = [p.strip() for p in _re.split(r"(?<=[.!?;:… 。！？；：])\s+", cleaned) if p.strip()]
-    sentences: list[str] = []
-    for part in raw_parts:
-        words = part.split()
-        if len(words) <= soft_words:
-            sentences.append(part)
-            continue
-        comma_parts = [c.strip() for c in _re.split(r"(?<=[,，、])\s+", part) if c.strip()]
-        if len(comma_parts) > 1:
-            buf = ""
-            for seg in comma_parts:
-                cand = (buf + " " + seg).strip() if buf else seg
-                if buf and len(cand.split()) > soft_words:
-                    sentences.extend(_soft_split_by_conj(buf, soft_words=soft_words))
-                    buf = seg
-                else:
-                    buf = cand
-            if buf:
-                sentences.extend(_soft_split_by_conj(buf, soft_words=soft_words))
-        else:
-            sentences.extend(_soft_split_by_conj(part, soft_words=soft_words))
-    return sentences or [cleaned]
+def _split_sentences(text: str) -> list[str]:
+    """Tách văn bản thành từng câu ngắn (quy tắc chung ở utils/text_split.py)."""
+    return [part for part, _pause in split_text(text)]
 
 
 def _analyze_expression_audiotype(text: str) -> int:
@@ -779,6 +686,16 @@ def cleanup_temp_media_files(
     }
 
 
+def _prebuffer_chunks(total: int) -> int:
+    """Số câu phải xong trước khi trang tự phát: config.yaml muxed.prebuffer_chunks, hoặc auto (1 câu nếu đoạn có 1-2 câu, dài hơn thì 2)."""
+    raw = (CONFIG.get("muxed", {}) or {}).get("prebuffer_chunks", "auto")
+    try:
+        want = int(raw)
+    except (TypeError, ValueError):
+        want = 1 if total <= 2 else 2
+    return max(1, min(max(1, total), want))
+
+
 async def human(request):
     import gc as _gc
 
@@ -792,33 +709,46 @@ async def human(request):
     if not text:
         return web.json_response({"error": "Thiếu nội dung"}, status=400)
 
-    avatar_id_req = (params.get("avatar_id") or "").strip()
-    if not session:
-        # Chế độ mặc định Poster + Direct .mp4: KHÔNG bắt buộc mở WebRTC mới gửi được văn bản!
-        import uuid as _uuid
-        from server.webrtc import _get_or_create_avatar, _resolve_avatar_model, _resolve_avatar_video
+    from server.webrtc import _get_or_create_avatar, _resolve_avatar_model, _resolve_avatar_video
 
-        aid_new = avatar_id_req or str((CONFIG.get("avatar", {}) or {}).get("default_id") or "minhthu").strip()
-        mdl_new = _resolve_avatar_model(aid_new, params.get("model"))
-        vpath_new = _resolve_avatar_video(aid_new)
-        fps_new = 25
-        av_new = await _get_or_create_avatar(aid_new, mdl_new, vpath_new, fps_new)
-        session_id = (session_id or _uuid.uuid4().hex[:8]).strip()
-        voice_init = _resolve_avatar_ref_wav(aid_new, (params.get("voice") or params.get("ref_file") or "").strip())
+    # Không bắt buộc mở WebRTC mới gửi được văn bản: phiên "poster_mp4" chỉ giữ avatar để dựng .mp4
+    aid_req = (
+        (params.get("avatar_id") or "").strip()
+        or (session or {}).get("avatar_id")
+        or str((CONFIG.get("avatar", {}) or {}).get("default_id") or "minhthu").strip()
+    )
+    mdl_req = _resolve_avatar_model(aid_req, params.get("model") or ((session or {}).get("model") if (session or {}).get("avatar_id") == aid_req else None))
+    vtrack = (session or {}).get("video_track")
+    cur_avatar = getattr(vtrack, "avatar", None) or (session or {}).get("avatar")
+    if (
+        cur_avatar is None
+        or getattr(cur_avatar, "avatar_id", None) != aid_req
+        or str(getattr(cur_avatar, "model_name", "")).lower() != mdl_req
+    ):
+        # Phiên mới, hoặc người dùng đã đổi nhân vật/model: nạp đúng avatar được yêu cầu, không dùng lại cái cũ
+        try:
+            cur_avatar = await _get_or_create_avatar(aid_req, mdl_req, _resolve_avatar_video(aid_req), 25)
+        except (ValueError, FileNotFoundError) as exc:
+            return web.json_response({"error": str(exc), "code": "MODEL_UNAVAILABLE"}, status=400)
+        except Exception as exc:
+            traceback.print_exc()
+            return web.json_response({"error": f"Không nạp được nhân vật '{aid_req}' ({mdl_req}): {exc}"}, status=500)
+        if vtrack is not None and hasattr(vtrack, "avatar"):
+            vtrack.avatar = cur_avatar
+            vtrack._idle_poster_frame = None
+    if not session:
+        session_id = (session_id or uuid.uuid4().hex[:8]).strip()
         session_manager.register(
             sid=session_id,
-            avatar_id=aid_new,
-            model=mdl_new,
-            voice=voice_init,
+            avatar_id=aid_req,
+            model=mdl_req,
+            voice=_resolve_avatar_ref_wav(aid_req, (params.get("voice") or params.get("ref_file") or "").strip()),
             transport="poster_mp4",
-            pc=None,
-            video_track=None,
-            audio_track=None,
         )
         session = session_manager.get(session_id)
-        if session is not None:
-            session["avatar"] = av_new
-            session["requested_model"] = mdl_new
+    session["avatar"] = cur_avatar
+    session["avatar_id"] = aid_req
+    session["model"] = session["requested_model"] = mdl_req
     session_manager.touch(session_id)
 
     if params.get("interrupt") and session.get("audio_track"):
@@ -864,8 +794,6 @@ async def human(request):
         actual_model = str(getattr(avatar, "model_name", "wav2lip"))
         requested_model = str(params.get("model") or session.get("requested_model") or session.get("model") or actual_model).strip().lower()
         model_fallback_note = ""
-        if requested_model and requested_model != actual_model.lower():
-            model_fallback_note = f"Model yêu cầu '{requested_model}' khác model phiên '{actual_model}'."
         fps_cfg = 25
         voice_key = voice or _resolve_avatar_ref_wav(avatar_id, voice)
 
@@ -879,7 +807,7 @@ async def human(request):
                     status=503,
                 )
 
-        sentences = _split_sentences(reply, soft_words=16)
+        sentences = _split_sentences(reply)
         if not sentences:
             sentences = [reply]
         logger.info(f"[SentenceSplit] count={len(sentences)} chunks={sentences}")
@@ -893,13 +821,18 @@ async def human(request):
                     ref_text=ref_text,
                     voice_mode=voice_mode,
                 )
-                seg_pcm = decode_bytes_to_pcm16(seg_bytes, target_rate=48000, trim_silence=True) if seg_bytes and len(seg_bytes) > 256 else _np.zeros(0, dtype=_np.int16)
+                seg_pcm = decode_bytes_to_pcm16(seg_bytes, target_rate=MUXED_SAMPLE_RATE, trim_silence=(voice_mode == "custom")) if seg_bytes and len(seg_bytes) > 256 else _np.zeros(0, dtype=_np.int16)
                 if seg_pcm is None or len(seg_pcm) == 0:
                     if voice_mode != "custom":
                         raise VoiceCloningUnavailableError(f"Không giải mã được âm thanh giọng thật cho '{avatar_id}'.")
                     seg_pcm = _np.zeros(24000, dtype=_np.int16)
                 return seg_pcm, (seg_engine or "vixtts_inprocess")
             return _factory
+
+        talk_seq = session["talk_seq"] = int(session.get("talk_seq", 0)) + 1
+
+        def _still_wanted(sess=session, seq=talk_seq) -> bool:
+            return sess.get("talk_seq") == seq
 
         chunk_specs = []
         chunks_out = []
@@ -918,6 +851,7 @@ async def human(request):
                 fps=fps_cfg,
                 tail_idle_crossfade=is_last_chunk,
                 weight_name=weight_tag,
+                is_first_chunk=(idx_s == 0),
             )
             mp4_fp = os.path.join("data", "muxed_cache", f"{cid}.mp4")
             is_cached = os.path.isfile(mp4_fp) and os.path.getsize(mp4_fp) > 4096
@@ -928,6 +862,8 @@ async def human(request):
                 "avatar": avatar,
                 "fps": fps_cfg,
                 "is_last_chunk": is_last_chunk,
+                "is_first_chunk": idx_s == 0,
+                "still_wanted": _still_wanted,
                 "synth_coro_factory": _make_synth_factory(sent_s),
             })
             chunks_out.append({
@@ -984,11 +920,13 @@ async def human(request):
             "audiotype": auto_audiotype,
             "cached_first": cached_first,
             "audio_url": audio_feed_url,
+            "prebuffer_chunks": _prebuffer_chunks(len(chunks_out)),
+            "avg_chunk_s": average_chunk_seconds(),
             "chunks": chunks_out,
             "has_ref_audio": bool(_resolve_avatar_ref_wav(avatar_id, voice)),
         })
 
-    sentences = _split_sentences(reply, soft_words=18)
+    sentences = _split_sentences(reply) or [reply]
     logger.info(f"[SentenceSplit] count={len(sentences)} chunks={sentences}")
     pcm_parts = []
     first_bytes = b""
@@ -1104,6 +1042,8 @@ async def human(request):
 async def interrupt_talk(request):
     params = await request.json()
     session = session_manager.get(params.get("sessionid"))
+    if session:
+        session["talk_seq"] = int(session.get("talk_seq", 0)) + 1  # bỏ các câu còn đang chờ dựng
     if session and session.get("audio_track") and hasattr(session["audio_track"], "clear"):
         session["audio_track"].clear()
     return web.json_response({"status": "interrupted"})
@@ -1151,7 +1091,7 @@ async def humanaudio(request):
         ref_path = _resolve_avatar_ref_wav(aid)
         if not ref_path or not os.path.isfile(ref_path):
             return web.json_response(
-                {"error": f"Nhân vật '{aid}' chưa có âm thanh gốc (ref_voice.wav / ref.wav) trong video."},
+                {"error": f"Nhân vật '{aid}' chưa có âm thanh gốc ({REF_NAME})."},
                 status=404,
             )
         with open(ref_path, "rb") as f:
@@ -1459,6 +1399,19 @@ async def video_feed(request):
                     next_frame_at = _time.perf_counter()
             else:
                 first_frame = False
+            # Không có tiếng: gửi ảnh tĩnh 1 lần/giây, thức dậy ngay khi có tiếng
+            atrack = getattr(vtrack, "audio_track", None)
+            if atrack is not None and not atrack.has_active_audio():
+                ok, buf = _cv2.imencode(".jpg", vtrack.poster_frame(), [int(_cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
+                if ok:
+                    jpg = buf.tobytes()
+                    await resp.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(jpg)).encode("ascii") + b"\r\n\r\n" + jpg + b"\r\n")
+                for _ in range(25):
+                    await _asyncio.sleep(0.04)
+                    if atrack.has_active_audio():
+                        break
+                next_frame_at = last_ts = _time.perf_counter()
+                continue
             next_frame_at += frame_interval
 
             t_frame = _time.perf_counter()
@@ -1469,7 +1422,7 @@ async def video_feed(request):
                 try:
                     frame = await _asyncio.to_thread(vtrack.next_synced_frame, True, n_chunks)
                 except Exception:
-                    frame = vtrack.avatar.next_idle_frame()
+                    frame = vtrack.poster_frame()
                 ok, buf = _cv2.imencode(".jpg", frame, [int(_cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
                 if ok:
                     jpg = buf.tobytes()
@@ -1907,7 +1860,7 @@ async def api_upload_ref_voice(request: web.Request) -> web.Response:
         if ffmpeg_bin:
             proc = _sp.run(
                 [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-i", tmp_in, "-t", "12", "-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", out_wav],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
             )
             ok = proc.returncode == 0 and os.path.isfile(out_wav) and os.path.getsize(out_wav) > 1024
         if not ok:
@@ -2050,8 +2003,6 @@ async def api_global_config(request: web.Request) -> web.Response:
     vx = _vixtts_status()
     cpu_models = await asyncio.to_thread(_get_cpu_model_info, default_id)
     active_model = str(avatar_cfg.get("model") or "wav2lip").strip().lower()
-    if active_model not in cpu_models:
-        active_model = "wav2lip"
     active_info = cpu_models.get(active_model) or {}
     return web.json_response({
         "avatar_model": active_model,
@@ -2167,15 +2118,13 @@ async def api_tts_defaults(request):
     avail = get_available_models(aid)
     has_ul_weights = _has_ultralight_weights(aid)
     resolved_model = _resolve_avatar_model(aid, None)
-    if resolved_model == "ultralight" and not has_ul_weights:
-        resolved_model = "wav2lip"
-    elif resolved_model == "musetalk" and not (avail.get("musetalk") or {}).get("available"):
-        resolved_model = "wav2lip"
-    effective_model = resolved_model
+    info = avail.get(resolved_model) or {}
+    model_note = "" if info.get("available") else f"{resolved_model}: {info.get('hint') or 'chưa sẵn sàng'}"
     return web.json_response({
         "avatar_id": aid,
         "model": resolved_model,
-        "effective_model": effective_model,
+        "effective_model": resolved_model,
+        "model_note": model_note,
         "has_ultralight_weights": has_ul_weights,
         "available_models": avail,
         "voice_mode": "clone",
@@ -2347,100 +2296,6 @@ async def api_tts_synthesize_unified(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc)}, status=500)
 
 
-def _build_idle_closed_mp4_sync(avatar_id: str) -> str:
-    """Tạo (1 lần, cache lại) video vòng lặp nghỉ ngậm miệng idle_closed.mp4 25fps CFR cho avatar."""
-    import shutil as _shutil
-    import subprocess as _sp
-    import numpy as _np
-    from avatars.wav2lip_avatar import Wav2LipAvatar
-    from server.muxed_renderer import _resize_frame_keep_hd
-
-    aid = (avatar_id or "minhthu").strip()
-    out_mp4 = os.path.join("data", "avatars", aid, "idle_closed.mp4")
-    if os.path.isfile(out_mp4) and os.path.getsize(out_mp4) > 4096:
-        return out_mp4
-
-    ffmpeg_bin = _shutil.which("ffmpeg")
-    if not ffmpeg_bin:
-        raise RuntimeError("Thiếu FFmpeg để dựng idle_closed.mp4")
-
-    # Ưu tiên silence_frames/ đã tạo sẵn bởi avatars/wav2lip/inference_silence.py nếu có
-    frames = []
-    silence_dir = os.path.join("data", "avatars", aid, "silence_frames")
-    if os.path.isdir(silence_dir):
-        import cv2 as _cv2
-        s_paths = sorted(
-            os.path.join(silence_dir, fn)
-            for fn in os.listdir(silence_dir)
-            if fn.lower().endswith((".png", ".jpg", ".jpeg"))
-        )[:24]
-        for sp in s_paths:
-            img = _cv2.imread(sp)
-            if img is not None:
-                frames.append(img)
-
-    if not frames:
-        av = Wav2LipAvatar(avatar_id=aid, fps=25)
-        av._select_natural_closed_idle_frames(count=24)
-        src_idxs = list(av._idle_closed_indices[:24]) or [0]
-        av.index = src_idxs[0]
-        av._frame_pos = float(src_idxs[0])
-        av.direction = 1
-        silence = _np.zeros(int(round(len(src_idxs) * 48000.0 / 25.0)), dtype=_np.int16)
-        frames, _ = av.render_muxed_frames(silence, n_frames=len(src_idxs), fps=25, offset_frames=0, batch_size=4)
-        if not frames:
-            frames = [av.frames[i].copy() for i in src_idxs]
-
-    # Nối ping-pong mượt để không giật khi lặp vô hạn
-    loop_frames = list(frames) + list(reversed(frames[1:-1])) if len(frames) > 2 else list(frames)
-    first_scaled, out_w, out_h = _resize_frame_keep_hd(loop_frames[0], 960)
-    tmp_mp4 = out_mp4 + ".tmp.mp4"
-    cmd = [
-        ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
-        "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{out_w}x{out_h}", "-r", "25", "-i", "pipe:0",
-        "-r", "25", "-fps_mode", "cfr", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-        "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", tmp_mp4,
-    ]
-    proc = _sp.Popen(cmd, stdin=_sp.PIPE, stdout=_sp.DEVNULL, stderr=_sp.PIPE)
-    try:
-        assert proc.stdin is not None
-        for fr in loop_frames:
-            sc, _, _ = _resize_frame_keep_hd(fr, 960)
-            proc.stdin.write(sc.tobytes())
-        proc.stdin.close()
-    except (BrokenPipeError, OSError):
-        pass
-    err = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-    rc = proc.wait(timeout=120)
-    if rc != 0 or not os.path.isfile(tmp_mp4) or os.path.getsize(tmp_mp4) <= 4096:
-        raise RuntimeError(f"FFmpeg idle_closed.mp4 lỗi (rc={rc}): {err}")
-    os.replace(tmp_mp4, out_mp4)
-    return out_mp4
-
-
-async def api_idle_video(request: web.Request) -> web.Response:
-    import re as _re
-
-    aid = request.match_info.get("avatar_id", "").strip()
-    if not _re.fullmatch(r"[A-Za-z0-9_-]{1,64}", aid):
-        return web.json_response({"error": "avatar_id không hợp lệ."}, status=400)
-    if not os.path.isdir(os.path.join("data", "avatars", aid)):
-        return web.json_response({"error": "Không tìm thấy avatar."}, status=404)
-    try:
-        mp4_path = await _asyncio.to_thread(_build_idle_closed_mp4_sync, aid)
-        return web.FileResponse(
-            mp4_path,
-            headers={
-                "Content-Type": "video/mp4",
-                "Cache-Control": "no-store",
-                "Access-Control-Allow-Origin": "*",
-            },
-        )
-    except Exception as exc:
-        logger.warning(f"[IdleVideo] Lỗi dựng idle_closed.mp4 cho '{aid}': {exc}")
-        return web.json_response({"error": str(exc)}, status=500)
-
-
 async def api_cache_clear(request: web.Request) -> web.Response:
     """Xóa sạch cache muxed .mp4 và tùy chọn xóa RAM TTS cache."""
     removed_muxed = clear_muxed_cache()
@@ -2596,7 +2451,6 @@ async def api_models_activate(request: web.Request) -> web.Response:
 
 def _register_extra_routes(app: web.Application):
     app.router.add_get("/health", api_health)
-    app.router.add_get("/api/idle_video/{avatar_id}", api_idle_video)
     app.router.add_get("/api/global_config", api_global_config)
     app.router.add_get("/api/models/status", api_models_status)
     app.router.add_post("/api/models/upload", api_models_upload)

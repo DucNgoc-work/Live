@@ -7,6 +7,8 @@ from PIL import Image
 from .model import BiSeNet
 import torchvision.transforms as transforms
 
+from utils.device import has_cuda
+
 class FaceParsing():
     def __init__(self, left_cheek_width=80, right_cheek_width=80):
         self.net = self.model_init()
@@ -60,7 +62,7 @@ class FaceParsing():
                    resnet_path='./models/face-parse-bisent/resnet18-5c106cde.pth', 
                    model_pth='./models/face-parse-bisent/79999_iter.pth'):
         net = BiSeNet(resnet_path)
-        if torch.cuda.is_available():
+        if has_cuda():
             net.cuda()
             net.load_state_dict(torch.load(model_pth)) 
         else:
@@ -82,7 +84,7 @@ class FaceParsing():
         with torch.no_grad():
             image = image.resize(size, Image.BILINEAR)
             img = self.preprocess(image)
-            if torch.cuda.is_available():
+            if has_cuda():
                 img = torch.unsqueeze(img, 0).cuda()
             else:
                 img = torch.unsqueeze(img, 0)

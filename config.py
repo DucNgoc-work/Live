@@ -60,11 +60,12 @@ def get_model_offset_ms(model_name: str) -> float:
     return base_offset + model_offset
 
 
-def get_audio_lip_offset_frames() -> int:
+def get_audio_lip_offset_frames(avatar_id: str = "") -> int:
     """
     Trả về độ dịch tinh khẩu hình theo số frame (-3 đến +3 @ 25fps):
       Dương (+) => lấy âm thanh sớm hơn (khi miệng trễ hơn tiếng)
       Âm    (-) => lấy âm thanh lùi lại (khi miệng sớm hơn tiếng)
+    Có avatar_id thì cộng thêm audio_lip_offset_frames của nhân vật trong data/avatar_profiles.json.
     Cấu hình qua biến môi trường AUDIO_LIP_OFFSET_FRAMES hoặc config.yaml (avatar.audio_lip_offset_frames).
     """
     raw = os.getenv("AUDIO_LIP_OFFSET_FRAMES")
@@ -74,6 +75,10 @@ def get_audio_lip_offset_frames() -> int:
         val = int(round(float(raw)))
     except Exception:
         val = 0
+    if avatar_id:
+        from utils.avatar_profiles import get_profile
+
+        val += int(get_profile(avatar_id)["audio_lip_offset_frames"])
     return max(-3, min(3, val))
 
 

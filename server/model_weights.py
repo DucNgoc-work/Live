@@ -24,6 +24,7 @@ import torch
 import yaml
 
 from config import CONFIG, CONFIG_PATH
+from utils.device import get_runtime_capabilities, has_cuda as _has_cuda
 from utils.logger import get_logger
 
 logger = get_logger("ModelWeights")
@@ -381,6 +382,7 @@ def validate_ultralight_weight(path: Path, force: bool = False) -> dict[str, Any
             "ok": True,
             "status": "ready",
             "epochs": epochs_int,
+            "best_loss": float(meta["best_loss"]) if meta.get("best_loss") is not None else None,
             "coord_mode": str(meta.get("coord_mode") or ""),
             "num_tensors": len(clean),
             "output_shape": list(out.shape),
@@ -394,6 +396,14 @@ def validate_ultralight_weight(path: Path, force: bool = False) -> dict[str, Any
     if not force:
         _VALIDATION_CACHE[cache_key] = res
     return dict(res)
+
+
+def ultralight_undertrained(val: dict[str, Any]) -> str:
+    """Lý do không cho chọn checkpoint nạp được nhưng train dở: ảnh ra gần như một mảng xám. Rỗng = dùng được."""
+    ep, loss = val.get("epochs"), val.get("best_loss")
+    if val.get("ok") and ep is not None and ep < 30 and loss is not None and loss > 0.08:
+        return f"Mới train {ep} epoch, miệng còn xám; cần train thêm rồi thay file"
+    return ""
 
 
 def validate_onnx_weight(path: Path, force: bool = False) -> dict[str, Any]:
@@ -474,7 +484,11 @@ def get_cpu_model_info(avatar_id: str | None = None) -> dict[str, dict[str, Any]
         ul_val = validate_ultralight_weight(ul_p)
         if ul_val.get("ok"):
             ep = ul_val.get("epochs")
-            ul_hint = f"Bản thử nghiệm {ep} epoch" if (ep is not None and ep < 30) else ""
+            ul_hint = ultralight_undertrained(ul_val)
+            if ul_hint:
+                ul_val.update(ok=False, status="undertrained")
+            elif ep is not None and ep < 30:
+                ul_hint = f"Bản thử nghiệm {ep} epoch"
         else:
             ul_hint = "Trọng số không hợp lệ"
     elif not hubert_ok:
@@ -490,7 +504,7 @@ def get_cpu_model_info(avatar_id: str | None = None) -> dict[str, dict[str, Any]
     mt_unet, mt_vae_ok, mt_whisper_ok = resolve_musetalk_paths()
     mt_meta = get_file_meta(mt_unet, full_hash=False)
     mt_weights_ok = mt_meta["exists"] and mt_vae_ok and mt_whisper_ok
-    has_cuda = bool(torch.cuda.is_available())
+    has_cuda = _has_cuda()
     if not mt_weights_ok:
         mt_status = "missing_weights"
         mt_avail = False
@@ -564,6 +578,9 @@ def get_models_status(avatar_id: str | None = None) -> dict[str, Any]:
         if p is not None:
             meta = get_file_meta(p)
             val = validate_ultralight_weight(p) if hubert_ok else {"ok": False, "status": "missing_weights", "error": "Thiếu HuBERT"}
+            weak = ultralight_undertrained(val)
+            if weak:
+                val.update(ok=False, status="undertrained", error=weak)
             ul_avatars[aid] = {
                 "avatar_id": aid,
                 "available": bool(val.get("ok")),
@@ -591,7 +608,23 @@ def get_models_status(avatar_id: str | None = None) -> dict[str, Any]:
                 "sha256": "",
                 "has_backup": (AVATARS_DIR / aid / "ultralight.pth.bak").is_file(),
             }
+        ul_avatars[aid]["coords_ready"] = (AVATARS_DIR / aid / "coords_ultralight.json").is_file()
+        ul_avatars[aid]["ultralight_ready"] = bool(ul_avatars[aid]["available"])
     models_map["ultralight"]["avatars"] = ul_avatars
+    models_map["wav2lip"]["avatars"] = {
+        aid: {
+            "coords_ready": (AVATARS_DIR / aid / "coords_wav2lip.json").is_file(),
+            "masks_ready": (AVATARS_DIR / aid / "mouth_masks.npz").is_file(),
+        }
+        for aid in _list_avatar_ids()
+    }
+    models_map["musetalk"]["avatars"] = {
+        aid: {
+            "coords_ready": (AVATARS_DIR / aid / "coords_musetalk.json").is_file(),
+            "latents_ready": (AVATARS_DIR / aid / "musetalk" / "latents.pt").is_file(),
+        }
+        for aid in _list_avatar_ids()
+    }
 
     # Các trọng số phụ trợ CPU (chỉ đọc trạng thái, băm nhanh file >128MB để API không nghẽn)
     vx_model = MODELS_DIR / "vixtts" / "model.pth"
@@ -617,7 +650,8 @@ def get_models_status(avatar_id: str | None = None) -> dict[str, Any]:
     active_info = models_map.get(active_model) or models_map["wav2lip"]
     return {
         "status": "ok",
-        "cpu_only": not bool(torch.cuda.is_available()),
+        "cpu_only": not _has_cuda(),
+        "runtime": get_runtime_capabilities(),
         "default_avatar_id": default_id,
         "active_model": active_model,
         "active_weight": active_info.get("file_name") or "",
@@ -761,7 +795,7 @@ def activate_model_sync(model_key: str, avatar_id: str | None = None, apply_all:
 
     aid = _safe_avatar_id(avatar_id) or str((CONFIG.get("avatar", {}) or {}).get("default_id") or "minhthu")
     if key == "musetalk":
-        if not torch.cuda.is_available():
+        if not _has_cuda():
             raise ValueError("MuseTalk yêu cầu GPU CUDA, không thể kích hoạt trên máy CPU.")
         wpath, vae_ok, whisper_ok = resolve_musetalk_paths()
         if not (wpath.is_file() and vae_ok and whisper_ok):
@@ -786,6 +820,8 @@ def activate_model_sync(model_key: str, avatar_id: str | None = None, apply_all:
         val = validate_ultralight_weight(wpath)
         if not val.get("ok"):
             raise ValueError(f"Không thể kích hoạt 'ultralight': {val.get('error')}")
+        if ultralight_undertrained(val):
+            raise ValueError(f"Không thể kích hoạt 'ultralight': {ultralight_undertrained(val)}.")
 
     render_lock = _get_render_lock()
     swapped = 0

@@ -1,11 +1,12 @@
 from transformers import Wav2Vec2Processor, HubertModel
 import torch
+from utils.device import has_cuda
 import numpy as np
 
 
 class Audio2Feature():
     def __init__(self, model_path: str = "./models/hubert-large-ls960-ft"):
-        self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
+        self.device = 'cuda' if has_cuda() else 'cpu'
         self.processor = Wav2Vec2Processor.from_pretrained(model_path)
         self.model = HubertModel.from_pretrained(model_path).to(self.device).eval()
         self.model.requires_grad_(False)

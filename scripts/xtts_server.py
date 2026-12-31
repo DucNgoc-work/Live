@@ -417,7 +417,7 @@ def main():
     parser.add_argument("--port", type=int, default=8020)
     parser.add_argument("--model", default="vixtts", help="vixtts (mặc định, tối ưu tiếng Việt) hoặc tên model Coqui TTS")
     parser.add_argument("--model_dir", default="models/vixtts", help="Thư mục lưu checkpoint viXTTS")
-    parser.add_argument("--speaker_wav", default="data/avatars/chinh/ref_voice.wav")
+    parser.add_argument("--speaker_wav", default="data/avatars/chinh/ref.wav")
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     parser.add_argument("--pause_on_error", action="store_true", help="Giữ cửa sổ console mở khi gặp lỗi")
     args = parser.parse_args()

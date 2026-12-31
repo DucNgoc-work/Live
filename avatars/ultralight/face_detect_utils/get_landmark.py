@@ -6,6 +6,7 @@ import cv2
 import math
 
 import torch
+from utils.device import has_cuda
 import torchvision
 from .detect_face import SCRFD
 # from models.pfld_lite import PFLDInference
@@ -69,7 +70,7 @@ def face_det(img, model):
 
 class Landmark:
     def __init__(self):
-        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        self.device = torch.device('cuda' if has_cuda() else 'cpu')
         with open('./avatars/ultralight/face_detect_utils/mean_face.txt', 'r') as f_mean_face:
             mean_face = f_mean_face.read()
         self.mean_face = np.asarray(mean_face.split(' '), dtype=np.float32)

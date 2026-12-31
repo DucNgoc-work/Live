@@ -14,8 +14,7 @@ from server.task_manager import task_manager
 from utils.async_utils import run_in_thread
 from utils.audio import extract_ref_wav_from_video
 from utils.logger import get_logger
-from avatars.wav2lip.genavatar import generate_avatar as generate_wav2lip_avatar
-from avatars.ultralight.genavatar import generate_avatar as generate_ultralight_avatar
+from utils.ref_voice import REF_NAME, REF_NAMES, check_wav
 
 
 logger = get_logger("AvatarRoutes")
@@ -38,7 +37,7 @@ def _count_images(folder: str) -> int:
     )
 
 
-def _extract_clean_ref_voice_wav(video_path: str, out_wav: str, max_seconds: float = 9.5) -> bool:
+def _extract_clean_ref_wav(video_path: str, out_wav: str, max_seconds: float = 9.5) -> bool:
     """Trích xuất đoạn giọng mẫu sạch 24kHz mono PCM WAV bằng FFmpeg (fallback PyAV)."""
     os.makedirs(os.path.dirname(os.path.abspath(out_wav)), exist_ok=True)
     ffmpeg_bin = shutil.which("ffmpeg")
@@ -59,7 +58,7 @@ def _extract_clean_ref_voice_wav(video_path: str, out_wav: str, max_seconds: flo
             out_wav,
         ]
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
             if proc.returncode == 0 and os.path.isfile(out_wav) and os.path.getsize(out_wav) >= 1024:
                 return True
             logger.warning(f"FFmpeg tách giọng mẫu lỗi ({proc.returncode}): {proc.stderr.strip()}")
@@ -76,9 +75,9 @@ def _valid_avatar_id(avatar_id: str) -> bool:
 
 
 def _find_avatar_ref_wav(folder: str) -> str:
-    for fname in ("ref_voice.wav", "ref.wav"):
+    for fname in REF_NAMES:
         candidate = os.path.join(folder, fname)
-        if os.path.isfile(candidate):
+        if check_wav(candidate)[0]:
             return candidate
     return ""
 
@@ -210,26 +209,12 @@ async def handle_upload_avatar(request: web.Request) -> web.Response:
     )
 
     avatar_dir = os.path.join(AVATARS_DIR, avatar_id)
-    ref_voice_path = os.path.join(avatar_dir, "ref_voice.wav")
-    ref_wav_path = os.path.join(avatar_dir, "ref.wav")
+    ref_wav_path = os.path.join(avatar_dir, REF_NAME)
     ref_text_path = os.path.join(avatar_dir, "ref_text.txt")
 
-    extracted_ref = await run_in_thread(
-        _extract_clean_ref_voice_wav,
-        saved_path,
-        ref_voice_path,
-    )
-    if extracted_ref and os.path.isfile(ref_voice_path):
-        try:
-            shutil.copyfile(ref_voice_path, ref_wav_path)
-        except Exception as exc:
-            logger.warning(f"Không copy được ref_voice.wav -> ref.wav: {exc}")
-    else:
-        extracted_ref = await run_in_thread(
-            extract_ref_wav_from_video,
-            saved_path,
-            ref_wav_path,
-        )
+    # Video mới thì giọng mẫu cũng phải tách lại theo video đó
+    extracted_ref = await run_in_thread(_extract_clean_ref_wav, saved_path, ref_wav_path)
+    extracted_ref = bool(extracted_ref) and check_wav(ref_wav_path)[0]
 
     if not os.path.isfile(ref_text_path):
         try:
@@ -240,14 +225,14 @@ async def handle_upload_avatar(request: web.Request) -> web.Response:
 
     logger.info(
         f"Đã tạo nhân vật '{avatar_id}' "
-        f"(model={model}, img_size={img_size}, ref_voice={extracted_ref})"
+        f"(model={model}, img_size={img_size}, ref_wav={extracted_ref})"
     )
 
     return web.json_response({
         "message": f"Đã tải video cho nhân vật {avatar_id} thành công!",
         "avatar_id": avatar_id,
         "has_ref_audio": extracted_ref,
-        "ref_voice_path": ref_voice_path.replace("\\", "/") if (extracted_ref and os.path.isfile(ref_voice_path)) else "",
+        "ref_wav_path": ref_wav_path.replace("\\", "/") if extracted_ref else "",
     })
 
 
@@ -328,6 +313,8 @@ async def handle_build_avatar(request: web.Request) -> web.Response:
             )
 
             if model == "ultralight":
+                from avatars.ultralight.genavatar import generate_avatar as generate_ultralight_avatar
+
                 result = await run_in_thread(
                     generate_ultralight_avatar,
                     video_path,
@@ -335,6 +322,8 @@ async def handle_build_avatar(request: web.Request) -> web.Response:
                     img_size,
                 )
             else:
+                from avatars.wav2lip.genavatar import generate_avatar as generate_wav2lip_avatar
+
                 result = await run_in_thread(
                     generate_wav2lip_avatar,
                     video_path,
@@ -422,7 +411,7 @@ async def handle_delete_avatar(request: web.Request) -> web.Response:
 
 
 async def handle_avatar_ref_audio(request: web.Request) -> web.Response:
-    """Trả về tệp giọng mẫu của nhân vật (ưu tiên ref_voice.wav, dự phòng ref.wav; tự tách từ source.mp4 nếu thiếu)."""
+    """Trả về tệp giọng mẫu của nhân vật (ref.wav, hoặc ref_voice.wav nếu còn tên cũ; tự tách từ source.mp4 nếu thiếu)."""
     avatar_id = request.match_info.get("avatar_id", "").strip()
     if not _valid_avatar_id(avatar_id):
         return web.json_response({"error": "Avatar ID không hợp lệ."}, status=400)
@@ -432,19 +421,12 @@ async def handle_avatar_ref_audio(request: web.Request) -> web.Response:
     video_path = os.path.join(target_dir, "source.mp4")
 
     if not ref_wav_path and os.path.isfile(video_path):
-        primary_wav = os.path.join(target_dir, "ref_voice.wav")
-        legacy_wav = os.path.join(target_dir, "ref.wav")
-        await run_in_thread(_extract_clean_ref_voice_wav, video_path, primary_wav)
-        if os.path.isfile(primary_wav) and not os.path.isfile(legacy_wav):
-            try:
-                shutil.copy2(primary_wav, legacy_wav)
-            except Exception:
-                pass
+        await run_in_thread(_extract_clean_ref_wav, video_path, os.path.join(target_dir, REF_NAME))
         ref_wav_path = _find_avatar_ref_wav(target_dir)
 
     if not ref_wav_path:
         return web.json_response(
-            {"error": f"Nhân vật '{avatar_id}' không có âm thanh gốc (ref_voice.wav / ref.wav)."},
+            {"error": f"Nhân vật '{avatar_id}' không có âm thanh gốc ({REF_NAME})."},
             status=404,
         )
 

@@ -28,16 +28,8 @@ _AVATAR_LOAD_LOCK = asyncio.Lock()
 
 
 def _resolve_avatar_video(avatar_id: str) -> str:
-    candidates = [
-        os.path.join("data", "avatars", avatar_id, "source.mp4"),
-        os.path.join("data", "avatars", "phuongloan", "source.mp4"),
-        os.path.join("data", "avatars", "chinh", "source.mp4"),
-        CONFIG.get("avatar", {}).get("video_path", ""),
-    ]
-    for path in candidates:
-        if path and os.path.exists(path):
-            return path
-    return candidates[0]
+    """Video nguồn của đúng nhân vật này. Thiếu thì trả về đường dẫn cũ để nơi gọi báo lỗi, không mượn video người khác."""
+    return os.path.join("data", "avatars", avatar_id, "source.mp4")
 
 
 def _resolve_avatar_model(avatar_id: str, requested_model: Optional[str]) -> str:
@@ -63,14 +55,16 @@ async def _get_or_create_avatar(avatar_id: str, model: str, video_path: str, fps
     key = (avatar_id, model)
     cached = _PREWARMED_AVATARS.get(key)
     if cached is not None:
+        _PREWARMED_AVATARS[key] = _PREWARMED_AVATARS.pop(key)  # đánh dấu vừa dùng
         return cached
     async with _AVATAR_LOAD_LOCK:
         cached = _PREWARMED_AVATARS.get(key)
         if cached is not None:
             return cached
         av = await asyncio.to_thread(_build_and_warmup_avatar, avatar_id, model, video_path, fps)
-        if len(_PREWARMED_AVATARS) >= 3:
-            _PREWARMED_AVATARS.clear()
+        # Mỗi nhân vật giữ ~0.7GB khung hình trong RAM nên chỉ giữ 2 người dùng gần nhất
+        while len(_PREWARMED_AVATARS) >= 2:
+            _PREWARMED_AVATARS.pop(next(iter(_PREWARMED_AVATARS)))
         _PREWARMED_AVATARS[key] = av
         return av
 

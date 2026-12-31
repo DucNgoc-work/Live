@@ -44,7 +44,7 @@ class SoVITSTTS:
                     if ref_txt:
                         break
         elif candidate:
-            for wav_name in ("ref_voice.wav", "ref.wav"):
+            for wav_name in ("ref.wav", "ref_voice.wav"):
                 wav_path = Path("data/avatars") / candidate / wav_name
                 if wav_path.is_file():
                     ref_wav = str(wav_path.resolve())

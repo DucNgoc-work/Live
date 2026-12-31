@@ -7,9 +7,17 @@ class _SafeStreamHandler(logging.StreamHandler):
 
     def emit(self, record):
         try:
-            super().emit(record)
+            self.stream.write(self._printable(self.format(record)) + self.terminator)
+            self.flush()
         except (OSError, ValueError):
             pass
+        except Exception:
+            self.handleError(record)
+
+    def _printable(self, text: str) -> str:
+        """Console Windows (cp1252/cp437) không in được tiếng Việt: thay ký tự lạ thay vì ném UnicodeEncodeError."""
+        enc = getattr(self.stream, "encoding", None) or "utf-8"
+        return text.encode(enc, errors="replace").decode(enc, errors="replace")
 
     def flush(self):
         try:

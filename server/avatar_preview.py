@@ -2,6 +2,7 @@ from pathlib import Path
 import cv2
 from aiohttp import web
 from server.admin_db import list_avatars as db_list_avatars
+from utils.ref_voice import find_ref_wav
 
 AVATARS_ROOT = Path("data/avatars")
 PICKER_JS = Path("web/avatar-picker.js")
@@ -84,7 +85,7 @@ async def api_avatar_previews(request: web.Request) -> web.Response:
                 "id": d.name,
                 "name": meta.get("name") or d.name,
                 "model": raw_model,
-                "has_ref_voice": (d / "ref_voice.wav").is_file() or (d / "ref.wav").is_file(),
+                "has_ref_voice": bool(find_ref_wav(d.name)),
                 "thumb": f"/api/avatar_preview/{d.name}",
                 "has_media": (d / "frames").is_dir() or (d / "full_imgs").is_dir() or (d / "source.mp4").is_file(),
             })

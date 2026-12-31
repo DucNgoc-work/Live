@@ -12,6 +12,8 @@ Chuẩn bị dataset huấn luyện Ultralight (UNet 160x160 + HuBERT 50Hz) kh�
 
 Ví dụ chạy (Colab GPU hoặc local):
   python training/ultralight/prepare_dataset.py --video data/avatars/minhthu/source.mp4 --avatar_id minhthu
+  python training/ultralight/prepare_dataset.py --avatar_id all          # lần lượt mọi nhân vật có source.mp4
+  python training/ultralight/prepare_dataset.py --avatar_id minhthu tam
 """
 from __future__ import annotations
 
@@ -201,21 +203,43 @@ def _detect_ul_square(frame: np.ndarray, landmark, cascade, last_box):
     return _clamp_box(int(fw * 0.30), int(fh * 0.35), int(fw * 0.40), int(fw * 0.40), fw, fh)
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description="Chuẩn bị dataset Ultralight (25fps CFR + HuBERT 50Hz + 160x160 crops)")
-    parser.add_argument("--video", type=str, required=True, help="Đường dẫn video nói chuyện của nhân vật")
-    parser.add_argument("--avatar_id", type=str, required=True, help="ID nhân vật (VD: minhthu)")
-    parser.add_argument("--out_dir", type=str, default="", help="Thư mục lưu dataset")
+    parser.add_argument("--avatar_id", type=str, nargs="+", required=True, help="Một hay nhiều ID nhân vật, hoặc 'all'")
+    parser.add_argument("--video", type=str, default="", help="Video nói chuyện (mặc định data/avatars/<id>/source.mp4)")
+    parser.add_argument("--out_dir", type=str, default="", help="Thư mục lưu dataset (chỉ dùng khi chạy 1 nhân vật)")
     parser.add_argument("--hubert_dir", type=str, default=str(PROJECT_ROOT / "models" / "hubert-large-ls960-ft"))
     parser.add_argument("--fps", type=int, default=25)
     parser.add_argument("--img_size", type=int, default=168)
     args = parser.parse_args()
 
-    video_in = Path(args.video).resolve()
+    ids = args.avatar_id
+    if "all" in ids:
+        base = PROJECT_ROOT / "data" / "avatars"
+        ids = sorted(d.name for d in base.iterdir() if (d / "source.mp4").is_file())
+    if not ids:
+        parser.error("Không có nhân vật nào có source.mp4")
+    if len(ids) > 1 and (args.video or args.out_dir):
+        parser.error("--video và --out_dir chỉ dùng khi chạy 1 nhân vật")
+
+    failed = []
+    for aid in ids:
+        print(f"===== {aid} =====", flush=True)
+        try:
+            prepare_one(aid, args)
+        except Exception as exc:
+            failed.append(aid)
+            print(f"[LỖI] {aid}: {exc}")
+    print(f"Xong {len(ids) - len(failed)}/{len(ids)} nhân vật" + (f", lỗi: {', '.join(failed)}" if failed else ""))
+    return 1 if failed else 0
+
+
+def prepare_one(avatar_id: str, args: argparse.Namespace) -> None:
+    video_in = Path(args.video or PROJECT_ROOT / "data" / "avatars" / avatar_id / "source.mp4").resolve()
     if not video_in.is_file():
         raise FileNotFoundError(f"Không tìm thấy video: {video_in}")
 
-    out_dir = Path(args.out_dir).resolve() if args.out_dir else (PROJECT_ROOT / "training" / "ultralight" / "datasets" / args.avatar_id)
+    out_dir = Path(args.out_dir).resolve() if args.out_dir else (PROJECT_ROOT / "training" / "ultralight" / "datasets" / avatar_id)
     crops_dir = out_dir / "crops_160"
     out_dir.mkdir(parents=True, exist_ok=True)
     if crops_dir.is_dir():
@@ -283,7 +307,7 @@ def main():
     video_dur = len(frames_raw) / float(args.fps)
     expected_hubert = int(round(audio_dur * 50.0))
     meta = {
-        "avatar_id": args.avatar_id,
+        "avatar_id": avatar_id,
         "fps": int(args.fps),
         "detector": detector_name,
         "num_frames": len(frames_raw),
@@ -305,4 +329,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

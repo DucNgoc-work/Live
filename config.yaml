@@ -8,6 +8,10 @@ server:
   port: 8030
   max_sessions: 4
   cors_origins: '*'
+runtime:
+  enable_gpu_models: auto
+muxed:
+  prebuffer_chunks: auto
 avatar:
   name: minhthu
   default_id: minhthu
@@ -32,9 +36,9 @@ avatar:
     wav2lip: 0
   ultralight:
     img_size: 168
-    unsharp_strength: 0.45
     temporal_smooth: 0.0
   musetalk:
+    extra_margin: 10
     audio_padding_length_left: 2
     audio_padding_length_right: 2
     batch_size: 4
@@ -44,21 +48,16 @@ avatar:
     unsharp_strength: 0.3
     temporal_smooth: 0.0
   wav2lip:
-    pads:
-    - 0
-    - 10
-    - 0
-    - 0
     mel_step_size: 16
     prefer_gan: false
-    unsharp_strength: 0.45
-    detail_unsharp: 0.12
+    detail_unsharp: 0.0
+    upright_face: true
     temporal_smooth: 0.0
     active_weight: wav2lip.pth
 tts:
   engine: xtts
-  voice: data/avatars/minhthu/ref_voice.wav
-  ref_file: data/avatars/minhthu/ref_voice.wav
+  voice: data/avatars/minhthu/ref.wav
+  ref_file: data/avatars/minhthu/ref.wav
   ref_text: ''
   xtts_mode: in_process
   sovits_url: ''
@@ -80,8 +79,8 @@ webrtc:
     - stun:stun1.l.google.com:19302
   audio_sample_rate: 48000
   video_fps: 25
-  width: 512
-  height: 512
+  width: 960
+  height: 960
   video_min_bitrate_bps: 2500000
   video_bitrate_bps: 3000000
   video_max_bitrate_bps: 4000000

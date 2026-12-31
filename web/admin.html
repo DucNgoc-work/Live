@@ -219,7 +219,7 @@
           <tr><td class="label">Mô hình nhân vật số</td><td class="val" data-cfg="avatar_model">wav2lip</td></tr>
           <tr><td class="label">Vai diễn mặc định ID</td><td class="val" data-cfg="default_avatar_id">minhthu</td></tr>
           <tr><td class="label">TTS Động cơ</td><td class="val" data-cfg="tts_engine">vixtts (in-process)</td></tr>
-          <tr><td class="label">Giọng tham chiếu</td><td class="val" data-cfg="ref_voice">ref_voice.wav</td></tr>
+          <tr><td class="label">Giọng tham chiếu</td><td class="val" data-cfg="ref_voice">ref.wav</td></tr>
           <tr><td class="label">Giao thức truyền phát</td><td class="val" data-cfg="transport">webrtc</td></tr>
           <tr><td class="label">Cổng lắng nghe</td><td class="val" data-cfg="port">8030</td></tr>
           <tr><td class="label">Lô suy luận (Batch)</td><td class="val" data-cfg="batch_size">2</td></tr>
@@ -1121,14 +1121,14 @@
   }
 
   async function fetchAvatars() {
-    for (const url of ["/avatars", "/api/avatars"]) {
-      try {
-        const res = await fetch(url);
-        if (!res.ok) continue;
-        const data = await res.json();
-        const arr = Array.isArray(data) ? data : (data.avatars || data.data || []);
-        if (arr.length > 0) return arr.map(normalizeAvatar).filter((x) => x.id);
-      } catch (_) {}
+    try {
+      const res = await fetch("/api/avatars");
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      const arr = (data.avatars || []).map(normalizeAvatar).filter((x) => x.id);
+      if (arr.length > 0) return arr;
+    } catch (e) {
+      console.warn("[GET /api/avatars]", e.message);
     }
     return FALLBACK_AVATARS.map(normalizeAvatar);
   }
@@ -1144,16 +1144,14 @@
   }
 
   async function fetchActiveSessions() {
-    for (const url of ["/api/sessions", "/admin/sessions", "/sessions"]) {
-      try {
-        const res = await fetch(url, { cache: "no-store" });
-        if (!res.ok) continue;
-        const data = await res.json();
-        const arr = Array.isArray(data) ? data : (data.sessions || data.data || []);
-        return arr;
-      } catch (_) {}
+    try {
+      const res = await fetch("/api/sessions", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return (await res.json()).sessions || [];
+    } catch (e) {
+      console.warn("[GET /api/sessions]", e.message);
+      return [];
     }
-    return [];
   }
 
   async function fetchActiveSession() {
@@ -1452,7 +1450,7 @@
         avatar_model: gc.avatar_model || "wav2lip",
         default_avatar_id: gc.default_avatar_id || state.activeId,
         tts_engine: gc.tts_engine || "vixtts (in-process)",
-        ref_voice: gc.ref_voice ? gc.ref_voice.split(/[\\/]/).pop() : "ref_voice.wav",
+        ref_voice: gc.ref_voice ? gc.ref_voice.split(/[\\/]/).pop() : "ref.wav",
         transport: gc.transport || "webrtc",
         port: String(gc.port || 8030),
         batch_size: String(gc.batch_size || 2),

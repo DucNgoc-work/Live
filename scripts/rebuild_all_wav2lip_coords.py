@@ -1,6 +1,7 @@
 """
-Sao lưu coords.json -> coords.json.bak và dựng lại đồng bộ coords.json ([x, y, w, h])
-+ coords.pkl ((x1, y1, x2, y2)) chuẩn S3FD (scale 640px, stride=2, lọc mượt Gaussian 9 frame)
+Sao lưu coords.json (coords.json.bak, hoặc coords.json.bak_<ngày giờ> nếu đã có bản .bak) và dựng lại đồng bộ coords.json ([x, y, w, h])
+chuẩn S3FD (scale 640px, stride=2, lọc trung vị + EMA hai chiều)
++ face_roll.json (góc nghiêng đầu để xoay thẳng mặt trước khi đưa vào Wav2Lip)
 cho toàn bộ 7 nhân vật trên CPU an toàn.
 Đồng thời xóa cache .mp4 cũ (data/muxed_cache/*.mp4 và idle_closed.mp4).
 """
@@ -8,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import pickle
 import shutil
 import sys
 import time
@@ -26,14 +26,17 @@ torch.set_num_threads(2)
 torch.set_num_interop_threads(1)
 cv2.setNumThreads(1)
 
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 os.chdir(str(ROOT))
 
-from avatars.wav2lip.genavatar import _try_load_s3fd, compute_smooth_coords_for_frames
+from avatars.coords import save_coords
+from avatars.wav2lip.genavatar import _try_load_s3fd, compute_face_rolls, compute_smooth_coords_for_frames
 
-AVATARS = ["chinh", "mai", "minhthu", "ngoclinh", "phuongloan", "tam", "thu"]
+AVATARS = sys.argv[1:] or ["chinh", "mai", "minhthu", "ngoclinh", "phuongloan", "tam", "thu"]
 
 
 def _box_stats(coords: list[list[int]], W: int, H: int) -> tuple[float, float, float, int]:
@@ -52,7 +55,7 @@ def main():
     s3fd_pack = _try_load_s3fd()
     if s3fd_pack is None:
         raise RuntimeError("Không nạp được models/s3fd.pth để rebuild coords.json!")
-    print("[S3FD] Đã nạp models/s3fd.pth trên CPU (scale=640px, stride=2, Gaussian window=9).")
+    print("[S3FD] Đã nạp models/s3fd.pth trên CPU (scale=640px, stride=2, trung vị + EMA hai chiều).")
 
     results = []
     for aid in AVATARS:
@@ -73,7 +76,8 @@ def main():
         if coords_json.is_file() and not coords_bak.is_file():
             shutil.copy2(coords_json, coords_bak)
         elif coords_json.is_file():
-            shutil.copy2(coords_json, coords_bak)
+            # Không ghi đè bản sao lưu cũ hơn
+            shutil.copy2(coords_json, d / f"coords.json.bak_{time.strftime('%Y%m%d_%H%M%S')}")
 
         new_coords = compute_smooth_coords_for_frames(frame_paths, s3fd_pack=s3fd_pack, stride=2)
         # Clamp cứng biên 0..W, 0..H
@@ -87,15 +91,18 @@ def main():
 
         new_w, new_h, new_jit, new_oob = _box_stats(clamped, W, H)
         coords_json.write_text(json.dumps(clamped), encoding="utf-8")
+        save_coords(str(d), "wav2lip", clamped)
 
-        coords_xyxy = [(x, y, x + w, y + h) for (x, y, w, h) in clamped]
-        with open(d / "coords.pkl", "wb") as pf:
-            pickle.dump(coords_xyxy, pf)
+        rolls = compute_face_rolls(frame_paths)
+        (d / "face_roll.json").write_text(json.dumps(rolls), encoding="utf-8")
+        roll_txt = f"{min(rolls):.1f}..{max(rolls):.1f}" if rolls else "n/a"
+
+        # Không đụng coords.pkl: tệp đó thuộc quy ước landmark của Ultralight, không dùng chéo với Wav2Lip.
 
         dt = time.perf_counter() - t0
         print(
             f"[OK] {aid:10s} | {W}x{H} n={len(clamped)} | old={old_w:.1f}x{old_h:.1f} jit={old_jit:.2f} oob={old_oob} "
-            f"-> new={new_w:.1f}x{new_h:.1f} jit={new_jit:.2f} oob={new_oob} | {dt:.1f}s"
+            f"-> new={new_w:.1f}x{new_h:.1f} jit={new_jit:.2f} oob={new_oob} | roll={roll_txt} | {dt:.1f}s", flush=True
         )
         results.append({
             "avatar_id": aid,

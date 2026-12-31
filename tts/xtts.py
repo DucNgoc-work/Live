@@ -9,6 +9,7 @@ import numpy as np
 
 from registry import TTS_REGISTRY
 from utils.audio import decode_bytes_to_pcm16
+from utils.ref_voice import find_ref_wav
 
 
 class XTTSTTS:
@@ -36,10 +37,9 @@ class XTTSTTS:
         candidate = (voice or self.speaker_wav or "").strip()
         if candidate and Path(candidate).is_file():
             return str(Path(candidate).resolve())
-        for fname in ("ref_voice.wav", "ref.wav"):
-            avatar_wav = Path("data/avatars") / candidate / fname
-            if candidate and avatar_wav.is_file():
-                return str(avatar_wav.resolve())
+        ref = find_ref_wav(candidate)
+        if ref:
+            return str(Path(ref).resolve())
         return candidate
 
     def _is_remote_server(self) -> bool:

@@ -24,9 +24,7 @@ if str(PROJECT_ROOT) not in sys.path:
 import numpy as np
 import torch
 
-from avatars.musetalk_avatar import MuseTalkAvatar
-from avatars.ultralight_avatar import UltralightAvatar
-from avatars.wav2lip_avatar import Wav2LipAvatar
+from registry import AVATAR_REGISTRY
 from utils.audio import decode_bytes_to_pcm16
 
 
@@ -116,9 +114,9 @@ def main():
 
     seg = _pick_loud_window(args.avatar_id)
     print(f"\n=== KIỂM TRA SUY LUẬN THẬT 3 MÔ HÌNH (avatar='{args.avatar_id}') ===")
-    bench_model("wav2lip", Wav2LipAvatar, args.avatar_id, seg, runs=args.runs)
-    bench_model("ultralight", UltralightAvatar, args.avatar_id, seg, runs=args.runs)
-    bench_model("musetalk", MuseTalkAvatar, args.avatar_id, seg, runs=min(2, args.runs))
+    bench_model("wav2lip", AVATAR_REGISTRY.get("wav2lip"), args.avatar_id, seg, runs=args.runs)
+    bench_model("ultralight", AVATAR_REGISTRY.get("ultralight"), args.avatar_id, seg, runs=args.runs)
+    bench_model("musetalk", AVATAR_REGISTRY.get("musetalk"), args.avatar_id, seg, runs=min(2, args.runs))
     print("\nALL_3_MODELS_VERIFIED_REAL_INFERENCE!")
 
 

@@ -4,7 +4,7 @@ title LiveTalking viXTTS Server (Port 8020)
 cd /d "%~dp0.."
 
 if "%~1"=="" (
-    set "SPEAKER_WAV=data\avatars\chinh\ref_voice.wav"
+    set "SPEAKER_WAV=data\avatars\chinh\ref.wav"
 ) else (
     set "SPEAKER_WAV=%~1"
 )

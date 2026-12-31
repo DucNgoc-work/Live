@@ -16,7 +16,7 @@ class SessionManager:
         audio_track: Any = None,
         avatar_id: str = "minhthu",
         model: str = "wav2lip",
-        voice: str = "data/avatars/minhthu/ref_voice.wav",
+        voice: str = "data/avatars/minhthu/ref.wav",
         transport: str = "webrtc",
         sid: Optional[str] = None,
     ) -> str:
@@ -43,7 +43,7 @@ class SessionManager:
         sid: str,
         avatar_id: str = "minhthu",
         model: str = "wav2lip",
-        voice: str = "data/avatars/minhthu/ref_voice.wav",
+        voice: str = "data/avatars/minhthu/ref.wav",
         transport: str = "webrtc",
         pc: Any = None,
         video_track: Any = None,

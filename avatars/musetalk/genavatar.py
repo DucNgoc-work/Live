@@ -1,183 +1,122 @@
+"""Chuẩn bị dữ liệu MuseTalk cho một nhân vật, dùng lại frames/ sẵn có.
+
+  1. coords_musetalk.json         : tọa độ, dựng được trên CPU
+  2. musetalk/latents.pt, mask/   : latent VAE và mặt nạ, chỉ dựng khi có CUDA và đủ trọng số (--latents)
+
+Không ghi đè frames/, full_imgs/ hay tọa độ của Wav2Lip/Ultralight. Thiếu bước 2 thì MuseTalk vẫn chạy,
+chỉ chậm hơn ở vòng lặp nền đầu tiên vì phải tính dần.
+
+  python -m avatars.musetalk.genavatar --avatar_id minhthu
+  python -m avatars.musetalk.genavatar --avatar_id minhthu --latents
+"""
+from __future__ import annotations
+
 import argparse
-import glob
 import json
 import os
-import pickle
 import shutil
+from pathlib import Path
 
 import cv2
-import numpy as np
-import torch
-from tqdm import tqdm
 
-from avatars.musetalk.utils.preprocessing import get_landmark_and_bbox, read_imgs
-from avatars.musetalk.utils.blending import get_image_prepare_material
-from avatars.musetalk.utils.utils import load_all_model
-
-try:
-    from utils.face_parsing import FaceParsing
-except ModuleNotFoundError:
-    from avatars.musetalk.utils.face_parsing import FaceParsing
+from avatars.coords import save_coords
+from avatars.face_landmarks import build_coords
 
 
-def video2imgs(vid_path, save_path, ext='.png', cut_frame=10000000):
-    cap = cv2.VideoCapture(vid_path)
-    count = 0
-    while True:
-        if count > cut_frame:
-            break
-        ret, frame = cap.read()
-        if ret:
-            cv2.putText(frame, "LiveTalking", (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.3, (128,128,128), 1)
-            cv2.imwrite(f"{save_path}/{count:08d}.png", frame)
-            count += 1
-        else:
-            break
+def _frame_paths(avatar_dir: Path) -> list[str]:
+    folder = avatar_dir / "frames"
+    return sorted(str(p) for ext in ("*.jpg", "*.png") for p in folder.glob(ext)) if folder.is_dir() else []
 
 
-def is_video_file(file_path):
-    video_exts = ['.mp4', '.mkv', '.flv', '.avi', '.mov']
-    file_ext = os.path.splitext(file_path)[1].lower()
-    return file_ext in video_exts
+def _extract_frames(video: Path, out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cap = cv2.VideoCapture(str(video))
+    i = 0
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            cv2.imwrite(str(out_dir / f"{i:05d}.jpg"), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+            i += 1
+    finally:
+        cap.release()
+    if i == 0:
+        raise ValueError(f"Không đọc được khung hình từ {video}")
 
 
-def create_dir(dir_path):
-    if not os.path.exists(dir_path):
-        os.makedirs(dir_path)
+def generate_avatar(video_path: str = "", avatar_id: str = "", save_path: str = "data/avatars", progress_callback=None) -> dict:
+    avatar_dir = (Path(save_path) / avatar_id).resolve()
+    paths = _frame_paths(avatar_dir)
+    if not paths:
+        video = Path(video_path).resolve() if video_path else avatar_dir / "source.mp4"
+        if not video.is_file():
+            raise FileNotFoundError(f"Không có frames/ và không tìm thấy video {video}")
+        _extract_frames(video, avatar_dir / "frames")
+        paths = _frame_paths(avatar_dir)
+    if progress_callback:
+        progress_callback(20)
+    boxes = build_coords(paths, ("musetalk",))["musetalk"]
+    out = save_coords(str(avatar_dir), "musetalk", boxes)
+    if progress_callback:
+        progress_callback(100)
+    return {"avatar_id": avatar_id, "model": "musetalk", "frames": len(paths), "coords_path": out}
 
 
-def generate_avatar(video_path, avatar_id, save_path='./data/avatars', bbox_shift=0, extra_margin=10, parsing_mode='jaw', version='v15', progress_callback=None):
-    """
-    生成avatar的核心逻辑
+def save_prepared(av, n: int | None = None) -> dict:
+    """Tính latent + mặt nạ bằng chính các hàm của MuseTalkAvatar rồi ghi vào data/avatars/<id>/musetalk/."""
+    import torch
 
-    Args:
-        video_path: 输入视频路径
-        avatar_id: Avatar ID
-        save_path: 保存根路径
-        bbox_shift: 边界框偏移
-        extra_margin: 额外边距
-        parsing_mode: 解析模式
-        version: 版本
-        progress_callback: 进度回调函数，接收 0-100 的整数
-    """
-    avatar_save_path = os.path.join(save_path, avatar_id)
-    save_full_path = os.path.join(avatar_save_path, 'full_imgs')
-    create_dir(avatar_save_path)
-    create_dir(save_full_path)
-    mask_out_path = os.path.join(avatar_save_path, 'mask')
-    create_dir(mask_out_path)
+    n = len(av.frames) if n is None else n
+    final = Path(av.avatar_dir).resolve() / "musetalk"
+    tmp = final.with_name("musetalk_tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    (tmp / "mask").mkdir(parents=True)
+    latents, masks = [], 0
+    try:
+        with torch.no_grad():
+            for i in range(n):
+                frame = av.frames[i]
+                box = av._get_musetalk_box(i, frame.shape[:2])
+                y1, y2, x1, x2 = box
+                latents.append(av._get_cached_latent(i, frame, box).float().cpu())
+                m = av._get_face_parsing_mask(i, frame[y1:y2, x1:x2])
+                if m is not None:
+                    cv2.imwrite(str(tmp / "mask" / f"{i:05d}.png"), (m * 255.0).round().astype("uint8"))
+                    masks += 1
+                av._latent_cache.pop(i, None)
+                av._parsing_mask_cache.pop(i, None)
+        torch.save(torch.cat(latents, dim=0), str(tmp / "latents.pt"))
+        meta = {"signature": av.prepared_signature(), "frames": n, "masks": masks, "extra_margin": av.extra_margin}
+        (tmp / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        shutil.rmtree(final, ignore_errors=True)
+        os.replace(tmp, final)
+        return meta
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
-    mask_coords_path = os.path.join(avatar_save_path, 'mask_coords.pkl')
-    coords_path = os.path.join(avatar_save_path, 'coords.pkl')
-    latents_out_path = os.path.join(avatar_save_path, 'latents.pt')
 
-    if progress_callback: progress_callback(5)
+def generate_latents(avatar_id: str) -> dict:
+    from utils.device import has_cuda
 
-    with open(os.path.join(avatar_save_path, 'avator_info.json'), "w") as f:
-        json.dump({
-            "avatar_id": avatar_id,
-            "video_path": video_path,
-            "bbox_shift": bbox_shift
-        }, f)
+    if not has_cuda():
+        raise RuntimeError("Dựng latents MuseTalk cần GPU CUDA.")
+    from avatars.musetalk_avatar import MuseTalkAvatar
 
-    if os.path.isfile(video_path):
-        if is_video_file(video_path):
-            video2imgs(video_path, save_full_path, ext='png')
-        else:
-            shutil.copyfile(video_path, f"{save_full_path}/{os.path.basename(video_path)}")
-    else:
-        files = os.listdir(video_path)
-        files.sort()
-        files = [file for file in files if file.split(".")[-1] == "png"]
-        for filename in files:
-            shutil.copyfile(f"{video_path}/{filename}", f"{save_full_path}/{filename}")
+    av = MuseTalkAvatar(avatar_id=avatar_id)
+    if av.vae is None:
+        raise RuntimeError("Chưa đủ trọng số MuseTalk (unet.pth / VAE / Whisper).")
+    av._latent_cache.clear()
+    av._mask_dir = ""
+    return save_prepared(av)
 
-    if progress_callback: progress_callback(20)
 
-    input_img_list = sorted(glob.glob(os.path.join(save_full_path, '*.[jpJP][pnPN]*[gG]')))
-    print("extracting landmarks...")
-    coord_list, frame_list = get_landmark_and_bbox(input_img_list, bbox_shift)
-
-    if progress_callback: progress_callback(50)
-
-    input_latent_list = []
-    idx = -1
-    coord_placeholder = (0.0, 0.0, 0.0, 0.0)
-
-    device = torch.device(f"cuda" if torch.cuda.is_available() else "cpu")
-    vae_local, unet_local, pe_local = load_all_model(device=device)
-    vae_local.vae = vae_local.vae.half().to(device)
-
-    if version == "v15":
-        fp_local = FaceParsing(left_cheek_width=90, right_cheek_width=90)
-    else:
-        fp_local = FaceParsing()
-
-    for bbox, frame in zip(coord_list, frame_list):
-        idx = idx + 1
-        if bbox == coord_placeholder:
-            continue
-        x1, y1, x2, y2 = bbox
-        if version == "v15":
-            y2 = y2 + extra_margin
-            y2 = min(y2, frame.shape[0])
-            coord_list[idx] = [x1, y1, x2, y2]
-        crop_frame = frame[y1:y2, x1:x2]
-        resized_crop_frame = cv2.resize(crop_frame, (256, 256), interpolation=cv2.INTER_LANCZOS4)
-        latents = vae_local.get_latents_for_unet(resized_crop_frame)
-        input_latent_list.append(latents)
-
-        if progress_callback:
-            progress = 50 + int((idx + 1) / len(frame_list) * 25)
-            progress_callback(progress)
-
-    mask_coords_list_cycle = []
-    mask_list_cycle = []
-    for i, frame in enumerate(frame_list):
-        cv2.imwrite(f"{save_full_path}/{str(i).zfill(8)}.png", frame)
-
-        x1, y1, x2, y2 = coord_list[i]
-        mode = parsing_mode if version == "v15" else "raw"
-        mask, crop_box = get_image_prepare_material(frame, [x1, y1, x2, y2], fp=fp_local, mode=mode)
-        cv2.imwrite(f"{mask_out_path}/{str(i).zfill(8)}.png", mask)
-
-        mask_coords_list_cycle += [crop_box]
-        mask_list_cycle.append(mask)
-
-        if progress_callback:
-            progress = 75 + int((i + 1) / len(frame_list) * 20)
-            progress_callback(progress)
-
-    with open(mask_coords_path, 'wb') as f:
-        pickle.dump(mask_coords_list_cycle, f)
-
-    with open(coords_path, 'wb') as f:
-        pickle.dump(coord_list, f)
-    torch.save(input_latent_list, os.path.join(latents_out_path))
-
-    if progress_callback: progress_callback(100)
-    print("Avatar 生成完成！")
-
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--file", type=str, default=r'D:\ok\00000000.png')
-    parser.add_argument("--avatar_id", type=str, default='musetalk_avatar1')
-    parser.add_argument('--save_path', default='data/avatars', type=str)
-    parser.add_argument("--version", type=str, default="v15", choices=["v1", "v15"], help="Version of MuseTalk: v1 or v15")
-    parser.add_argument("--gpu_id", type=int, default=0, help="GPU ID to use")
-    parser.add_argument("--left_cheek_width", type=int, default=90, help="Width of left cheek region")
-    parser.add_argument("--right_cheek_width", type=int, default=90, help="Width of right cheek region")
-    parser.add_argument("--bbox_shift", type=int, default=0, help="Bounding box shift value")
-    parser.add_argument("--extra_margin", type=int, default=10, help="Extra margin for face cropping")
-    parser.add_argument("--parsing_mode", default='jaw', help="Face blending parsing mode")
-    args = parser.parse_args()
-
-    generate_avatar(
-        video_path=args.file,
-        avatar_id=args.avatar_id,
-        save_path=args.save_path,
-        bbox_shift=args.bbox_shift,
-        extra_margin=args.extra_margin,
-        parsing_mode=args.parsing_mode,
-        version=args.version
-    )
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="Dựng coords_musetalk.json cho nhân vật")
+    ap.add_argument("--avatar_id", required=True)
+    ap.add_argument("--video_path", default="", help="Chỉ dùng khi nhân vật chưa có frames/")
+    ap.add_argument("--latents", action="store_true", help="Dựng thêm musetalk/latents.pt và mask/ (cần CUDA)")
+    a = ap.parse_args()
+    print(generate_avatar(a.video_path, a.avatar_id))
+    if a.latents:
+        print(generate_latents(a.avatar_id))

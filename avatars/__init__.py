@@ -1,16 +1,8 @@
 import os
 import torch
 from registry import AVATAR_REGISTRY
+from utils.device import has_cuda as _has_cuda
 from utils.logger import get_logger
-import avatars.wav2lip_avatar     # noqa: F401
-import avatars.ultralight_avatar  # noqa: F401
-
-# Chỉ nạp MuseTalk khi có GPU CUDA để chế độ CPU không bị chậm/chặn khởi động
-if torch.cuda.is_available():
-    try:
-        import avatars.musetalk_avatar  # noqa: F401
-    except Exception:
-        pass
 
 _logger = get_logger("AvatarFactory")
 _UL_VALIDATION_CACHE: dict[tuple[str, float, int], tuple[bool, str]] = {}
@@ -118,7 +110,7 @@ def get_available_models(avatar_id: str, include_gpu: bool = True) -> dict:
         else:
             ul_ok, ul_hint = False, ("Chưa có file trọng số ultralight.pth" if hubert_ok else "Thiếu HuBERT")
         mt_weights = _has_musetalk_weights()
-        has_cuda = bool(torch.cuda.is_available())
+        has_cuda = _has_cuda()
         mt_ok = mt_weights and has_cuda
         return {
             "wav2lip": {
@@ -151,34 +143,26 @@ def create_avatar(
     avatar_id: str = "minhthu",
     video_path: str | None = None,
     fps: int | None = None,
-    strict: bool = False,
+    strict: bool = True,
 ):
+    """Tạo avatar đúng model được yêu cầu. Thiếu điều kiện thì báo lỗi, KHÔNG tự đổi sang model khác."""
     key = (model or "wav2lip").strip().lower()
-    if key == "musetalk" and not torch.cuda.is_available():
-        if strict:
-            raise ValueError("MuseTalk yêu cầu GPU CUDA, không thể kích hoạt trên máy CPU.")
-        _logger.warning("MuseTalk cần GPU CUDA -> chuyển sang Wav2Lip trên CPU.")
-        key = "wav2lip"
-
+    if key not in ("wav2lip", "ultralight", "musetalk"):
+        raise ValueError(f"Model '{key}' không hợp lệ (chỉ có wav2lip, ultralight, musetalk).")
+    if key == "musetalk" and not _has_cuda():
+        raise ValueError("MuseTalk cần GPU CUDA, máy này đang chạy CPU. Hãy chọn Wav2Lip.")
     if key == "ultralight" and not _has_ultralight_weights(avatar_id):
-        if strict:
-            raise ValueError(f"Nhân vật '{avatar_id}' chưa có checkpoint ultralight.pth hợp lệ.")
-        if _has_wav2lip_weights():
-            _logger.warning(
-                f"Nhân vật '{avatar_id}' chưa có checkpoint ultralight.pth hợp lệ -> dùng Wav2Lip để ghép khẩu hình thật 25fps!"
-            )
-            key = "wav2lip"
-
-    if key not in AVATAR_REGISTRY.list_keys():
-        if strict:
-            raise ValueError(f"Model '{key}' chưa được đăng ký.")
-        key = "wav2lip"
-
-    avatar_cls = AVATAR_REGISTRY.get(key)
+        raise ValueError(f"Nhân vật '{avatar_id}' chưa có trọng số ultralight.pth hợp lệ. Hãy chọn Wav2Lip.")
+    if key == "musetalk" and not _has_musetalk_weights():
+        raise ValueError("Chưa đủ trọng số MuseTalk (unet.pth / VAE / Whisper).")
+    try:
+        avatar_cls = AVATAR_REGISTRY.get(key)
+    except Exception as exc:
+        raise ValueError(f"Model '{key}' chưa nạp được trên máy này: {exc}") from exc
+    kwargs = {"avatar_id": avatar_id, "video_path": video_path}
     if fps is not None:
-        av = avatar_cls(avatar_id=avatar_id, video_path=video_path, fps=int(fps))
-    else:
-        av = avatar_cls(avatar_id=avatar_id, video_path=video_path)
-    if strict and getattr(av, "model", None) is None:
-        raise ValueError(f"Không thể nạp trọng số cho model '{key}' (strict=True).")
+        kwargs["fps"] = int(fps)
+    av = avatar_cls(**kwargs)
+    if strict and getattr(av, "unet" if key == "musetalk" else "model", None) is None:
+        raise ValueError(f"Không nạp được trọng số cho model '{key}' (xem log để biết chi tiết).")
     return av

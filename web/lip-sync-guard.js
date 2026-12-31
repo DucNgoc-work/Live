@@ -19,7 +19,8 @@
     const HARD_SYNC = 0.45; // Lệch > 450ms sẽ nhảy thời gian trực tiếp
 
     setInterval(() => {
-      const baseRate = parseFloat(window.__livePlaybackRate) || 1.0;
+      const ctrl = window.LiveAudioController;
+      const baseRate = ctrl ? ctrl.getPlaybackRate() : 1.0;
       const mux = document.getElementById("muxedVideo");
       const muxActive = Boolean(mux && mux.style.display !== "none");
       // Khi đang phát video .mp4 ghép cứng đồng bộ (Muxed A/V), không can thiệp tốc độ video nền
@@ -58,7 +59,7 @@
     }, 80);
 
     audio.addEventListener("ended", () => {
-      video.playbackRate = parseFloat(window.__livePlaybackRate) || 1.0;
+      video.playbackRate = window.LiveAudioController ? window.LiveAudioController.getPlaybackRate() : 1.0;
     });
     console.log("[LipSyncGuard] Đã kích hoạt đồng bộ linh hoạt audio <-> video.");
   }

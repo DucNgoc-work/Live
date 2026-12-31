@@ -15,7 +15,6 @@ import argparse
 import glob
 import json
 import os
-import pickle
 import random
 import sys
 import time
@@ -31,6 +30,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from avatars.coords import load_coords
 from avatars.ultralight.audio2feature import Audio2Feature
 from avatars.ultralight.unet import Model as UltralightUNet
 from utils.audio import decode_bytes_to_pcm16, extract_ref_wav_from_video
@@ -46,18 +46,10 @@ def _load_avatar_crops(avatar_dir: Path) -> tuple[list[np.ndarray], str]:
     if not img_paths:
         raise FileNotFoundError(f"Không tìm thấy khung hình trong {frames_dir}")
 
-    # Ưu tiên coords.pkl (vuông 1:1 theo landmark chuẩn Ultralight -> miệng chiếm tối đa độ phân giải 160x160)
-    coords_pkl_path = avatar_dir / "coords.pkl"
-    landmark_coords = []
-    if coords_pkl_path.is_file():
-        with open(coords_pkl_path, "rb") as f:
-            landmark_coords = pickle.load(f) or []
-
-    coords = []
-    coords_path = avatar_dir / "coords.json"
-    if coords_path.is_file():
-        with open(coords_path, "r", encoding="utf-8") as f:
-            coords = json.load(f) or []
+    # Ưu tiên coords_ultralight.json (vuông 1:1 theo landmark chuẩn Ultralight -> miệng chiếm tối đa độ phân giải 160x160)
+    ul_boxes, _ = load_coords(str(avatar_dir), "ultralight")
+    landmark_coords = [(x, y, x + w, y + h) for x, y, w, h in ul_boxes]
+    coords, _ = load_coords(str(avatar_dir), "wav2lip")
 
     use_landmark = len(landmark_coords) >= len(img_paths)
     coord_mode = "landmark" if use_landmark else "full_face"

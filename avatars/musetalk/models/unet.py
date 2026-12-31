@@ -9,6 +9,8 @@ import time
 import numpy as np
 import os
 
+from utils.device import has_cuda
+
 class PositionalEncoding(nn.Module):
     def __init__(self, d_model=384, max_len=5000):
         super(PositionalEncoding, self).__init__()
@@ -39,7 +41,7 @@ class UNet():
         if device is not None:
             self.device = torch.device(device)
         else:
-            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            self.device = torch.device("cuda" if has_cuda() else "cpu")
 
         # Khởi tạo cấu trúc trên meta device (0 byte RAM) + mmap=True/assign=True để tránh cấp phát gấp đôi >6GB RAM
         loaded_via_meta = False

@@ -2,19 +2,25 @@ from abc import ABC, abstractmethod
 import glob
 import json
 import os
-import pickle
 import cv2
 import numpy as np
 from config import CONFIG, get_gesture_speed
+from avatars.coords import load_coords
+from avatars.frame_store import FrameStore
+from utils.avatar_profiles import get_profile
 from utils.device import get_device
 from utils.logger import get_logger
 from avatars.face_enhancer import (
     apply_lab_color_transfer,
-    apply_unsharp_mask_fast,
-    apply_y_unsharp_mask,
+    face_only_weight,
+    lip_color_stats,
+    match_local_skin,
+    shift_lip_color,
     enhance_face_roi,
     enhance_mouth_roi_cv,
     get_shared_face_parser,
+    restore_skin_texture,
+    suppress_mouth_purple,
 )
 
 try:
@@ -86,9 +92,10 @@ class BaseAvatar(ABC):
         self.video_path = self.source_video
         self.frames_dir = os.path.join(self.avatar_dir, "frames")
 
-        self.frames: list[np.ndarray] = []
+        self.frames = FrameStore()
+        self.coords_file = ""
         self.coords: list[list[int]] = []
-        self.landmark_coords: list[tuple[int, int, int, int]] = []  # (x1, y1, x2, y2) từ coords.pkl (chuẩn Ultralight)
+        self.landmark_coords: list[tuple[int, int, int, int]] = []  # (x1, y1, x2, y2) từ coords_ultralight.json
         self.index = 0
         self._frame_pos: float = 0.0
         self.direction = 1
@@ -105,17 +112,21 @@ class BaseAvatar(ABC):
         self._last_fade_pred: np.ndarray | None = None
         self._mask_cache: dict[tuple, np.ndarray] = {}
         self._mouth_parse_cache: dict[int, np.ndarray] = {}
+        self.profile = get_profile(avatar_id)
         self._precomputed_mouth_masks: np.ndarray | None = None
+        self._precomputed_lip_masks: np.ndarray | None = None
+        self.face_rolls: list[float] = []  # Góc nghiêng đầu (độ) theo từng khung, từ face_roll.json
         self.active_mask_mode: str = "elliptical_blending"
         self._ema_box: np.ndarray | None = None
         self._idle_stride: int = 1
         self._active_audiotype: int = 1
         self.motion_stride: int = 1  # Điều khiển bởi POST /set_audiotype (0=đứng yên, 1=bình thường, 2=sôi động)
         self._idle_closed_indices: list[int] = []
-        self._idle_closed_frames: list[np.ndarray] = []
-        self._idle_idx: int = 0
-        self._idle_dir: int = 1
-        self._building_idle: bool = False
+        self._poster: np.ndarray | None = None
+        self._sentence_path: list[int] = []
+        self._lip_ref: np.ndarray | None = None
+        self._lip_ref_ready = False
+        self._lip_delta: np.ndarray | None = None
 
         self._load_media()
 
@@ -140,9 +151,7 @@ class BaseAvatar(ABC):
 
         if img_paths:
             for p in img_paths:
-                img = cv2.imread(p)
-                if img is not None:
-                    self.frames.append(img)
+                self.frames.append_file(p)
             logger.info(f"[{self.model_name}] Nạp {len(self.frames)} khung hình từ {source_dir}")
         elif self.has_source_video():
             cap = cv2.VideoCapture(self.source_video)
@@ -154,96 +163,151 @@ class BaseAvatar(ABC):
             cap.release()
             logger.info(f"[{self.model_name}] Nạp {len(self.frames)} khung hình từ {self.source_video}")
 
-        if not self.frames:
+        if len(self.frames) == 0:
             blank = np.zeros((480, 640, 3), dtype=np.uint8)
             cv2.putText(blank, f"Thieu video: {self.avatar_id}", (60, 240), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
-            self.frames = [blank]
+            self.frames.append(blank)
 
         masks_npz = os.path.join(self.avatar_dir, "mouth_masks.npz")
-        if os.path.isfile(masks_npz):
+        # Mặt nạ tính theo hộp mặt Wav2Lip (coords.json + pads) nên chỉ Wav2Lip được dùng
+        if self.model_name == "wav2lip" and os.path.isfile(masks_npz):
             try:
                 data = np.load(masks_npz)
                 if "masks" in data and data["masks"].ndim == 3 and data["masks"].shape[0] > 0:
-                    self._precomputed_mouth_masks = data["masks"].astype(np.uint8, copy=False)
-                    self.active_mask_mode = "face_parsing_precomputed"
+                    mask_pads = [int(v) for v in data["pads"]] if "pads" in data.files else [0, 10, 0, 0]
+                    masks = data["masks"].astype(np.uint8, copy=False)
+                    if "lips" in data and data["lips"].shape == masks.shape:
+                        from avatars.wav2lip.mouth_masks import masks_from_lips
+
+                        masks, lips = masks_from_lips(data["lips"].astype(np.uint8), self.coords, mask_pads, self.profile)
+                        self._precomputed_lip_masks = lips
+                    self._precomputed_mouth_masks = masks
+                    self.active_mask_mode = str(data["mode"]) if "mode" in data else "face_parsing_precomputed"
                     logger.info(
-                        f"[{self.model_name}] Nạp {len(self._precomputed_mouth_masks)} mặt nạ BiSeNet precomputed từ {masks_npz}"
+                        f"[{self.model_name}] Nạp {len(self._precomputed_mouth_masks)} mặt nạ BiSeNet precomputed từ {masks_npz} (preset {self.profile['mask_preset']})"
                     )
             except Exception as exc:
                 logger.warning(f"[{self.model_name}] Bỏ qua mouth_masks.npz lỗi ({exc}) -> dùng mặt nạ elip mềm.")
 
-        coords_path = os.path.join(self.avatar_dir, "coords.json")
-        coords_pkl_path = os.path.join(self.avatar_dir, "coords.pkl")
+        try:
+            if self.model_name == "ultralight":
+                ul_boxes, self.coords_file = load_coords(self.avatar_dir, "ultralight")
+                self.landmark_coords = [(x, y, x + w, y + h) for x, y, w, h in ul_boxes]
+                self.coords, _ = load_coords(self.avatar_dir, "wav2lip")  # checkpoint cũ train trên khung cả mặt
+            else:
+                self.coords, self.coords_file = load_coords(self.avatar_dir, self.model_name)
+        except Exception as exc:
+            logger.warning(f"[{self.model_name}] '{self.avatar_id}': không đọc được tọa độ khuôn mặt: {exc}")
 
-        if os.path.exists(coords_pkl_path):
+        roll_path = os.path.join(self.avatar_dir, "face_roll.json")
+        if os.path.isfile(roll_path):
             try:
-                with open(coords_pkl_path, "rb") as f:
-                    data = pickle.load(f)
-                if isinstance(data, list):
-                    for item in data:
-                        if isinstance(item, (list, tuple)) and len(item) == 4:
-                            x1, y1, x2, y2 = [int(v) for v in item]
-                            self.landmark_coords.append((x1, y1, x2, y2))
+                with open(roll_path, "r", encoding="utf-8") as f:
+                    rolls = json.load(f)
+                if isinstance(rolls, list) and len(rolls) == len(self.frames):
+                    self.face_rolls = [float(v) for v in rolls]
             except Exception as exc:
-                logger.warning(f"Không đọc được {coords_pkl_path}: {exc}")
+                logger.warning(f"Không đọc được {roll_path}: {exc}")
 
-        if os.path.exists(coords_path):
-            try:
-                with open(coords_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, list):
-                    self.coords = data
-            except Exception as exc:
-                logger.warning(f"Không đọc được {coords_path}: {exc}")
-        elif self.landmark_coords:
-            self.coords = [
-                [x1, y1, max(1, x2 - x1), max(1, y2 - y1)]
-                for (x1, y1, x2, y2) in self.landmark_coords
-            ]
+        if len(self.frames) > 1 and self.coords and len(self.coords) != len(self.frames):
+            logger.warning(
+                f"[{self.model_name}] '{self.avatar_id}' lệch số lượng: {len(self.frames)} khung hình nhưng {len(self.coords)} tọa độ."
+            )
+
+    def _loop_window(self) -> tuple[int, int]:
+        """Đoạn khung hình dùng để lặp (bỏ 1 giây tĩnh ở mỗi đầu khi video đủ dài)."""
+        n = len(self.frames)
+        return (25, n - 26) if n >= 150 else (0, max(0, n - 1))
 
     def next_base_frame(self) -> tuple[int, np.ndarray]:
-        """Phát tuần tự trong vùng cử chỉ tự nhiên (cắt 2 đầu tĩnh khi n>=150), giữ liên tục _frame_pos + cross-fade 8 frame."""
-        n = len(self.frames)
-        if n <= 1:
+        """
+        Khung nền kế tiếp theo ping-pong, vị trí giữ liên tục qua các câu.
+        Luôn trả nguyên 1 khung gốc: trộn 2 khung lệch nhau vài pixel làm mặt bị bóng đôi và mờ.
+        """
+        if len(self.frames) <= 1:
             return 0, self.frames[0].copy()
+        if self._sentence_path:
+            idx = self._sentence_path.pop(0)
+            self._frame_pos, self.index = float(idx), idx
+            return idx, self.frames[idx].copy()
 
-        win_start = 25 if n >= 150 else 0
-        win_end = (n - 26) if n >= 150 else (n - 1)
-        pos = float(max(float(win_start), min(float(win_end), getattr(self, "_frame_pos", float(max(win_start, self.index))))))
-        idx0 = int(np.floor(pos))
-        idx1 = min(win_end, idx0 + 1)
-        frac = pos - float(idx0)
-        if frac > 0.005 and idx1 != idx0:
-            frame = cv2.addWeighted(self.frames[idx0], 1.0 - frac, self.frames[idx1], frac, 0)
-        else:
-            frame = self.frames[idx0].copy()
+        lo, hi = self._loop_window()
+        pos = max(float(lo), min(float(hi), float(self._frame_pos)))
+        idx = int(round(pos))
+        if int(self.motion_stride) > 0:
+            pos += float(self.direction) * float(get_gesture_speed())
+            if pos >= hi:
+                pos, self.direction = 2.0 * hi - pos, -1
+            elif pos <= lo:
+                pos, self.direction = 2.0 * lo - pos, 1
+            self._frame_pos = max(float(lo), min(float(hi), pos))
+            self.index = int(round(self._frame_pos))
+        return idx, self.frames[idx].copy()
 
-        idx = max(win_start, min(win_end, int(round(pos))))
-        span = win_end - win_start + 1
-        if span > 24:
-            fade_n = 8
-            if idx >= win_end - fade_n + 1:
-                w = float(idx - (win_end - fade_n)) / float(fade_n)
-                partner_idx = max(win_start, win_end - (idx - (win_end - fade_n)))
-                frame = cv2.addWeighted(frame, 1.0 - 0.35 * w, self.frames[partner_idx], 0.35 * w, 0)
-            elif idx < win_start + fade_n and self.direction == -1:
-                w = float((win_start + fade_n) - idx) / float(fade_n)
-                partner_idx = min(win_end, win_start + fade_n + (idx - win_start))
-                frame = cv2.addWeighted(frame, 1.0 - 0.35 * w, self.frames[partner_idx], 0.35 * w, 0)
+    def poster_index(self) -> int:
+        self._select_natural_closed_idle_frames()
+        lo, hi = self._loop_window()
+        return max(lo, min(hi, self._idle_closed_indices[0] if self._idle_closed_indices else lo))
 
-        step = max(0, int(getattr(self, "motion_stride", 1)))
-        if step > 0:
-            g_speed = float(get_gesture_speed())
-            pos += float(self.direction) * float(step) * g_speed
-            if pos >= float(win_end):
-                pos = float(win_end)
-                self.direction = -1
-            elif pos <= float(win_start):
-                pos = float(win_start)
-                self.direction = 1
-            self._frame_pos = pos
-            self.index = max(win_start, min(win_end, int(round(pos))))
-        return idx, frame
+    def begin_sentence(self, n_frames: int, variant: int = 0) -> None:
+        """
+        Lên sẵn đường đi khung nền cho một câu: xuất phát từ khung của preview.jpg, đi ra rồi quay về đúng khung đó.
+        Máy quay trong video gốc tiến gần dần, nên nếu câu dừng ở khung khác thì lúc về ảnh tĩnh hoặc sang câu sau
+        (kể cả câu lấy từ cache) hình sẽ nhảy. variant chẵn/lẻ đổi chiều đi để các câu không giống hệt nhau.
+        """
+        self._sentence_path = []
+        self._lip_delta = None
+        n = int(n_frames)
+        lo, hi = self._loop_window()
+        if n < 2 or hi <= lo or int(self.motion_stride) <= 0:
+            return
+        start = self.poster_index()
+        sign = 1 if int(variant) % 2 == 0 else -1
+        room = hi - start if sign > 0 else start - lo
+        speed = float(get_gesture_speed())
+        if room < min(n * speed / 2.0, 25.0):
+            sign = -sign
+        span = float(hi - lo)
+        path = []
+        # Vào, ra và lúc quay đầu đều tăng/giảm tốc dần, để câu dừng lại êm chứ không khựng ở khung cuối
+        half = (n - 1) / 2.0
+        ramp = max(1.0, min(12.0, half / 2.0))
+        for i in range(n):
+            t = min(i, n - 1 - i)
+            if t < ramp:
+                dist = t * t / (2.0 * ramp)
+            elif t <= half - ramp:
+                dist = t - ramp / 2.0
+            else:
+                dist = (half - ramp) - (half - t) ** 2 / (2.0 * ramp)
+            pos = (start - lo) + sign * speed * dist
+            pos = abs(pos) % (2.0 * span)
+            path.append(int(round(lo + (2.0 * span - pos if pos > span else pos))))
+        self._sentence_path = path
+
+    def end_sentence(self) -> None:
+        self._sentence_path = []
+
+    def seek_to_poster(self) -> None:
+        """Đưa vòng lặp nền về đúng khung của ảnh tĩnh preview.jpg để câu đầu bắt đầu không bị giật hình."""
+        self._select_natural_closed_idle_frames()
+        lo, hi = self._loop_window()
+        start = self._idle_closed_indices[0] if self._idle_closed_indices else lo
+        self._frame_pos = float(max(lo, min(hi, start)))
+        self.index = int(self._frame_pos)
+        self.direction = -1 if self._frame_pos > (lo + hi) / 2.0 else 1
+
+    def get_poster_frame(self) -> np.ndarray:
+        """Ảnh tĩnh lúc nghỉ: preview.jpg nếu cùng kích thước với video, không thì khung gốc ngậm miệng nhất."""
+        if self._poster is None:
+            poster = cv2.imread(os.path.join(self.avatar_dir, "preview.jpg")) if os.path.isfile(
+                os.path.join(self.avatar_dir, "preview.jpg")
+            ) else None
+            if poster is None or poster.shape != self.frames[0].shape:
+                self._select_natural_closed_idle_frames()
+                poster = self.frames[self._idle_closed_indices[0] if self._idle_closed_indices else 0]
+            self._poster = poster
+        return self._poster.copy()
 
     def set_audiotype(self, audiotype: int = 1):
         """Biên đạo cử động đầu/vai: khóa chuẩn 25fps (0: tĩnh, 1+: tốc độ tự nhiên 1x, không tua nhanh)."""
@@ -273,8 +337,6 @@ class BaseAvatar(ABC):
                     saved = json.load(f)
                 if isinstance(saved, list) and saved and all(isinstance(i, int) and 0 <= i < n_total for i in saved):
                     self._idle_closed_indices = list(saved)
-                    self._idle_idx = 0
-                    self._idle_dir = 1
                     logger.info(
                         f"[{self.model_name}] Nạp {len(self._idle_closed_indices)} khung idle HD ngậm miệng từ {idle_json}."
                     )
@@ -323,89 +385,17 @@ class BaseAvatar(ABC):
         else:
             self._idle_closed_indices = list(range(best_start, best_start + win_len))
 
-        self._idle_idx = 0
-        self._idle_dir = 1
         logger.info(
             f"[{self.model_name}] Đã chọn {len(self._idle_closed_indices)} khung hình gốc HD SẮC NÉT "
             f"(ngậm miệng tự nhiên, idx={self._idle_closed_indices[0]}..{self._idle_closed_indices[-1]}) cho idle '{self.avatar_id}'."
         )
 
-    def _ensure_idle_closed_frames(self, count: int = 24) -> None:
-        """Tạo sẵn vòng lặp idle ngậm miệng tự nhiên bằng tín hiệu âm thanh im lặng (zeros) qua model nếu khả dụng."""
-        if self._idle_closed_frames:
-            return
-        self._select_natural_closed_idle_frames(count=max(24, int(count)))
-        if getattr(self, "model", None) is None or not callable(getattr(self, "render_muxed_frames", None)):
-            return
-        if self._building_idle:
-            return
-        self._building_idle = True
-        saved_idx, saved_pos, saved_dir = self.index, self._frame_pos, self.direction
-        try:
-            src_indices = list(self._idle_closed_indices[: max(12, min(24, int(count)))])
-            if not src_indices:
-                return
-            self.index = src_indices[0]
-            self._frame_pos = float(src_indices[0])
-            self.direction = 1
-            n_idle = len(src_indices)
-            silence_48k = np.zeros(int(round(n_idle * 48000.0 / float(max(1, self.fps)))), dtype=np.int16)
-            res = self.render_muxed_frames(silence_48k, n_frames=n_idle, fps=self.fps, offset_frames=0, batch_size=4)
-            frames = res[0] if isinstance(res, tuple) else res
-            if frames:
-                self._idle_closed_frames = list(frames)
-                self._idle_idx = 0
-                self._idle_dir = 1
-                logger.info(
-                    f"[{self.model_name}] Đã dựng sẵn {len(self._idle_closed_frames)} khung idle NGẬM MIỆNG (zeros silence) cho '{self.avatar_id}'."
-                )
-        except Exception as exc:
-            logger.warning(f"[{self.model_name}] Bỏ qua dựng idle ngậm miệng ({exc}) -> dùng khung gốc.")
-        finally:
-            self.index, self._frame_pos, self.direction = saved_idx, saved_pos, saved_dir
-            self._building_idle = False
-
     def next_idle_frame(self) -> np.ndarray:
-        """Trả về khung hình nghỉ ngậm miệng tự nhiên (ưu tiên vòng lặp _idle_closed_frames) lặp ping-pong mượt."""
-        if self._idle_closed_frames:
-            m = len(self._idle_closed_frames)
-            pos = max(0, min(m - 1, self._idle_idx))
-            frame = self._idle_closed_frames[pos].copy()
-            if m > 1:
-                self._idle_idx += self._idle_dir
-                if self._idle_idx >= m - 1:
-                    self._idle_idx = m - 1
-                    self._idle_dir = -1
-                elif self._idle_idx <= 0:
-                    self._idle_idx = 0
-                    self._idle_dir = 1
-            return frame
-        if not self._idle_closed_indices:
-            self._select_natural_closed_idle_frames(count=45)
-        if self._idle_closed_indices:
-            m = len(self._idle_closed_indices)
-            pos = max(0, min(m - 1, self._idle_idx))
-            src_idx = self._idle_closed_indices[pos]
-            frame = self.frames[src_idx].copy()
-            if m > 12:
-                fade_n = 6
-                if pos >= m - fade_n:
-                    w = float(pos - (m - fade_n)) / float(fade_n)
-                    partner = self._idle_closed_indices[max(0, (m - 1) - pos)]
-                    frame = cv2.addWeighted(frame, 1.0 - 0.35 * w, self.frames[partner], 0.35 * w, 0)
-            if m > 1:
-                self._idle_idx += self._idle_dir
-                if self._idle_idx >= m - 1:
-                    self._idle_idx = m - 1
-                    self._idle_dir = -1
-                elif self._idle_idx <= 0:
-                    self._idle_idx = 0
-                    self._idle_dir = 1
-            return frame
-        return self.next_base_frame()[1]
+        """Khung hình lúc nghỉ: ảnh tĩnh gốc, KHÔNG bao giờ chạy model khẩu hình lên âm thanh im lặng."""
+        return self.get_poster_frame()
 
     def warmup(self):
-        """Chạy mồi 1 khung hình giả + chọn/dựng sẵn khung idle ngậm miệng lúc khởi động."""
+        """Chạy mồi 1 khung hình giả và chọn sẵn khung nghỉ ngậm miệng lúc khởi động."""
         try:
             dummy = (np.sin(2.0 * np.pi * 220.0 * np.arange(19200) / 48000.0) * 10000.0).astype(np.int16)
             saved_idx, saved_pos, saved_dir = self.index, self._frame_pos, self.direction
@@ -526,16 +516,10 @@ class BaseAvatar(ABC):
     ) -> np.ndarray | None:
         """Ưu tiên mặt nạ BiSeNet precomputed (<0.2ms/frame CPU); fallback runtime BiSeNet nếu bật; hoặc None -> elip mềm."""
         fh, fw = roi_bgr.shape[:2]
+        # Dùng mặt nạ đã tính sẵn cho đúng khung này
         if self._precomputed_mouth_masks is not None and len(self._precomputed_mouth_masks) > 0:
             pm = self._precomputed_mouth_masks[max(0, min(len(self._precomputed_mouth_masks) - 1, int(idx)))]
             alpha = cv2.resize(pm, (fw, fh), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255.0
-            guard = 5
-            if fh > guard * 2 and fw > guard * 2:
-                ramp = np.linspace(0.0, 1.0, guard, dtype=np.float32)
-                alpha[:guard, :] *= ramp[:, None]
-                alpha[-guard:, :] *= ramp[::-1, None]
-                alpha[:, :guard] *= ramp[None, :]
-                alpha[:, -guard:] *= ramp[None, ::-1]
             return np.clip(alpha, 0.0, 1.0).astype(np.float32)
 
         if not bool((CONFIG.get("avatar", {}) or {}).get("use_mouth_face_parsing", False)):
@@ -581,6 +565,27 @@ class BaseAvatar(ABC):
         except Exception:
             return None
 
+    def get_lip_mask(self, idx: int | None, fh: int, fw: int) -> np.ndarray | None:
+        """Vùng môi + răng của khung GỐC (0..1), dùng để biết phần nào trong mặt nạ là da."""
+        lips = self._precomputed_lip_masks
+        if idx is None or lips is None or not 0 <= int(idx) < len(lips):
+            return None
+        return cv2.resize(lips[int(idx)], (fw, fh), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255.0
+
+    def _original_lip_color(self) -> np.ndarray | None:
+        """Màu môi thật (LAB) lấy ở khung khép miệng của preview.jpg."""
+        if not self._lip_ref_ready:
+            self._lip_ref_ready = True
+            idx = self.poster_index()
+            if self._precomputed_lip_masks is not None and idx < len(self._precomputed_lip_masks):
+                img = self.frames[idx]
+                y1, y2, x1, x2 = self._get_wav2lip_box(idx, img.shape[:2])
+                y1 += int((y2 - y1) * 0.5)
+                lips = self.get_lip_mask(idx, 2 * (y2 - y1), x2 - x1)[-(y2 - y1) :]
+                stats = lip_color_stats(img[y1:y2, x1:x2], lips)
+                self._lip_ref = stats[0] if stats else None
+        return self._lip_ref
+
     def _step_speech_state(self, rms: float, force_lip: bool) -> tuple[bool, float]:
         """
         Điều khiển trạng thái nói/im lặng:
@@ -619,6 +624,7 @@ class BaseAvatar(ABC):
         mouth_ry_ratio: float = 0.145,
         top_cut_ratio: float = 0.55,
         bottom_cut_ratio: float = 0.82,
+        bottom_fade: tuple[float, float] | None = None,
         feather_ratio: float = 0.055,
         unsharp_strength: float = 0.40,
         detail_unsharp: float = 0.0,
@@ -626,13 +632,13 @@ class BaseAvatar(ABC):
         blend_scale: float = 1.0,
     ) -> np.ndarray:
         """
-        Dán ngược vùng miệng/cằm sắc nét lên frame gốc:
-        1. Phóng to bằng cv2.INTER_LANCZOS4 giữ chi tiết răng & viền môi.
-        2. Mặt nạ động bám sát môi + cằm (BiSeNet FaceParsing + GaussianBlur 11-15),
-           giữ nguyên 100% mắt, mũi và hai má gốc.
-        3. Khớp màu da & ánh sáng tự động trong không gian CIE-LAB trên vành da hòa trộn.
-        4. Tăng nét cục bộ riêng ô vùng miệng (detailEnhance nhẹ + Thresholded Y-Unsharp Mask).
-        5. Hòa trộn viền mượt (hoặc tùy chọn Poisson Blending cv2.seamlessClone).
+        Dán vùng miệng do model tạo lên khung gốc:
+        1. Phóng to bằng cv2.INTER_LANCZOS4.
+        2. Mặt nạ: BiSeNet tính sẵn theo từng khung, hoặc elip mềm nếu chưa có.
+        3. Khớp màu CIE-LAB theo vành da quanh miệng (color_strength trong avatar_profiles.json).
+        4. Khử ám tím trong khoang miệng/răng (lỗi đặc trưng của Wav2Lip).
+        5. Trả lại vân da gốc cho phần da nằm trong mặt nạ để không bị mảng mờ.
+        6. Làm nét nhẹ riêng vùng môi/răng rồi hòa trộn, giữ nguyên cằm và hàm gốc.
         """
         y1, y2, x1, x2 = box
         fh, fw = y2 - y1, x2 - x1
@@ -659,17 +665,6 @@ class BaseAvatar(ABC):
         # 2. Tùy chọn GFPGAN riêng vùng miệng (nếu được cài đặt & bật trong config.yaml)
         resized_u8 = enhance_face_roi(resized_u8, mouth_box=(my1, my2, mx1, mx2))
 
-        # 3. Khử ám tím nhẹ CHỈ dành cho Wav2Lip trong khoang miệng tối (không làm xỉn màu son/môi)
-        if suppress_magenta:
-            res_f = resized_u8.astype(np.float32)
-            b, g, r = res_f[:, :, 0], res_f[:, :, 1], res_f[:, :, 2]
-            dark_mouth = np.clip((105.0 - g) / 45.0, 0.0, 1.0)
-            magenta = np.maximum(0.0, np.minimum(b, r) - g)
-            w_mag = np.clip((magenta - 5.0) / 14.0, 0.0, 1.0) * dark_mouth
-            res_f[:, :, 0] = np.clip(b - magenta * (0.85 * w_mag), 0.0, 255.0)
-            res_f[:, :, 2] = np.clip(r - magenta * (0.25 * w_mag), 0.0, 255.0)
-            resized_u8 = np.clip(res_f, 0.0, 255.0).astype(np.uint8)
-
         # 4. Mặt nạ động bám sát môi + cằm dưới (BiSeNet FaceParsing -> GaussianBlur kernel 11-15)
         feather_px = max(4, int(round(min(fh, fw) * feather_ratio)))
         mask_2d = None
@@ -684,7 +679,7 @@ class BaseAvatar(ABC):
 
         if mask_2d is None:
             bot_cut = max(top_cut_ratio + 0.08, min(0.95, float(bottom_cut_ratio)))
-            cache_key = (fh, fw, cx, cy, ax, ay, int(round(fh * top_cut_ratio)), int(round(fh * bot_cut)), feather_px)
+            cache_key = (fh, fw, cx, cy, ax, ay, int(round(fh * top_cut_ratio)), int(round(fh * bot_cut)), feather_px, bottom_fade)
             mask_2d = self._mask_cache.get(cache_key)
             if mask_2d is None:
                 core = np.zeros((fh, fw), dtype=np.uint8)
@@ -693,7 +688,7 @@ class BaseAvatar(ABC):
                     core[:int(round(fh * top_cut_ratio)), :] = 0
                 # Bảo vệ viền cằm gốc (~18-20% đáy bbox), giữ 100% môi trên + răng + môi dưới ở alpha=1.0
                 core[int(round(fh * bot_cut)):, :] = 0
-                k = 9
+                k = int(self.profile["feather_kernel"])
                 mask_2d = cv2.GaussianBlur(core.astype(np.float32) / 255.0, (k, k), 0)
                 mask_2d[core > 127] = 1.0
                 if fh > 10 and fw > 10:
@@ -702,21 +697,71 @@ class BaseAvatar(ABC):
                     mask_2d[-5:, :] *= ramp[::-1, None]
                     mask_2d[:, :5] *= ramp[None, :]
                     mask_2d[:, -5:] *= ramp[None, ::-1]
+                if bottom_fade is not None:
+                    rows = np.arange(fh, dtype=np.float32) / float(fh)
+                    mask_2d *= np.clip((bottom_fade[1] - rows) / max(1e-3, bottom_fade[1] - bottom_fade[0]), 0.0, 1.0)[:, None]
                 mask_2d = np.clip(mask_2d, 0.0, 1.0).astype(np.float32)
                 if len(self._mask_cache) < 64:
                     self._mask_cache[cache_key] = mask_2d
 
-        # 5. Khớp màu da & ánh sáng tự động trong không gian CIE-LAB dựa trên vành da quanh môi
-        ring = (mask_2d > 0.04) & (mask_2d < 0.90)
-        resized_u8 = apply_lab_color_transfer(resized_u8, roi, ring)
+        # Từ đây chỉ xử lý ô nhỏ chứa mặt nạ (chừa lề cho các bộ lọc mờ), không chạy lọc trên cả khuôn mặt hay cả khung
+        lip_mask = self.get_lip_mask(frame_idx, fh, fw)
+        used_r = np.flatnonzero(mask_2d.max(axis=1) > 0.004)
+        used_c = np.flatnonzero(mask_2d.max(axis=0) > 0.004)
+        if used_r.size == 0 or used_c.size == 0:
+            return frame
+        margin = 14
+        r1, r2 = max(0, min(int(used_r[0]) - margin, int(fh * 0.50))), min(fh, int(used_r[-1]) + 1 + margin)
+        c1, c2 = max(0, int(used_c[0]) - margin), min(fw, int(used_c[-1]) + 1 + margin)
+        y1, y2, x1, x2 = y1 + r1, y1 + r2, x1 + c1, x1 + c2
+        roi, resized_u8, mask_2d = roi[r1:r2, c1:c2], resized_u8[r1:r2, c1:c2], mask_2d[r1:r2, c1:c2]
+        my1, my2, mx1, mx2 = my1 - r1, my2 - r1, mx1 - c1, mx2 - c1
+        face_w = fw
 
-        # 6. Làm nét riêng ô vùng miệng (detailEnhance nhẹ + Thresholded Y-Unsharp Mask chống nhiễu hạt)
+        # 5. Khớp màu da & ánh sáng trong không gian CIE-LAB, chỉ lấy mẫu ở má trên và cạnh mũi (0.50 -> 0.60 hộp mặt)
+        rows_abs = (np.arange(r1, r2) / float(fh))[:, None]
+        cols_abs = np.abs(np.arange(c1, c2) / float(fw) - 0.5)[None, :]
+        ring = (rows_abs >= 0.50) & (rows_abs <= 0.60) & (cols_abs <= 0.36) & (cols_abs >= 0.12)
+        mouth_zone = lip_zone = None
+        if lip_mask is not None:
+            lip_mask = lip_mask[r1:r2, c1:c2]
+            lip_c, lip_r = np.flatnonzero(lip_mask.max(axis=0) > 0.3), np.flatnonzero(lip_mask.max(axis=1) > 0.3)
+            if lip_c.size and lip_r.size:
+                mw, mh = int(lip_c[-1] - lip_c[0]), int(lip_r[-1] - lip_r[0])
+                mouth_zone = np.zeros(mask_2d.shape, dtype=np.float32)
+                mouth_zone[int(lip_r[0]) + mh // 5 : int(lip_r[-1]) + mh // 2, int(lip_c[0]) + mw // 8 : int(lip_c[-1]) - mw // 8] = 1.0
+                mouth_zone = cv2.GaussianBlur(mouth_zone, (0, 0), max(1.5, mw / 20.0))
+                # Vùng môi có thể vươn tới khi há miệng: rộng hơn môi gốc, dài thêm xuống dưới
+                lip_zone = np.zeros(mask_2d.shape, dtype=np.float32)
+                center = (int(lip_c[0]) + mw // 2, int(lip_r[0]) + mh // 2 + int(0.03 * fh))
+                cv2.ellipse(lip_zone, center, (int(mw * 0.62), int(max(mh * 0.75, fh * 0.12))), 0, 0, 360, 1.0, -1)
+                lip_zone = cv2.GaussianBlur(np.maximum(lip_zone, lip_mask), (0, 0), max(1.5, mw / 25.0))
+        resized_u8 = apply_lab_color_transfer(resized_u8, roi, ring, color_strength=float(self.profile["color_strength"]))
+        if lip_mask is not None:
+            resized_u8 = match_local_skin(resized_u8, roi, lip_mask, scale=face_w / float(max(1, self.img_size)))
+        if suppress_magenta:
+            resized_u8 = suppress_mouth_purple(resized_u8, ring, mouth_zone)
+            ref_lip = self._original_lip_color() if mouth_zone is not None else None
+            stats = lip_color_stats(resized_u8, lip_zone) if ref_lip is not None else None
+            if stats is not None:
+                # Kéo màu môi của model về màu môi thật, làm mượt theo thời gian để không nhấp nháy
+                want = np.clip(ref_lip - stats[0], -30.0, 30.0) * np.array([0.5, 0.7, 0.7], np.float32)
+                self._lip_delta = want if self._lip_delta is None else 0.85 * self._lip_delta + 0.15 * want
+                resized_u8 = shift_lip_color(resized_u8, lip_zone, self._lip_delta, stats[1])
+        if lip_zone is not None and self.profile["mask_preset"] == "natural_jaw":
+            mask_2d = mask_2d * face_only_weight(roi, resized_u8, ring, lip_zone)
+
+        if lip_mask is not None:
+            resized_u8 = restore_skin_texture(resized_u8, roi, lip_mask, scale=face_w / float(max(1, self.img_size)))
+
+        # 6. Làm nét riêng vùng miệng; bán kính theo hệ số phóng to vì ảnh 96px phóng 3 lần bị mờ ở bán kính lớn hơn 1px
         sharp = enhance_mouth_roi_cv(
             resized_u8,
             mouth_box=(my1, my2, mx1, mx2),
-            strength=max(0.35, float(unsharp_strength) + float(detail_unsharp)),
-            threshold=4.0,
-            detail_weight=0.18,
+            strength=float(unsharp_strength) + float(detail_unsharp),
+            threshold=1.5,
+            detail_weight=0.0,
+            sigma=float(np.clip(1.0 * face_w / float(max(1, self.img_size)), 1.0, 4.0)),
         )
 
         # 7. Hòa trộn vùng miệng: mặc định outer-only Gaussian feather; tùy chọn Poisson Blending (cv2.seamlessClone)

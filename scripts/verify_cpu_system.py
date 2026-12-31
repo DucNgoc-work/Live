@@ -2,7 +2,7 @@
 Kiểm tra tổng thể hệ thống trọng số chạy CPU (cổng 8030, tạm bỏ GPU/MuseTalk):
 1. Kiểm tra strict=True trên CPU cho Wav2Lip, Ultralight (nếu có), SCRFD ONNX và viXTTS.
 2. Kiểm tra khóa cache make_chunk_id phân biệt rõ theo weight_name + model_name.
-3. Kiểm tra đủ 7 nhân vật: ref_voice.wav (24kHz, mono, 16-bit PCM), source.mp4 (25/1 CFR), frames, face_imgs, coords, idle_indices.
+3. Kiểm tra đủ 7 nhân vật: ref.wav (24kHz, mono, 16-bit PCM), source.mp4 (25/1 CFR), frames, face_imgs, coords, idle_indices.
 """
 from __future__ import annotations
 
@@ -107,10 +107,10 @@ def main():
     assert vx["status"] == "ready"
 
     print("\n=== 2. CACHE KEY WEIGHT DIFFERENTIATION ===")
-    c1 = make_chunk_id("minhthu", "wav2lip", "xin chao", "ref_voice.wav", weight_name="wav2lip.pth@aaaa1111")
-    c2 = make_chunk_id("minhthu", "wav2lip_gan", "xin chao", "ref_voice.wav", weight_name="wav2lip_gan.pth@bbbb2222")
-    c3 = make_chunk_id("minhthu", "ultralight", "xin chao", "ref_voice.wav", weight_name="ultralight.pth@cccc3333")
-    c4 = make_chunk_id("minhthu", "wav2lip", "xin chao", "ref_voice.wav", weight_name="wav2lip.pth@dddd4444")
+    c1 = make_chunk_id("minhthu", "wav2lip", "xin chao", "ref.wav", weight_name="wav2lip.pth@aaaa1111")
+    c2 = make_chunk_id("minhthu", "wav2lip_gan", "xin chao", "ref.wav", weight_name="wav2lip_gan.pth@bbbb2222")
+    c3 = make_chunk_id("minhthu", "ultralight", "xin chao", "ref.wav", weight_name="ultralight.pth@cccc3333")
+    c4 = make_chunk_id("minhthu", "wav2lip", "xin chao", "ref.wav", weight_name="wav2lip.pth@dddd4444")
     print(f"  w2l={c1} | gan={c2} | ul={c3} | w2l_new_sha={c4}")
     assert len({c1, c2, c3, c4}) == 4, "Cache keys collided!"
 
@@ -119,7 +119,7 @@ def main():
     all_ok = True
     for aid in expected:
         d = ROOT / "data" / "avatars" / aid
-        wav = check_wav(d / "ref_voice.wav")
+        wav = check_wav(d / "ref.wav")
         mp4 = check_mp4_fps(d / "source.mp4")
         frames_n = len(list((d / "frames").glob("*.jpg"))) + len(list((d / "frames").glob("*.png"))) if (d / "frames").is_dir() else 0
         faces_n = len(list((d / "face_imgs").glob("*.jpg"))) + len(list((d / "face_imgs").glob("*.png"))) if (d / "face_imgs").is_dir() else 0

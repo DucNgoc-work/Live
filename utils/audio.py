@@ -64,12 +64,28 @@ def _resample_int16(samples: np.ndarray, src_rate: int, dst_rate: int) -> np.nda
     return np.clip(out, -32768.0, 32767.0).astype(np.int16)
 
 
+def to_float16k(pcm: np.ndarray, sample_rate: int) -> np.ndarray:
+    """PCM int16 (hoặc float) ở sample_rate bất kỳ -> float32 mono 16 kHz trong [-1, 1], dùng cho mel/HuBERT."""
+    raw = np.asarray(pcm).reshape(-1)
+    wav = raw.astype(np.float32)
+    if np.issubdtype(raw.dtype, np.integer) or (wav.size and float(np.max(np.abs(wav))) > 1.5):
+        wav = wav / 32768.0
+    if wav.size and int(sample_rate) != 16000:
+        from math import gcd
+
+        from scipy.signal import resample_poly
+
+        g = gcd(16000, int(sample_rate))
+        wav = resample_poly(wav, 16000 // g, int(sample_rate) // g).astype(np.float32, copy=False)
+    return np.clip(wav, -1.0, 1.0)
+
+
 def trim_edge_silence(
     pcm: np.ndarray,
     sample_rate: int = 48000,
     threshold: int = 180,
-    keep_lead_ms: int = 20,
-    keep_tail_ms: int = 60,
+    keep_lead_ms: int = 60,
+    keep_tail_ms: int = 120,
 ) -> np.ndarray:
     """
     Cắt khoảng lặng chết ở đầu/cuối luồng MP3 từ Edge TTS (encoder delay ~30-80ms đầu

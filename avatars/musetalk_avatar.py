@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import cv2
 import numpy as np
@@ -18,6 +20,7 @@ class MuseTalkAvatar(BaseAvatar):
         mt_cfg = (CONFIG.get("avatar", {}) or {}).get("musetalk", {}) or {}
         self.audio_padding_left = max(0, int(mt_cfg.get("audio_padding_length_left", 2)))
         self.audio_padding_right = max(0, int(mt_cfg.get("audio_padding_length_right", 2)))
+        self.extra_margin = max(0, int(mt_cfg.get("extra_margin", 10)))
         self.batch_size = max(1, int(mt_cfg.get("batch_size", 4)))
         self.use_fp16 = (self.device == "cuda") and bool(mt_cfg.get("use_fp16", True))
         self.dtype = torch.float16 if self.use_fp16 else torch.float32
@@ -38,7 +41,10 @@ class MuseTalkAvatar(BaseAvatar):
         self._prev_pred: np.ndarray | None = None
         self._latent_cache: dict[int, torch.Tensor] = {}
         self._parsing_mask_cache: dict[int, np.ndarray] = {}
+        self._mask_dir = ""
+        self._cache_limit = 400
         self.load_model()
+        self._load_prepared()
 
     def load_model(self):
         unet_candidates = [
@@ -72,7 +78,7 @@ class MuseTalkAvatar(BaseAvatar):
         if not whisper_ok:
             missing.append(whisper_dir)
         if missing:
-            logger.warning(f"MuseTalk thiếu trọng số: {missing} -> dùng chế độ đồng bộ miệng dự phòng.")
+            logger.warning(f"MuseTalk thiếu trọng số: {missing}")
             return
 
         try:
@@ -113,20 +119,53 @@ class MuseTalkAvatar(BaseAvatar):
                 f"trên {self.device.upper()}"
             )
         except Exception as exc:
-            logger.error(f"Lỗi nạp MuseTalk ({exc}) -> dùng chế độ đồng bộ miệng dự phòng.")
+            logger.error(f"Lỗi nạp MuseTalk ({exc})")
             self.vae = self.unet = self.pe = self.whisper = None
+
+    def prepared_signature(self) -> str:
+        """Đổi tọa độ, lề cằm, kiểu mặt nạ hay số khung thì dữ liệu trong musetalk/ hết hiệu lực."""
+        raw = json.dumps([self.coords, self.extra_margin, self.parsing_mode, len(self.frames)], separators=(",", ":"))
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+    def _load_prepared(self) -> None:
+        """Dùng latents.pt và mask/ do musetalk/genavatar.py dựng sẵn; thiếu hoặc cũ thì tính dần lúc chạy."""
+        folder = os.path.join(self.avatar_dir, "musetalk")
+        meta_path = os.path.join(folder, "meta.json")
+        if self.vae is None or not os.path.isfile(meta_path):
+            return
+        try:
+            with open(meta_path, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            if meta.get("signature") != self.prepared_signature():
+                logger.warning(f"Dữ liệu MuseTalk của '{self.avatar_id}' đã cũ, chạy lại scripts/prepare_all_7_musetalk_gpu.py")
+                return
+            latents = torch.load(os.path.join(folder, "latents.pt"), map_location="cpu", weights_only=True)
+            self._latent_cache = {i: latents[i : i + 1].to(self.device, self.dtype) for i in range(latents.shape[0])}
+            if meta.get("masks"):
+                self._mask_dir = os.path.join(folder, "mask")
+            logger.info(f"MuseTalk dùng {latents.shape[0]} latent dựng sẵn của '{self.avatar_id}'")
+        except Exception as exc:
+            self._latent_cache = {}
+            logger.warning(f"Không đọc được dữ liệu MuseTalk dựng sẵn ({exc}), sẽ tính lúc chạy.")
 
     def _get_face_parsing_mask(self, idx: int, roi_bgr: np.ndarray) -> np.ndarray | None:
         """
         Tạo mặt nạ bám sát vùng hàm/cằm/môi bằng FaceParsing (cache theo idx -> tốn 0ms sau vòng lặp đầu)
         và chỉ feather phần viền ngoài (outer-only cosine feather) để vùng môi/răng luôn 100% sắc nét.
         """
-        if self.face_parser is None:
-            return None
         cached = self._parsing_mask_cache.get(idx)
         fh, fw = roi_bgr.shape[:2]
         if cached is not None and cached.shape[:2] == (fh, fw):
             return cached
+        if self._mask_dir:
+            ready = cv2.imread(os.path.join(self._mask_dir, f"{idx:05d}.png"), cv2.IMREAD_GRAYSCALE)
+            if ready is not None and ready.shape[:2] == (fh, fw):
+                mask_f32 = ready.astype(np.float32) / 255.0
+                if len(self._parsing_mask_cache) < self._cache_limit:
+                    self._parsing_mask_cache[idx] = mask_f32
+                return mask_f32
+        if self.face_parser is None:
+            return None
         try:
             pil_rgb = Image.fromarray(cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2RGB))
             seg_pil = self.face_parser(pil_rgb, mode=self.parsing_mode)
@@ -148,11 +187,17 @@ class MuseTalkAvatar(BaseAvatar):
             )
             feather_px = max(5, int(round(min(fh, fw) * 0.065)))
             mask_f32 = build_outer_feather_mask(seg_u8, feather_px=feather_px, edge_guard_px=4)
-            if len(self._parsing_mask_cache) < 400:
+            if len(self._parsing_mask_cache) < self._cache_limit:
                 self._parsing_mask_cache[idx] = mask_f32
             return mask_f32
         except Exception:
             return None
+
+    def _get_musetalk_box(self, idx: int, frame_shape: tuple[int, int]) -> tuple[int, int, int, int]:
+        """coords_musetalk.json + extra_margin dưới cằm (chuẩn v1.5); chưa có thì dùng khung cả mặt + 8% đáy."""
+        if os.path.basename(self.coords_file) == "coords_musetalk.json":
+            return self.get_face_yxyx(idx, frame_shape, pads=(0, self.extra_margin, 0, 0))
+        return self.get_face_yxyx(idx, frame_shape, add_default_bottom_pad=True)
 
     def _get_cached_latent(self, idx: int, frame: np.ndarray, box: tuple[int, int, int, int]) -> torch.Tensor:
         input_latent = self._latent_cache.get(idx)
@@ -160,7 +205,7 @@ class MuseTalkAvatar(BaseAvatar):
             y1, y2, x1, x2 = box
             face_bgr = cv2.resize(frame[y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_LANCZOS4)
             input_latent = self.vae.get_latents_for_unet(face_bgr).to(device=self.device, dtype=self.dtype)
-            if len(self._latent_cache) < 400:
+            if len(self._latent_cache) < self._cache_limit:
                 self._latent_cache[idx] = input_latent
         return input_latent
 
@@ -202,7 +247,7 @@ class MuseTalkAvatar(BaseAvatar):
                 idx, frame = self.next_base_frame()
                 rms = self.update_audio_48k(w)
                 alpha = self._step_speech_alpha(rms, rms >= self.silence_rms_threshold)
-                box = self.get_face_yxyx(idx, frame.shape[:2], add_default_bottom_pad=True)
+                box = self._get_musetalk_box(idx, frame.shape[:2])
                 aud_chunk = self._extract_whisper_chunk(self.audio_16k) if alpha > 0.01 else None
                 if aud_chunk is None:
                     meta_list.append((idx, frame, box, 0.0, False))
@@ -257,7 +302,7 @@ class MuseTalkAvatar(BaseAvatar):
         rms = self.update_audio_48k(audio_chunk)
 
         if self.unet is None or self.vae is None or self.whisper is None:
-            return self._audio_reactive_mouth(frame, idx, rms)
+            return frame
 
         speaking, alpha = self._step_speech_state(rms, force_lip)
         if alpha <= 0.01:
@@ -265,7 +310,7 @@ class MuseTalkAvatar(BaseAvatar):
             return frame
 
         try:
-            box = self.get_face_yxyx(idx, frame.shape[:2], add_default_bottom_pad=True)
+            box = self._get_musetalk_box(idx, frame.shape[:2])
             y1, y2, x1, x2 = box
 
             if not speaking and self._last_fade_pred is not None:
@@ -312,5 +357,5 @@ class MuseTalkAvatar(BaseAvatar):
         except Exception as exc:
             if not self._err_logged:
                 self._err_logged = True
-                logger.warning(f"Lỗi suy luận MuseTalk -> fallback: {exc}")
-            return self._audio_reactive_mouth(frame, idx, rms)
+                logger.warning(f"Lỗi suy luận MuseTalk, giữ khung gốc: {exc}")
+            return frame

@@ -1,7 +1,7 @@
 """
 Script bóc tách hàng loạt (Batch Processing) cho TẤT CẢ nhân vật trong data/avatars/:
   1. Bóc tách khung hình chuẩn 25 FPS + landmark miệng-cằm chuẩn Ultralight (frames/, face_imgs/, coords.json, coords.pkl).
-  2. Dùng FFmpeg tách đoạn giọng thật sạch 5-9.5s (mono, 24kHz PCM WAV, lọc tạp âm & chuẩn hóa âm lượng) -> ref_voice.wav + ref_text.txt.
+  2. Dùng FFmpeg tách đoạn giọng thật sạch 5-9.5s (mono, 24kHz PCM WAV, lọc tạp âm & chuẩn hóa âm lượng) -> ref.wav + ref_text.txt.
   3. Cập nhật tự động database (data/admin.db -> model='ultralight', img_size=168) và data/avatar_voices.json để Web UI & Backend tự động gắn đúng giọng thật + khẩu hình cho từng nhân vật.
 
 Cách chạy trên Windows (PowerShell):
@@ -241,12 +241,12 @@ def _update_avatar_voices_json(voices_map: dict, avatar_id: str, ref_wav_rel: st
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Bóc tách hàng loạt dữ liệu Ultralight (25fps + landmark) và giọng thật (ref_voice.wav) cho toàn bộ nhân vật"
+        description="Bóc tách hàng loạt dữ liệu Ultralight (25fps + landmark) và giọng thật (ref.wav) cho toàn bộ nhân vật"
     )
     parser.add_argument("--avatars", nargs="*", default=None, help="Danh sách Avatar ID cụ thể (bỏ trống = xử lý TẤT CẢ)")
     parser.add_argument("--fps", type=int, default=25, help="FPS chuẩn hóa cho khung hình (mặc định 25)")
     parser.add_argument("--img_size", type=int, default=168, help="Kích thước crop khuôn mặt Ultralight (mặc định 168)")
-    parser.add_argument("--sample_rate", type=int, default=24000, help="Tần số mẫu file ref_voice.wav (16000 hoặc 24000)")
+    parser.add_argument("--sample_rate", type=int, default=24000, help="Tần số mẫu file ref.wav (16000 hoặc 24000)")
     parser.add_argument("--voice_sec", type=float, default=9.5, help="Độ dài tối đa đoạn giọng mẫu (5-10 giây)")
     parser.add_argument("--skip_frames", action="store_true", help="Bỏ qua bước tách khung hình/landmark, chỉ tách giọng")
     parser.add_argument("--skip_voice", action="store_true", help="Bỏ qua bước tách giọng, chỉ bóc tách Ultralight")
@@ -307,7 +307,7 @@ def main():
                 name=aid,
                 model="ultralight",
                 img_size=int(args.img_size),
-                description=f"Ultralight {args.fps}fps + Giọng thật ref_voice.wav",
+                description=f"Ultralight {args.fps}fps + Giọng thật ref.wav",
             )
         else:
             n_frames = len(list((avatar_dir / "frames").glob("*.jpg")))
@@ -317,7 +317,7 @@ def main():
                     name=aid,
                     model="ultralight",
                     img_size=int(args.img_size),
-                    description=f"Ultralight {args.fps}fps + Giọng thật ref_voice.wav",
+                    description=f"Ultralight {args.fps}fps + Giọng thật ref.wav",
                 )
 
         n_idle = _build_idle_indices(avatar_dir, count=45)
@@ -327,7 +327,7 @@ def main():
         has_own_ckpt = (avatar_dir / "ultralight.pth").is_file()
 
         voice_status = "skipped"
-        ref_wav_path = avatar_dir / "ref_voice.wav"
+        ref_wav_path = avatar_dir / "ref.wav"
         ok_existing, existing_info = _validate_ref_voice(ref_wav_path)
         if not args.skip_voice:
             if ok_existing:
@@ -348,7 +348,7 @@ def main():
         _update_avatar_voices_json(
             voices_map,
             aid,
-            f"data/avatars/{aid}/ref_voice.wav",
+            f"data/avatars/{aid}/ref.wav",
             f"data/avatars/{aid}/ref_text.txt",
         )
         rfps_final, _, _ = _probe_video_fps(video_path)

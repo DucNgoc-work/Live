@@ -98,7 +98,7 @@ def main():
                     pass
 
     print("=== NẠP viXTTS IN-PROCESS (CPU) ===")
-    ensure_loaded("models/vixtts", str(ROOT / "data" / "avatars" / "minhthu" / "ref_voice.wav"))
+    ensure_loaded("models/vixtts", str(ROOT / "data" / "avatars" / "minhthu" / "ref.wav"))
 
     grid_rows = []
     print("\n=== BENCHMARK ĐỦ 7 NHÂN VẬT ===")
@@ -108,11 +108,11 @@ def main():
 
     for aid in ALL_AVATARS:
         d = ROOT / "data" / "avatars" / aid
-        ref_path = d / "ref_voice.wav"
+        ref_path = d / "ref.wav"
         ref_ok, _ = _wav_ok(ref_path)
         note_parts = []
         if not ref_ok:
-            ref_path = ROOT / "data" / "avatars" / "minhthu" / "ref_voice.wav"
+            ref_path = ROOT / "data" / "avatars" / "minhthu" / "ref.wav"
             note_parts.append("fallback_ref")
 
         fi_dir = d / "full_imgs"

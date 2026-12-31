@@ -142,7 +142,7 @@ def check_checkpoint_arch():
 def main():
     check_checkpoint_arch()
     print("\n=== 2. NẠP viXTTS IN-PROCESS (CPU) ===")
-    ensure_loaded("models/vixtts", str(ROOT / "data" / "avatars" / "minhthu" / "ref_voice.wav"))
+    ensure_loaded("models/vixtts", str(ROOT / "data" / "avatars" / "minhthu" / "ref.wav"))
 
     all_grid_rows = []
     diag_stats = {}
@@ -150,7 +150,7 @@ def main():
 
     for aid in TEST_AVATARS:
         print(f"\n=== TEST AVATAR: {aid} ===")
-        ref_wav = str(ROOT / "data" / "avatars" / aid / "ref_voice.wav")
+        ref_wav = str(ROOT / "data" / "avatars" / aid / "ref.wav")
         t_tts0 = time.perf_counter()
         wav_bytes = synthesize_wav_bytes(TEST_TEXT, ref_wav, "vi")
         tts_s = time.perf_counter() - t_tts0
@@ -258,7 +258,7 @@ def main():
             arr = np.asarray(coords, dtype=np.float32)
             avg_bbox = f"{arr[:,2].mean():.0f}x{arr[:,3].mean():.0f}"
         rebuilt = (d / "coords.json.bak").is_file()
-        ref_ok, ref_dur, _ = _wav_ok_info(d / "ref_voice.wav")
+        ref_ok, ref_dur, _ = _wav_ok_info(d / "ref.wav")
         ds = diag_stats.get(aid)
         ws = f"{ds['wav_s']:.2f}s" if ds else f"{ref_dur:.2f}s(ref)"
         ms = f"{ds['mp4_s']:.2f}s" if ds else "-"

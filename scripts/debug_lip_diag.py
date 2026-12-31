@@ -40,7 +40,6 @@ from avatars.wav2lip import audio as w2l_audio
 from avatars.wav2lip_avatar import Wav2LipAvatar
 from config import get_audio_lip_offset_frames
 from server.muxed_renderer import _resize_frame_keep_hd
-from server.routes import _build_idle_closed_mp4_sync
 from tts.local_vixtts import ensure_loaded, synthesize_wav_bytes
 from utils.audio import decode_bytes_to_pcm16
 
@@ -49,7 +48,7 @@ OUT_DIR = ROOT / "debug_lip"
 OUT_WAV = OUT_DIR / "test_raw.wav"
 OUT_MP4 = OUT_DIR / "test_sync.mp4"
 OUT_CMP = OUT_DIR / "mouth_compare.jpg"
-REF_WAV = str((ROOT / "data" / "avatars" / "minhthu" / "ref_voice.wav").resolve())
+REF_WAV = str((ROOT / "data" / "avatars" / "minhthu" / "ref.wav").resolve())
 
 
 def _measure_trailing_silence_s(wav_f32: np.ndarray, sr: int = 24000, thresh: float = 0.018) -> tuple[float, float, float]:
@@ -191,11 +190,6 @@ def main():
         f"blended: mean={avg_blend_d:.2f} max={max_blend_d:.2f} | ratio={avg_blend_d / max(1e-6, avg_raw_d):.2f}"
     )
 
-    # 6) Pre-generate idle_closed.mp4 for minhthu
-    t_idle = time.perf_counter()
-    idle_mp4 = _build_idle_closed_mp4_sync("minhthu")
-    print(f"[IDLE] Generated {idle_mp4} ({os.path.getsize(idle_mp4) // 1024} KB) in {time.perf_counter()-t_idle:.2f}s")
-
     print("\n=== BẢNG LOG [SYNC] CHẨN ĐOÁN ===")
     print(
         f"trimmed_wav_s={trimmed_wav_s:.3f}s | mel_frames={mel_frames} | video_frames={vid_frames} | "
@@ -203,7 +197,7 @@ def main():
         f"audio_lip_offset={offset_f:+d} | audio_rms={audio_rms:.4f} | render_time_s={dt_ren:.2f}s | "
         f"r_fps={v_s.get('r_frame_rate')} avg_fps={v_s.get('avg_frame_rate')} a_dur={a_s.get('duration')}"
     )
-    print(f"FILES:\n  {OUT_WAV}\n  {OUT_MP4}\n  {OUT_CMP}\n  {idle_mp4}")
+    print(f"FILES:\n  {OUT_WAV}\n  {OUT_MP4}\n  {OUT_CMP}")
     print("DEBUG_LIP_DIAG_DONE")
 
 

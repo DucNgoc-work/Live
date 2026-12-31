@@ -136,7 +136,7 @@ def generate_avatar(
     Tạo dữ liệu avatar cho mô hình Ultralight chuẩn 25 FPS từ video nguồn:
     - frames/*.jpg (khung hình gốc chuẩn hóa đúng 25fps)
     - face_imgs/*.jpg (khung mặt cắt vuông 1:1 theo landmark chuẩn Ultralight, mặc định 168x168)
-    - coords.json (tọa độ [x, y, w, h] cho BaseAvatar/UltralightAvatar)
+    - coords_ultralight.json (khung vuông mũi-cằm [x, y, w, h])
     - coords.pkl (tọa độ (xmin, ymin, xmax, ymax) tương thích chuẩn Ultralight)
     - ultralight.pth (nếu cung cấp đường dẫn checkpoint)
 
@@ -162,7 +162,8 @@ def generate_avatar(
 
     frames_dir = os.path.join(avatar_dir, "frames")
     face_imgs_dir = os.path.join(avatar_dir, "face_imgs")
-    coords_json_path = os.path.join(avatar_dir, "coords.json")
+    coords_json_path = os.path.join(avatar_dir, "coords_ultralight.json")
+    legacy_full_json = os.path.join(avatar_dir, "coords.json")
     coords_pkl_path = os.path.join(avatar_dir, "coords.pkl")
 
     old_frames = os.path.join(avatar_dir, f".frames_previous_{token}")
@@ -257,7 +258,7 @@ def generate_avatar(
             coords_xyxy.append((x, y, x + w, y + h))
 
         with open(temp_coords_json, "w", encoding="utf-8") as f:
-            json.dump(full_boxes_xywh, f)
+            json.dump(ul_boxes_xywh, f)
 
         with open(temp_coords_pkl, "wb") as f:
             pickle.dump(coords_xyxy, f)
@@ -296,6 +297,11 @@ def generate_avatar(
                 shutil.rmtree(backup_path, ignore_errors=True)
             elif not is_dir and os.path.isfile(backup_path):
                 os.remove(backup_path)
+
+        # Khung cả mặt chỉ ghi khi nhân vật chưa có tọa độ Wav2Lip, không đè lên bản S3FD đã dựng
+        if not os.path.isfile(legacy_full_json) and not os.path.isfile(os.path.join(avatar_dir, "coords_wav2lip.json")):
+            with open(legacy_full_json, "w", encoding="utf-8") as f:
+                json.dump(full_boxes_xywh, f)
 
         if checkpoint and os.path.isfile(checkpoint):
             pth_path = os.path.join(avatar_dir, "ultralight.pth")

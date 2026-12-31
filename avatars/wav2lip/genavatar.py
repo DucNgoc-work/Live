@@ -1,31 +1,66 @@
 import argparse
 import json
 import os
-import pickle
 import shutil
 import uuid
 
 import cv2
 import numpy as np
 
+from utils.device import has_cuda
+
+
+def _ema_two_way(arr: np.ndarray, alpha: float = 0.5) -> np.ndarray:
+    """EMA chạy xuôi rồi chạy ngược: mượt như EMA nhưng KHÔNG làm khung trễ pha so với mặt."""
+    fwd = np.asarray(arr, dtype=np.float32).copy()
+    for i in range(1, len(fwd)):
+        fwd[i] = alpha * fwd[i] + (1.0 - alpha) * fwd[i - 1]
+    for i in range(len(fwd) - 2, -1, -1):
+        fwd[i] = alpha * fwd[i] + (1.0 - alpha) * fwd[i + 1]
+    return fwd
+
 
 def _smooth_coords(coords: list[list[int]], window: int = 9) -> list[list[int]]:
-    """Lọc mượt tọa độ khung mặt theo trục thời gian để khẩu hình và cằm không bị rung/nhảy."""
+    """Lọc trung vị 5 khung (bỏ khung nhận sai) rồi EMA hai chiều để khung mặt không rung và không trễ."""
     n = len(coords)
     if n < 3:
         return coords
     arr = np.asarray(coords, dtype=np.float32)
-    half = max(1, window // 2)
-    # Trọng số Gaussian nhẹ giúp giữ sát chuyển động đầu mà triệt tiêu nhiễu rung
-    xs = np.arange(-half, half + 1, dtype=np.float32)
-    weights = np.exp(-0.5 * (xs / max(1.0, half * 0.6)) ** 2)
-    weights /= weights.sum()
-
+    half = 2 if window >= 5 else 1
     padded = np.pad(arr, ((half, half), (0, 0)), mode="edge")
-    out = np.zeros_like(arr)
-    for i in range(n):
-        out[i] = (padded[i : i + 2 * half + 1] * weights[:, None]).sum(axis=0)
-    return [[int(round(v)) for v in row] for row in out]
+    med = np.stack([np.median(padded[i : i + 2 * half + 1], axis=0) for i in range(n)])
+    return [[int(round(float(v))) for v in row] for row in _ema_two_way(med, alpha=0.5)]
+
+
+def compute_face_rolls(frame_paths: list[str], stride: int = 1) -> list[float]:
+    """
+    Góc nghiêng đầu (độ) của từng khung, đo từ 2 mắt bằng models/scrfd_2.5g_kps.onnx.
+    Wav2Lip chỉ đoán tốt khi mặt đứng thẳng nên lúc suy luận mặt sẽ được xoay thẳng theo góc này.
+    """
+    model_path = os.path.join("models", "scrfd_2.5g_kps.onnx")
+    if not frame_paths or not os.path.isfile(model_path):
+        return []
+    from avatars.ultralight.face_detect_utils.detect_face import SCRFD
+
+    det = SCRFD(model_path, confThreshold=0.1, nmsThreshold=0.5)
+    keys, vals = [], []
+    for i in range(0, len(frame_paths), max(1, stride)):
+        img = cv2.imread(frame_paths[i])
+        if img is None:
+            continue
+        _boxes, idxs, kps = det.detect(img)
+        idxs = np.asarray(idxs).reshape(-1)
+        if idxs.size == 0:
+            continue
+        eye_l, eye_r = kps[int(idxs[0])][0], kps[int(idxs[0])][1]
+        ang = float(np.degrees(np.arctan2(eye_r[1] - eye_l[1], eye_r[0] - eye_l[0])))
+        if abs(ang) <= 45.0:
+            keys.append(i)
+            vals.append(ang)
+    if not keys:
+        return []
+    full = np.interp(np.arange(len(frame_paths)), keys, vals).astype(np.float32)
+    return [round(float(v), 2) for v in _ema_two_way(full[:, None], alpha=0.5)[:, 0]]
 
 
 def _try_load_s3fd():
@@ -37,7 +72,7 @@ def _try_load_s3fd():
         import torch
         from avatars.wav2lip.face_detection.detection.sfd.net_s3fd import s3fd
 
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        device = "cuda" if has_cuda() else "cpu"
         net = s3fd()
         net.load_state_dict(torch.load(s3fd_path, map_location=device, weights_only=False))
         net.to(device).eval()
@@ -95,7 +130,7 @@ def _interpolate_keyframe_boxes(total: int, key_boxes: dict[int, list[int]], fal
 
 
 def compute_smooth_coords_for_frames(frame_paths: list[str], s3fd_pack=None, stride: int = 2) -> list[list[int]]:
-    """Tính coords.json mượt chuẩn S3FD (tự nội suy & lọc Gaussian 9 khung, fallback Haar nếu thiếu S3FD)."""
+    """Tính coords.json mượt chuẩn S3FD (tự nội suy, lọc trung vị + EMA hai chiều, fallback Haar nếu thiếu S3FD)."""
     if not frame_paths:
         return []
     first = cv2.imread(frame_paths[0])
@@ -191,7 +226,7 @@ def generate_avatar(video_path: str, avatar_id: str = "mai", target_fps: int = 2
     Tạo dữ liệu avatar từ video chuẩn 25 FPS:
     - frames/*.jpg (chuẩn hóa đúng 25fps, JPEG chất lượng 95)
     - coords.json (chuẩn S3FD + lọc mượt chống rung cằm/môi)
-    - coords.pkl (tọa độ (x1, y1, x2, y2) tương thích mở rộng)
+    - coords_wav2lip.json (cùng nội dung, tệp riêng của Wav2Lip; coords.json giữ cho công cụ cũ)
 
     Dữ liệu cũ chỉ được thay thế sau khi xử lý video thành công.
     """
@@ -213,20 +248,20 @@ def generate_avatar(video_path: str, avatar_id: str = "mai", target_fps: int = 2
     token = uuid.uuid4().hex
     temp_frames = os.path.join(avatar_dir, f".frames_build_{token}")
     temp_coords = os.path.join(avatar_dir, f".coords_build_{token}.json")
-    temp_coords_pkl = os.path.join(avatar_dir, f".coords_build_{token}.pkl")
+    temp_coords_w2l = os.path.join(avatar_dir, f".coords_build_{token}.w2l")
 
     frames_dir = os.path.join(avatar_dir, "frames")
     coords_path = os.path.join(avatar_dir, "coords.json")
-    coords_pkl_path = os.path.join(avatar_dir, "coords.pkl")
+    coords_w2l_path = os.path.join(avatar_dir, "coords_wav2lip.json")
 
     old_frames = os.path.join(avatar_dir, f".frames_previous_{token}")
     old_coords = os.path.join(avatar_dir, f".coords_previous_{token}")
-    old_coords_pkl = os.path.join(avatar_dir, f".coords_previous_{token}.pkl")
+    old_coords_w2l = os.path.join(avatar_dir, f".coords_previous_{token}.w2l")
 
     cap = None
     frames_backed_up = False
     coords_backed_up = False
-    coords_pkl_backed_up = False
+    coords_w2l_backed_up = False
     new_frames_installed = False
     new_coords_installed = False
 
@@ -245,13 +280,13 @@ def generate_avatar(video_path: str, avatar_id: str = "mai", target_fps: int = 2
         if idx == 0:
             raise ValueError("Video không có khung hình hợp lệ.")
 
-        coords = compute_smooth_coords_for_frames(frame_paths, stride=5)
-        coords_xyxy = [(int(x), int(y), int(x + w), int(y + h)) for (x, y, w, h) in coords]
+        coords = compute_smooth_coords_for_frames(frame_paths, stride=2)
+        rolls = compute_face_rolls(frame_paths)
 
         with open(temp_coords, "w", encoding="utf-8") as f:
             json.dump(coords, f)
-        with open(temp_coords_pkl, "wb") as f:
-            pickle.dump(coords_xyxy, f)
+        with open(temp_coords_w2l, "w", encoding="utf-8") as f:
+            json.dump(coords, f)
 
         if os.path.isdir(frames_dir):
             os.replace(frames_dir, old_frames)
@@ -261,16 +296,16 @@ def generate_avatar(video_path: str, avatar_id: str = "mai", target_fps: int = 2
             os.replace(coords_path, old_coords)
             coords_backed_up = True
 
-        if os.path.isfile(coords_pkl_path):
-            os.replace(coords_pkl_path, old_coords_pkl)
-            coords_pkl_backed_up = True
+        if os.path.isfile(coords_w2l_path):
+            os.replace(coords_w2l_path, old_coords_w2l)
+            coords_w2l_backed_up = True
 
         try:
             os.replace(temp_frames, frames_dir)
             new_frames_installed = True
             os.replace(temp_coords, coords_path)
             new_coords_installed = True
-            os.replace(temp_coords_pkl, coords_pkl_path)
+            os.replace(temp_coords_w2l, coords_w2l_path)
         except Exception:
             if new_frames_installed and os.path.isdir(frames_dir):
                 shutil.rmtree(frames_dir)
@@ -280,16 +315,34 @@ def generate_avatar(video_path: str, avatar_id: str = "mai", target_fps: int = 2
                 os.remove(coords_path)
             if coords_backed_up and os.path.isfile(old_coords):
                 os.replace(old_coords, coords_path)
-            if coords_pkl_backed_up and os.path.isfile(old_coords_pkl):
-                os.replace(old_coords_pkl, coords_pkl_path)
+            if coords_w2l_backed_up and os.path.isfile(old_coords_w2l):
+                os.replace(old_coords_w2l, coords_w2l_path)
             raise
+
+        with open(os.path.join(avatar_dir, "face_roll.json"), "w", encoding="utf-8") as f:
+            json.dump(rolls, f)
+        # Mặt nạ môi tính theo khung hình/coords cũ không còn khớp -> tính lại cho đúng video mới
+        old_masks = os.path.join(avatar_dir, "mouth_masks.npz")
+        if os.path.isfile(old_masks):
+            os.remove(old_masks)
+        try:
+            from avatars.wav2lip.mouth_masks import build_mouth_masks
+
+            build_mouth_masks(avatar_dir)
+        except Exception as exc:
+            print(f"Chưa tạo được mouth_masks.npz ({exc}) -> dùng mặt nạ elip mềm.")
 
         if os.path.isdir(old_frames):
             shutil.rmtree(old_frames)
+        # Giữ coords.json trước đó làm bản sao lưu (không ghi đè bản .bak cũ hơn)
         if os.path.isfile(old_coords):
-            os.remove(old_coords)
-        if os.path.isfile(old_coords_pkl):
-            os.remove(old_coords_pkl)
+            bak = os.path.join(avatar_dir, "coords.json.bak")
+            if os.path.exists(bak):
+                os.remove(old_coords)
+            else:
+                os.replace(old_coords, bak)
+        if os.path.isfile(old_coords_w2l):
+            os.remove(old_coords_w2l)
 
         print(f"Hoàn tất tạo avatar '{avatar_id}' (S3FD mượt @ {target_fps}fps): {idx} khung hình -> {frames_dir}")
 
@@ -299,7 +352,7 @@ def generate_avatar(video_path: str, avatar_id: str = "mai", target_fps: int = 2
             "fps": target_fps,
             "frames_dir": frames_dir,
             "coords_path": coords_path,
-            "coords_pkl_path": coords_pkl_path,
+            "coords_wav2lip_path": coords_w2l_path,
         }
 
     except Exception:
@@ -309,9 +362,9 @@ def generate_avatar(video_path: str, avatar_id: str = "mai", target_fps: int = 2
         if coords_backed_up and not os.path.exists(coords_path):
             if os.path.isfile(old_coords):
                 os.replace(old_coords, coords_path)
-        if coords_pkl_backed_up and not os.path.exists(coords_pkl_path):
-            if os.path.isfile(old_coords_pkl):
-                os.replace(old_coords_pkl, coords_pkl_path)
+        if coords_w2l_backed_up and not os.path.exists(coords_w2l_path):
+            if os.path.isfile(old_coords_w2l):
+                os.replace(old_coords_w2l, coords_w2l_path)
         raise
 
     finally:
@@ -321,8 +374,8 @@ def generate_avatar(video_path: str, avatar_id: str = "mai", target_fps: int = 2
             shutil.rmtree(temp_frames, ignore_errors=True)
         if os.path.isfile(temp_coords):
             os.remove(temp_coords)
-        if os.path.isfile(temp_coords_pkl):
-            os.remove(temp_coords_pkl)
+        if os.path.isfile(temp_coords_w2l):
+            os.remove(temp_coords_w2l)
 
 
 if __name__ == "__main__":

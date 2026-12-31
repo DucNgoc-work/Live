@@ -253,7 +253,7 @@
             <label for="aModel">Mô hình thuật toán</label>
             <select id="aModel" onchange="syncModelImgSize()">
               <option value="wav2lip">Wav2Lip</option>
-              <option value="ultralight">Ultralight</option>
+              <option value="ultralight" title="Cần thêm ultralight.pth của nhân vật để chạy">Ultralight</option>
               <option value="musetalk" disabled title="Cần GPU CUDA để chạy MuseTalk">MuseTalk</option>
             </select>
           </div>
@@ -319,7 +319,7 @@ async function loadAvatars() {
     const avatarRes = await fetch("/api/avatars");
 
     if (!avatarRes.ok) {
-      throw new Error("Không thể tải danh sách avatar.");
+      throw new Error(`GET /api/avatars: HTTP ${avatarRes.status}`);
     }
 
     const data = await avatarRes.json();
@@ -466,6 +466,7 @@ async function loadAvatars() {
       <div class="empty-title">Không tải được danh sách nhân vật</div>
       <div class="empty-sub">${escapeHtml(e.message)}</div>
     `;
+    return false;
   } finally {
     avatarLoading = false;
   }
@@ -474,14 +475,21 @@ async function loadAvatars() {
 function startAvatarPolling() {
   if (avatarPollingTimer) return;
 
-  avatarPollingTimer = setInterval(() => {
-    loadAvatars();
-  }, 2000);
+  // Lượt sau chỉ chạy khi lượt trước xong; lỗi thì giãn dần tới 30 giây; tab ẩn thì tạm dừng
+  let delay = 2000;
+  const tick = async () => {
+    if (!document.hidden) {
+      const ok = await loadAvatars();
+      delay = ok === false ? Math.min(30000, delay * 2) : 2000;
+    }
+    if (avatarPollingTimer) avatarPollingTimer = setTimeout(tick, delay);
+  };
+  avatarPollingTimer = setTimeout(tick, delay);
 }
 
 function stopAvatarPolling() {
   if (avatarPollingTimer) {
-    clearInterval(avatarPollingTimer);
+    clearTimeout(avatarPollingTimer);
     avatarPollingTimer = null;
   }
 }
