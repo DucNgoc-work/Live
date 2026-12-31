@@ -54,7 +54,7 @@ class FaceAlignment:
         network_size = int(network_size)
 
         if 'cuda' in device:
-            torch.backends.cudnn.benchmark = True
+            torch.backends.cudnn.benchmark = False
 #             torch.backends.cuda.matmul.allow_tf32 = False
 #             torch.backends.cudnn.benchmark = True
 #             torch.backends.cudnn.deterministic = False

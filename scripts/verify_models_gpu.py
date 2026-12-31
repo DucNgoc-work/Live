@@ -51,11 +51,12 @@ def check(model: str, avatar_id: str, seconds: float) -> bool:
         t0 = time.perf_counter()
         video.start_utterance_render(pcm)
         video._render_thread.join()
-    first = (times[min(4, n - 1)] - t0) * 1000
+    open_k = min(int(getattr(video, "_last_open_k", min(4, n - 1))), n - 1)
+    first = (times[open_k] - t0) * 1000
     total = times[n - 1] - t0
     fps = n / total
-    # Âm thanh mở khi có khung thứ 5; khung k phải xong trước thời điểm phát của nó
-    late = sum(1 for k in range(n) if times[k] > times[min(4, n - 1)] + k / 25)
+    # Âm thanh mở tại khung open_k (adaptive pre-buffer); khung k phải xong trước thời điểm phát của nó
+    late = sum(1 for k in range(n) if times[k] > times[open_k] + k / 25)
     keys = video._select_keyframes(0, n, avatar._avg_ms_per_frame + 12.0)
     dev = devices(avatar)
     used = torch.cuda.memory_allocated() / GB if torch.cuda.is_available() else 0

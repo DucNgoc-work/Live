@@ -171,7 +171,15 @@ def generate_avatar(
         if progress_callback:
             progress_callback(92)
 
-        # 6. Tách giọng gốc sạch ref.wav (mono 24kHz, 6-12s) + cập nhật avatar_voices.json
+        # 6. Tạo thêm bộ căn chỉnh GỐC cho MuseTalk (coords_mt.pkl, mask/, mask_coords.pkl, latents_mt.pt)
+        native_info = {}
+        try:
+            from utils.musetalk_native_prep import prepare_native_musetalk
+            native_info = prepare_native_musetalk(avatar_id, extra_margin=10, parsing_mode="mouth_chin")
+        except Exception as exc:
+            logger.warning(f"Bỏ qua bước native MuseTalk prep cho '{avatar_id}': {exc}")
+
+        # 7. Tách giọng gốc sạch ref.wav (mono 24kHz, 6-12s) + cập nhật avatar_voices.json
         ref_ok = False
         try:
             ref_ok = extract_ref_wav_from_video(
@@ -194,7 +202,7 @@ def generate_avatar(
 
         msg = (
             f"Hoàn tất bóc tách '{avatar_id}': {n_frames} frames @ {fps} FPS | "
-            f"blend_masks={masks_ok} | latents_fp16={latents_ok} | ref.wav={ref_ok}"
+            f"blend_masks={masks_ok} | latents_fp16={latents_ok} | native_mt={bool(native_info)} | ref.wav={ref_ok}"
         )
         print(msg)
         logger.info(msg)
@@ -205,8 +213,10 @@ def generate_avatar(
             "frames": n_frames,
             "frames_dir": frames_dir,
             "coords_path": coords_path,
+            "coords_mt_path": native_info.get("coords_mt_path", ""),
             "blend_masks_path": masks_path if masks_ok else "",
             "latents_path": latents_path if latents_ok else "",
+            "latents_mt_path": native_info.get("latents_mt_path", ""),
             "ref_wav": ref_wav_path if (ref_ok or os.path.isfile(ref_wav_path)) else "",
         }
     finally:

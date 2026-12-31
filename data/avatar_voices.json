@@ -1,5 +1,6 @@
 {
   "chinh": {
+    "model": "musetalk",
     "engine": "xtts",
     "ref_wav": "data/avatars/chinh/ref.wav",
     "vi": "data/avatars/chinh/ref.wav",
@@ -9,26 +10,18 @@
     "fallback_en": "en-US-GuyNeural",
     "fallback_zh": "zh-CN-YunxiNeural"
   },
-  "cong": {
-    "engine": "edge",
-    "vi": "vi-VN-NamMinhNeural",
-    "en": "en-US-GuyNeural",
-    "zh": "zh-CN-YunxiNeural",
-    "fallback_vi": "vi-VN-NamMinhNeural",
-    "fallback_en": "en-US-GuyNeural",
-    "fallback_zh": "zh-CN-YunxiNeural"
-  },
   "mai": {
-    "engine": "xtts",
-    "ref_wav": "data/avatars/mai/ref.wav",
-    "vi": "data/avatars/mai/ref.wav",
-    "en": "data/avatars/mai/ref.wav",
-    "zh": "data/avatars/mai/ref.wav",
+    "model": "wav2lip",
+    "engine": "edge",
+    "vi": "vi-VN-HoaiMyNeural",
+    "en": "en-US-JennyNeural",
+    "zh": "zh-CN-XiaoxiaoNeural",
     "fallback_vi": "vi-VN-HoaiMyNeural",
     "fallback_en": "en-US-JennyNeural",
     "fallback_zh": "zh-CN-XiaoxiaoNeural"
   },
   "minhthu": {
+    "model": "musetalk",
     "engine": "xtts",
     "ref_wav": "data/avatars/minhthu/ref.wav",
     "vi": "data/avatars/minhthu/ref.wav",
@@ -39,6 +32,7 @@
     "fallback_zh": "zh-CN-XiaoxiaoNeural"
   },
   "ngoclinh": {
+    "model": "musetalk",
     "engine": "xtts",
     "ref_wav": "data/avatars/ngoclinh/ref.wav",
     "vi": "data/avatars/ngoclinh/ref.wav",
@@ -49,6 +43,7 @@
     "fallback_zh": "zh-CN-XiaoxiaoNeural"
   },
   "phuongloan": {
+    "model": "musetalk",
     "engine": "xtts",
     "ref_wav": "data/avatars/phuongloan/ref.wav",
     "vi": "data/avatars/phuongloan/ref.wav",
@@ -59,16 +54,17 @@
     "fallback_zh": "zh-CN-XiaoxiaoNeural"
   },
   "tam": {
-    "engine": "xtts",
-    "ref_wav": "data/avatars/tam/ref.wav",
-    "vi": "data/avatars/tam/ref.wav",
-    "en": "data/avatars/tam/ref.wav",
-    "zh": "data/avatars/tam/ref.wav",
+    "model": "wav2lip",
+    "engine": "edge",
+    "vi": "vi-VN-HoaiMyNeural",
+    "en": "en-US-JennyNeural",
+    "zh": "zh-CN-XiaoxiaoNeural",
     "fallback_vi": "vi-VN-HoaiMyNeural",
     "fallback_en": "en-US-JennyNeural",
     "fallback_zh": "zh-CN-XiaoxiaoNeural"
   },
   "thu": {
+    "model": "musetalk",
     "engine": "xtts",
     "ref_wav": "data/avatars/thu/ref.wav",
     "vi": "data/avatars/thu/ref.wav",

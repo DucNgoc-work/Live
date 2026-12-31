@@ -7,6 +7,11 @@ from registry import AVATAR_REGISTRY
 from utils.device import autocast_fp16, on_gpu_thread
 from utils.logger import get_logger
 
+try:
+    from config import CONFIG
+except Exception:
+    CONFIG = {}
+
 logger = get_logger("UltralightAvatar")
 
 
@@ -15,8 +20,14 @@ class UltralightAvatar(BaseAvatar):
     batch_size = 8
     _gpu_attrs = ("model", "audio_feat")
 
-    def __init__(self, avatar_id: str = "chinh", video_path: str | None = None, fps: int = 25, img_size: int = 160):
-        super().__init__(avatar_id=avatar_id, video_path=video_path, model_name="ultralight", fps=fps, img_size=160)
+    def __init__(self, avatar_id: str = "chinh", video_path: str | None = None, fps: int = 25, img_size: int = 168):
+        ul_cfg = ((CONFIG.get("avatar", {}) if isinstance(CONFIG, dict) else {}) or {}).get("ultralight", {}) or {}
+        eff_size = int(ul_cfg.get("img_size", img_size or 168))
+        super().__init__(avatar_id=avatar_id, video_path=video_path, model_name="ultralight", fps=fps, img_size=eff_size)
+        self.sharpen_amount = float(np.clip(ul_cfg.get("unsharp_strength", 0.28), 0.0, 1.2))
+        self.detail_unsharp = float(np.clip(ul_cfg.get("detail_unsharp", 0.12), 0.0, 0.6))
+        self.temporal_smooth = float(np.clip(ul_cfg.get("temporal_smooth", 0.20), 0.0, 0.45))
+        self.max_frame_delta = float(np.clip(ul_cfg.get("max_frame_delta", 38.0), 0.0, 128.0))
         self.model = None
         self.audio_feat = None
         self.load_model()

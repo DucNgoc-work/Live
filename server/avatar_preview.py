@@ -1,10 +1,29 @@
+import json
 from pathlib import Path
 import cv2
 from aiohttp import web
+from config import CONFIG
 from server.admin_db import list_avatars as db_list_avatars
 
 AVATARS_ROOT = Path("data/avatars")
 PICKER_JS = Path("web/avatar-picker.js")
+VOICES_JSON = Path("data/avatar_voices.json")
+
+
+def _load_voice_models() -> dict[str, str]:
+    if not VOICES_JSON.is_file():
+        return {}
+    try:
+        raw = json.loads(VOICES_JSON.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            str(k): str(v.get("model")).strip().lower()
+            for k, v in raw.items()
+            if isinstance(v, dict) and v.get("model")
+        }
+    except Exception:
+        return {}
 
 
 def _safe_avatar_dir(avatar_id: str) -> Path:
@@ -24,7 +43,8 @@ def _extract_preview_jpeg(avatar_dir: Path) -> bytes:
                 if files:
                     img = cv2.imread(str(files[0]))
                     if img is not None:
-                        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+                        mjpeg_q = max(60, min(100, int((CONFIG.get("webrtc") or {}).get("mjpeg_quality", 95) or 95)))
+                        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), mjpeg_q])
                         if ok:
                             return buf.tobytes()
 
@@ -34,7 +54,8 @@ def _extract_preview_jpeg(avatar_dir: Path) -> bytes:
         ok, frame = cap.read()
         cap.release()
         if ok and frame is not None:
-            ok_enc, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+            mjpeg_q = max(60, min(100, int((CONFIG.get("webrtc") or {}).get("mjpeg_quality", 95) or 95)))
+            ok_enc, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), mjpeg_q])
             if ok_enc:
                 return buf.tobytes()
     return b""
@@ -58,6 +79,7 @@ def _model_notes(avatar_dir: Path) -> dict:
 async def api_avatar_previews(request: web.Request) -> web.Response:
     items = []
     meta_map = {}
+    voice_models = _load_voice_models()
     try:
         meta_map = {r["avatar_id"]: r for r in db_list_avatars()}
     except Exception:
@@ -67,7 +89,8 @@ async def api_avatar_previews(request: web.Request) -> web.Response:
             if not d.is_dir() or d.name.startswith("."):
                 continue
             meta = meta_map.get(d.name, {})
-            model_name = str(meta.get("model") or "wav2lip").strip().lower()
+            default_model = str((CONFIG.get("avatar", {}) or {}).get("model") or "wav2lip").strip().lower()
+            model_name = str(meta.get("model") or voice_models.get(d.name) or default_model).strip().lower()
             items.append({
                 "id": d.name,
                 "name": meta.get("name") or d.name,

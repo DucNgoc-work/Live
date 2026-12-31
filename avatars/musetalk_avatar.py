@@ -1,17 +1,26 @@
 import os
+import pickle
 import time
 import cv2
 import numpy as np
 import torch
 from avatars.base_avatar import BaseAvatar
+from avatars.musetalk.utils.blending import get_image_blending
 from registry import AVATAR_REGISTRY
 from utils.avatar_prep import coords_sha1
 from utils.logger import get_logger
 from utils.device import on_gpu_thread
 
+try:
+    from config import CONFIG
+except Exception:
+    CONFIG = {}
+
 logger = get_logger("MuseTalkAvatar")
 
-# Phần latent 32x32 được giải mã: hàng 12..32, cột 3..29 (mặt nạ miệng nằm trọn bên trong)
+# Phiên bản hộp mặt (pad_b=0.08) để latents.pt luôn khớp tọa độ chuẩn MuseTalk V1.0
+LATENTS_VERSION = 3
+# Giải mã vùng nửa dưới (20x26 latents, dư 32px ngữ cảnh trên y=128) -> ổn định >=25 FPS trên RTX 3050, không lộ vệt nối
 LAT_ROW0, LAT_COL0, LAT_COL1 = 12, 3, 29
 
 
@@ -21,6 +30,11 @@ class MuseTalkAvatar(BaseAvatar):
 
     def __init__(self, avatar_id: str = "chinh", video_path: str | None = None, fps: int = 25, img_size: int = 256):
         super().__init__(avatar_id=avatar_id, video_path=video_path, model_name="musetalk", fps=fps, img_size=256)
+        mt_cfg = ((CONFIG.get("avatar", {}) if isinstance(CONFIG, dict) else {}) or {}).get("musetalk", {}) or {}
+        self.sharpen_amount = float(np.clip(mt_cfg.get("unsharp_strength", 0.40), 0.0, 1.2))
+        self.detail_unsharp = float(np.clip(mt_cfg.get("detail_unsharp", 0.20), 0.0, 0.6))
+        self.temporal_smooth = float(np.clip(mt_cfg.get("temporal_smooth", 0.08), 0.0, 0.45))
+        self.vae_fp32 = bool(mt_cfg.get("vae_fp32", False))
         self.vae = None
         self.unet = None
         self.pe = None
@@ -28,6 +42,11 @@ class MuseTalkAvatar(BaseAvatar):
         self.timesteps = None
         self._latent_cache: dict[int, torch.Tensor] = {}
         self._latents_vram: torch.Tensor | None = None
+        self._native_mt: bool = False
+        self._force_legacy: bool = False
+        self.coords_mt: list[tuple[int, int, int, int]] = []
+        self.mask_coords: list[list[int]] = []
+        self.mt_masks: list[np.ndarray] = []
         self.dtype = torch.float16 if self.device == "cuda" else torch.float32
         self.batch_size = self._choose_batch_size()
         self._avg_ms_per_frame = 95.0 if self.device == "cuda" else 600.0
@@ -47,7 +66,53 @@ class MuseTalkAvatar(BaseAvatar):
         except Exception:
             return 4
 
+    def _try_load_native_mt(self) -> bool:
+        """Ưu tiên đọc bộ căn chỉnh GỐC của MuseTalk (coords_mt.pkl, mask/, mask_coords.pkl, latents_mt.pt)."""
+        c_path = os.path.join(self.avatar_dir, "coords_mt.pkl")
+        mc_path = os.path.join(self.avatar_dir, "mask_coords.pkl")
+        m_dir = os.path.join(self.avatar_dir, "mask")
+        l_path = os.path.join(self.avatar_dir, "latents_mt.pt")
+        if not (os.path.isfile(c_path) and os.path.isfile(mc_path) and os.path.isdir(m_dir) and os.path.isfile(l_path)):
+            return False
+        try:
+            with open(c_path, "rb") as f:
+                coords_mt = pickle.load(f)
+            with open(mc_path, "rb") as f:
+                mask_coords = pickle.load(f)
+            n = len(self.frames)
+            if len(coords_mt) != n or len(mask_coords) != n:
+                return False
+            masks = []
+            for i in range(n):
+                mp = os.path.join(m_dir, f"{i:05d}.png")
+                if not os.path.isfile(mp):
+                    return False
+                m = cv2.imread(mp, cv2.IMREAD_GRAYSCALE)
+                if m is None:
+                    return False
+                masks.append(m)
+            blob = torch.load(l_path, map_location="cpu", weights_only=False)
+            lat_tensor = blob.get("latents") if isinstance(blob, dict) else blob
+            if not isinstance(lat_tensor, torch.Tensor) or lat_tensor.shape[0] != n:
+                return False
+            self.coords_mt = [tuple(int(v) for v in b) for b in coords_mt]
+            self.mask_coords = [list(int(v) for v in b) for b in mask_coords]
+            self.mt_masks = masks
+            self._latents_vram = lat_tensor.to(device=self.device, dtype=self.dtype, non_blocking=False).contiguous()
+            self._native_mt = True
+            logger.info(
+                f"Đã nạp bộ MuseTalk NATIVE (landmark[29] y=0.50, expand=1.5): {n} khung, "
+                f"box0={self.coords_mt[0]}, latents_mt.pt ({self.dtype}) trên {self.device.upper()}"
+            )
+            return True
+        except Exception as exc:
+            logger.warning(f"Không nạp được bộ native MuseTalk ({exc}) -> fallback coords.json.")
+            self._native_mt = False
+            return False
+
     def _load_precomputed_latents(self):
+        if not self._force_legacy and self._try_load_native_mt():
+            return
         latents_path = os.path.join(self.avatar_dir, "latents.pt")
         if not os.path.isfile(latents_path):
             logger.warning(
@@ -62,18 +127,27 @@ class MuseTalkAvatar(BaseAvatar):
                 lat_tensor = blob.get("latents")
                 n_saved = int(blob.get("num_frames", -1))
                 saved_sha = str(blob.get("coords_sha1", ""))
+                box_ver = int(blob.get("box_version", 1))
             elif isinstance(blob, list):
                 lat_tensor = torch.cat(blob, dim=0)
                 n_saved = int(lat_tensor.shape[0])
                 saved_sha = ""
+                box_ver = 1
             else:
                 lat_tensor = blob
                 n_saved = int(lat_tensor.shape[0]) if hasattr(lat_tensor, "shape") else -1
                 saved_sha = ""
+                box_ver = 1
 
             cur_sha = coords_sha1(self.coords)
             if not isinstance(lat_tensor, torch.Tensor) or lat_tensor.ndim != 4:
                 logger.warning(f"{latents_path} không đúng định dạng [N, 8, 32, 32] -> tạo lại.")
+                self._build_latents(latents_path)
+                return
+            if box_ver != LATENTS_VERSION:
+                logger.warning(
+                    f"{latents_path} box_version={box_ver} != {LATENTS_VERSION} -> tạo lại theo khung đệm cằm mới."
+                )
                 self._build_latents(latents_path)
                 return
             if n_saved != len(self.frames) or lat_tensor.shape[0] != len(self.frames):
@@ -113,6 +187,7 @@ class MuseTalkAvatar(BaseAvatar):
                     "img_size": 256,
                     "dtype": "float16",
                     "coords_sha1": coords_sha1(self.coords),
+                    "box_version": LATENTS_VERSION,
                 },
                 path + ".tmp",
             )
@@ -156,11 +231,15 @@ class MuseTalkAvatar(BaseAvatar):
             from avatars.musetalk.models.unet import UNet, PositionalEncoding
             from avatars.musetalk.whisper.audio2feature import Audio2Feature
 
-            self.vae = VAE(model_path=vae_dir, use_float16=(self.device == "cuda"))
+            use_vae_fp16 = self.device == "cuda" and not self.vae_fp32
+            self.vae = VAE(model_path=vae_dir, use_float16=use_vae_fp16)
             self.unet = UNet(unet_config=unet_cfg, model_path=unet_bin, use_float16=(self.device == "cuda"))
             self.pe = PositionalEncoding(d_model=384).to(self.device)
             if self.device == "cuda":
-                self.vae.vae = self.vae.vae.half().to(self.device)
+                if use_vae_fp16:
+                    self.vae.vae = self.vae.vae.half().to(self.device)
+                else:
+                    self.vae.vae = self.vae.vae.float().to(self.device)
                 self.unet.model = self.unet.model.half().to(self.device)
                 self.pe = self.pe.half()
 
@@ -287,21 +366,77 @@ class MuseTalkAvatar(BaseAvatar):
                 self._avg_ms_per_frame = 0.7 * self._avg_ms_per_frame + 0.3 * clamped
             self._timing_samples += 1
 
-        r0, c0, c1 = LAT_ROW0 * 8, LAT_COL0 * 8, LAT_COL1 * 8
+        r0 = LAT_ROW0 * 8
+        c0 = 0 if self._native_mt else LAT_COL0 * 8
+        c1 = 256 if self._native_mt else LAT_COL1 * 8
         preds = []
         for i, f_idx in enumerate(f_idxs):
-            y1, y2, x1, x2 = self.get_face_yxyx(f_idx, self.frames[f_idx].shape[:2])
+            if self._native_mt and 0 <= f_idx < len(self.coords_mt):
+                x1, y1, x2, y2 = self.coords_mt[f_idx]
+            else:
+                y1, y2, x1, x2 = self.get_face_yxyx(f_idx, self.frames[f_idx].shape[:2])
             full = cv2.resize(self.frames[f_idx][y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_AREA)
             full[r0:, c0:c1] = recon[i]
             preds.append(full)
         return preds
 
     def _decode_lower_face(self, latents: torch.Tensor) -> np.ndarray:
-        """Chỉ giải mã phần nửa dưới khuôn mặt mà mặt nạ dùng tới (cộng lề ngữ cảnh). VAE là khâu chậm nhất."""
-        z = latents[:, :, LAT_ROW0:, LAT_COL0:LAT_COL1] / self.vae.scaling_factor
+        """Giải mã vùng nửa dưới khuôn mặt (đủ rộng cho mask gốc khi dùng native MuseTalk)."""
+        c0 = 0 if self._native_mt else LAT_COL0
+        c1 = 32 if self._native_mt else LAT_COL1
+        z = latents[:, :, LAT_ROW0:, c0:c1] / self.vae.scaling_factor
         img = self.vae.vae.decode(z.to(self.vae.vae.dtype)).sample
         img = ((img.float() / 2 + 0.5).clamp(0, 1) * 255.0).round().to(torch.uint8)
         return img.flip(1).permute(0, 2, 3, 1).contiguous().cpu().numpy()
+
+    def compose_frame(
+        self,
+        frame_idx: int,
+        pred_bgr: np.ndarray,
+        blend_alpha: float = 1.0,
+        rms_env: float | None = None,
+        motion_frame_idx: int | None = None,
+        audiotype: int | None = None,
+    ) -> np.ndarray:
+        if not self._native_mt or self._force_legacy:
+            return super().compose_frame(
+                frame_idx, pred_bgr, blend_alpha=blend_alpha,
+                rms_env=rms_env, motion_frame_idx=motion_frame_idx, audiotype=audiotype,
+            )
+        idx = max(0, min(len(self.frames) - 1, int(frame_idx)))
+        frame = self.frames[idx].copy()
+        alpha = float(np.clip(blend_alpha, 0.0, 1.0))
+        if alpha <= 0.005:
+            return self._apply_natural_head_motion(
+                frame, float(rms_env), idx if motion_frame_idx is None else int(motion_frame_idx), audiotype=audiotype
+            ) if rms_env is not None else frame
+
+        face_box = self.coords_mt[idx]
+        x1, y1, x2, y2 = face_box
+        fw, fh = max(1, x2 - x1), max(1, y2 - y1)
+        pred_in = self.face_enhancer.enhance(pred_bgr) if self.face_enhancer.is_neural else pred_bgr
+        face_resized = cv2.resize(pred_in, (fw, fh), interpolation=cv2.INTER_LANCZOS4)
+        if not self.face_enhancer.is_neural and self.face_enhancer.mode not in ("off", "none"):
+            face_resized = self.face_enhancer.enhance_mouth_patch(
+                face_resized, None, fw / 256.0, self.sharpen_amount, self.detail_unsharp,
+                self.mouth_clahe_clip, 0.0, threshold=3.0,
+            )
+        mask_arr = self.mt_masks[idx]
+        if alpha < 0.999:
+            mask_arr = np.clip(mask_arr.astype(np.float32) * alpha + 0.5, 0, 255).astype(np.uint8)
+        out = get_image_blending(frame, face_resized, face_box, mask_arr, self.mask_coords[idx])
+        if rms_env is not None:
+            m_idx = idx if motion_frame_idx is None else int(motion_frame_idx)
+            out = self._apply_natural_head_motion(out, float(rms_env), m_idx, audiotype=audiotype)
+        return out
+
+    @property
+    def model(self):
+        return self.unet.model if self.unet is not None else None
+
+    @property
+    def audio_feat(self):
+        return self.whisper
 
     @property
     def ready(self) -> bool:

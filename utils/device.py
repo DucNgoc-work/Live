@@ -44,7 +44,7 @@ def _configure_cuda():
     import torch
     from config import CONFIG
 
-    torch.backends.cudnn.benchmark = bool((CONFIG.get("performance") or {}).get("cudnn_benchmark", True))
+    torch.backends.cudnn.benchmark = bool((CONFIG.get("performance") or {}).get("cudnn_benchmark", False))
     torch.backends.cudnn.allow_tf32 = True
     torch.backends.cuda.matmul.allow_tf32 = True
     _CUDA_READY = True
@@ -59,13 +59,24 @@ def autocast_fp16(device: str):
     return contextlib.nullcontext()
 
 
+def _empty_cuda_cache():
+    import torch
+
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 def release_vram():
-    """Thu hồi bộ nhớ sau khi đã bỏ mọi tham chiếu tới model."""
+    """Thu hồi bộ nhớ sau khi đã bỏ mọi tham chiếu tới model (chạy trên gpu-worker để không xung đột stream)."""
     gc.collect()
     try:
         import torch
 
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        if not torch.cuda.is_available():
+            return
+        if threading.current_thread().name.startswith(_GPU_THREAD_NAME):
+            _empty_cuda_cache()
+        else:
+            _GPU_EXECUTOR.submit(_empty_cuda_cache).result(timeout=10.0)
     except Exception:
         pass

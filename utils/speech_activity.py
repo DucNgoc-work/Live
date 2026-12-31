@@ -37,17 +37,18 @@ def speech_mask(
     return speech
 
 
-def blend_envelope(speech: np.ndarray, mouth_closed: np.ndarray) -> np.ndarray:
+def blend_envelope(speech: np.ndarray, mouth_closed: np.ndarray, fade_in_frames: int = 4) -> np.ndarray:
     """Độ trộn của ảnh model theo từng khung (1 = miệng từ model, 0 = khung gốc).
 
     Khi im lặng chỉ trả về khung gốc nếu miệng trong khung gốc đang khép; nếu khung gốc đang há miệng thì
-    vẫn dùng model (nó khép miệng khi không có tiếng). Hai trạng thái chuyển dần qua 3 khung."""
+    vẫn dùng model (nó khép miệng khi không có tiếng). Chuyển giữa nghỉ và nói êm bằng cosine ease-in."""
     target = np.where(speech | ~mouth_closed, 1.0, 0.0).astype(np.float32)
     if target.size:
         padded = np.pad(target, 2, mode="edge")
-        soft = np.convolve(padded, np.array([0.1, 0.2, 0.4, 0.2, 0.1], np.float32), mode="valid")
+        soft = np.convolve(padded, np.array([0.08, 0.20, 0.44, 0.20, 0.08], np.float32), mode="valid")
         target = np.where(speech, np.maximum(soft, 0.9), soft).astype(np.float32)
-        ramp = (0.45, 0.8)
+        n_in = max(2, min(8, int(fade_in_frames)))
+        ramp = [0.5 * (1.0 - float(np.cos(np.pi * (k + 0.5) / n_in))) for k in range(n_in)]
         for k, r in enumerate(ramp[: target.size]):
             target[k] = min(target[k], r)
     return target

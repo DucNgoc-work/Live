@@ -199,7 +199,8 @@
   <header>
     <div style="font-weight:700;">LiveTalking · Lê Đức Ngọc</div>
     <nav>
-      <a href="/">Phòng điều khiển</a>
+      <span id="adminHealthBadge" style="font-size:12px;opacity:.92;margin-right:6px;">● Đã kết nối</span>
+      <a href="/" target="livetalking_home" onclick="return openLiveHome(event, this.getAttribute('href') || '/')">Phòng điều khiển</a>
       <a href="/avatars">Quản lý nhân vật</a>
       <a href="/tts/index.html">TTS Giọng nói</a>
     </nav>
@@ -1129,6 +1130,7 @@
       const text = (a.textContent || "").trim();
       if (/^(\/|\/index\.html|index\.html)(\?avatar=[^#]*)?$/.test(href) || /Phòng điều khiển/i.test(text)) {
         a.setAttribute("href", roomUrl);
+        a.setAttribute("target", "livetalking_home");
       }
     });
   }
@@ -1784,6 +1786,49 @@
       [60, 180, 400].forEach((ms) => setTimeout(cleanIconsAndBadge, ms));
     }
   }, true);
+
+  window.openLiveHome = function (e, url) {
+    try {
+      if (window.opener && !window.opener.closed) {
+        const curParams = new URLSearchParams(window.opener.location.search || "");
+        const targetParams = new URLSearchParams((String(url || "/").split("?")[1]) || "");
+        const curAv = (curParams.get("avatar") || "").trim().toLowerCase();
+        const tgtAv = (targetParams.get("avatar") || "").trim().toLowerCase();
+        if (!tgtAv || tgtAv === curAv) {
+          window.opener.focus();
+          if (e) e.preventDefault();
+          return false;
+        }
+      }
+    } catch (_) {}
+    return true;
+  };
+
+  async function checkAdminHealth(refreshIfOk) {
+    const badge = document.getElementById("adminHealthBadge");
+    try {
+      const res = await fetch("/health", { cache: "no-store" });
+      const ok = Boolean(res.ok);
+      if (badge) {
+        badge.textContent = ok ? "● Đã kết nối" : "● Mất kết nối";
+        badge.style.color = ok ? "#bbf7d0" : "#fecaca";
+      }
+      if (ok && refreshIfOk && typeof window.loadData === "function") {
+        window.loadData();
+      }
+    } catch (_) {
+      if (badge) {
+        badge.textContent = "● Mất kết nối";
+        badge.style.color = "#fecaca";
+      }
+    }
+  }
+
+  window.addEventListener("load", () => checkAdminHealth(false));
+  window.addEventListener("pageshow", () => checkAdminHealth(true));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkAdminHealth(true);
+  });
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => setTimeout(cleanIconsAndBadge, 150));

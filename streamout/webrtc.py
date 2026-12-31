@@ -33,8 +33,14 @@ except Exception as exc:
             pass
 
 
-FADE_OUT_ALPHAS = (0.75, 0.50, 0.25)
+IDLE_DISSOLVE = 4  # số khung hòa hình ngắn khi câu bị ngắt giữa chừng
 _SYNC_CFG = CONFIG.get("sync") or {}
+_SILENCE_FADE_N = max(3, min(12, int(_SYNC_CFG.get("silence_fade_frames", 7))))
+SPEECH_FADE_IN_FRAMES = max(2, min(8, int(_SYNC_CFG.get("speech_fade_in_frames", 4))))
+FADE_OUT_ALPHAS = tuple(
+    round(0.5 * (1.0 + float(np.cos(np.pi * (j + 1) / (_SILENCE_FADE_N + 1)))), 3)
+    for j in range(_SILENCE_FADE_N)
+)
 
 
 def sync_offset_ms(model: str) -> float:
@@ -44,7 +50,10 @@ def sync_offset_ms(model: str) -> float:
     return max(-300.0, min(300.0, value))
 
 
-def _prepare_frame(frame: np.ndarray, max_dim: int = 960) -> np.ndarray:
+_WEBRTC_MAX_DIM = max(640, min(1920, int((CONFIG.get("webrtc") or {}).get("max_dim", 960) or 960)))
+
+
+def _prepare_frame(frame: np.ndarray, max_dim: int = _WEBRTC_MAX_DIM) -> np.ndarray:
     h, w = frame.shape[:2]
     longest = max(w, h)
     if longest > max_dim:
@@ -434,6 +443,9 @@ class AvatarVideoTrack(VideoStreamTrack):
         self._spf = max(1, int(round(48000 / float(self.fps))))
         self._idle_queue: list[int] = []
         self._shown_base: tuple[int, int] | None = None
+        self._idle_phase: float | None = None  # vị trí trong vòng lặp hình chờ
+        self._last_shown: np.ndarray | None = None
+        self._dissolve: tuple[np.ndarray, int] | None = None  # (khung cũ, số khung hòa hình còn lại)
         self._base_indices: list[int] = []
         self._lead_ms = 250.0
         self._enc_ms = 0.0
@@ -463,6 +475,9 @@ class AvatarVideoTrack(VideoStreamTrack):
         self._lip_frames_shown = 0
         self._fade_frames_shown = 0
         self._mid_utterance_idle_cuts = 0
+        self._audiotype = 1
+        self._utterance_audiotype: int | None = None
+        self._idle_tick = 0
         self.avatar = avatar if avatar is not None else create_avatar(model=model, avatar_id=avatar_id, video_path=video_path)
         self._sent_first = False
         if self.audio_track is not None and hasattr(self.audio_track, "attach_video_track"):
@@ -471,6 +486,15 @@ class AvatarVideoTrack(VideoStreamTrack):
     @property
     def model_ready(self) -> bool:
         return bool(self.avatar is not None and getattr(self.avatar, "ready", False))
+
+    def set_audiotype(self, audiotype: int):
+        at = max(0, min(2, int(audiotype)))
+        self._audiotype = at
+        if self.avatar is not None and hasattr(self.avatar, "set_audiotype"):
+            self.avatar.set_audiotype(at)
+
+    def set_utterance_audiotype(self, audiotype: int | None):
+        self._utterance_audiotype = None if audiotype is None else max(0, min(2, int(audiotype)))
 
     def detach_avatar(self):
         """Dừng track nhưng giữ nguyên model trên GPU để phiên kế tiếp dùng lại."""
@@ -501,7 +525,7 @@ class AvatarVideoTrack(VideoStreamTrack):
             self._reset_utterance_locked()
             avatar, shown = self.avatar, self._shown_base
         if avatar is not None:
-            if had_utt and shown is not None:
+            if had_utt and shown is not None and avatar.idle_range is None:
                 # Đi tiếp từ đúng tư thế đang hiển thị, không nhảy tới cuối dãy đã đặt trước
                 avatar.seek_base_frame(shown[0] + shown[1], shown[1])
             avatar.reset_state()
@@ -524,7 +548,12 @@ class AvatarVideoTrack(VideoStreamTrack):
         n_fade = len(FADE_OUT_ALPHAS)
         # Trong lúc chờ khung miệng đầu tiên, đầu vẫn chuyển động tiếp và tới đúng tư thế mở đầu câu
         lead = max(1, int(np.ceil(self._lead_ms / 1000.0 * self.fps))) if use_gate else 0
-        seq = avatar.reserve_frame_sequence(lead + n_frames - first_k + n_fade)
+        count = lead + n_frames - first_k + n_fade
+        if avatar.idle_range is not None:
+            shown = self._shown_base or (avatar.idle_range[0], 1)
+            seq = avatar.plan_speech_sequence(shown[0], shown[1], count)
+        else:
+            seq = avatar.reserve_frame_sequence(count)
         with self._utt_lock:
             self._utterance_id += 1
             utt_id = self._utterance_id
@@ -629,10 +658,24 @@ class AvatarVideoTrack(VideoStreamTrack):
             threshold_db=float(_SYNC_CFG.get("silence_threshold_db", -42.0)),
             min_silence_ms=float(_SYNC_CFG.get("min_silence_ms", 200.0)),
         )
-        alphas = blend_envelope(speech, avatar.mouth_closed(base[:n_frames]))
+        spf_16k = 16000 // self.fps
+        padded_16k = np.pad(pcm_16k, (0, max(0, n_frames * spf_16k - pcm_16k.size)))
+        rms_arr = np.sqrt(
+            np.mean(padded_16k[: n_frames * spf_16k].reshape(n_frames, spf_16k) ** 2, axis=1)
+        ).astype(np.float32)
+        eff_at = self._utterance_audiotype if self._utterance_audiotype is not None else self._audiotype
+        self._utterance_audiotype = None
+        alphas = blend_envelope(
+            speech,
+            avatar.mouth_closed(base[:n_frames]),
+            fade_in_frames=SPEECH_FADE_IN_FRAMES,
+        )
         with self._avatar_lock:
             if utt_id != self._utterance_id:
                 return
+            avatar.reset_state()
+            if hasattr(avatar, "set_audiotype"):
+                avatar.set_audiotype(eff_at)
             # offset của bộ trích đặc trưng tính theo âm thanh: lấy tiếng muộn hơn = miệng sớm hơn
             chunks = avatar.extract_audio_chunks(pcm_16k, n_frames, offset_ms=-sync_offset_ms(self.model_name))
 
@@ -640,7 +683,15 @@ class AvatarVideoTrack(VideoStreamTrack):
         infer_ms = float(avatar._avg_ms_per_frame)
         keys = self._select_keyframes(first_k, n_frames, infer_ms + 2.0 * compose_ms)
         full_bs = max(1, int(avatar.batch_size))
-        prebuf = min(n_frames - first_k, 5)
+        remain = max(1, n_frames - first_k)
+        eff_ms = (len(keys) / float(remain)) * infer_ms + compose_ms
+        period_ms = 1000.0 / float(self.fps)
+        if eff_ms <= period_ms * 0.85:
+            prebuf = min(remain, 5)
+        else:
+            deficit = int(np.ceil(remain * max(0.0, 1.0 - (period_ms * 0.92) / max(eff_ms, 1.0))))
+            prebuf = min(remain, max(8, min(35, deficit + 8)))
+        self._last_open_k = first_k + prebuf - 1
         prev_k: int | None = None
         prev_pred: np.ndarray | None = None
         opened = not use_gate
@@ -648,7 +699,17 @@ class AvatarVideoTrack(VideoStreamTrack):
 
         def emit(k: int, pred: np.ndarray) -> bool:
             a = float(alphas[k])
-            frame = avatar.compose_frame(base[k], pred, a) if a > 0.01 else avatar.frames[base[k]]
+            if a > 0.01:
+                frame = avatar.compose_frame(
+                    base[k], pred, a,
+                    rms_env=float(rms_arr[k]),
+                    motion_frame_idx=k,
+                    audiotype=eff_at,
+                )
+            else:
+                frame = avatar._apply_natural_head_motion(
+                    avatar.frames[base[k]], float(rms_arr[k]), k, audiotype=0
+                )
             return self._store_ready_frame(utt_id, k, frame)
 
         while pos < len(keys):
@@ -671,12 +732,23 @@ class AvatarVideoTrack(VideoStreamTrack):
                 if prev_k is not None and k - prev_k > 1:
                     p0 = prev_pred if prev_pred is not None else pred
                     p1 = pred if pred is not None else prev_pred
+                    snap_sharp = False
+                    if p0 is not None and p1 is not None and p1 is not p0 and p0.shape == p1.shape:
+                        h2 = p0.shape[0] // 2
+                        diff = float(np.abs(p0[h2:].astype(np.int16) - p1[h2:].astype(np.int16)).mean())
+                        snap_sharp = diff > 2.0
                     for mid in range(prev_k + 1, k):
                         if p0 is None:
                             ok = self._store_ready_frame(utt_id, mid, avatar.frames[base[mid]])
                         else:
                             w = (mid - prev_k) / float(k - prev_k)
-                            ok = emit(mid, p0 if p1 is p0 else cv2.addWeighted(p0, 1.0 - w, p1, w, 0))
+                            if p1 is p0:
+                                interp = p0
+                            elif snap_sharp:
+                                interp = p0 if w < 0.5 else p1
+                            else:
+                                interp = cv2.addWeighted(p0, 1.0 - w, p1, w, 0)
+                            ok = emit(mid, interp)
                         if not ok:
                             return
                 if pred is not None:
@@ -687,6 +759,7 @@ class AvatarVideoTrack(VideoStreamTrack):
                 prev_k, prev_pred = k, pred
                 if not opened and k - first_k + 1 >= prebuf:
                     opened = True
+                    self._last_open_k = k
                     lead = (time.perf_counter() - t_start) * 1000.0
                     self._lead_ms = 0.5 * self._lead_ms + 0.5 * min(1000.0, lead)
                     self._open_utterance_gate(utt_id, pcm_48k)
@@ -700,11 +773,29 @@ class AvatarVideoTrack(VideoStreamTrack):
         for j, fade in enumerate(FADE_OUT_ALPHAS):
             idx = base[n_frames + j]
             if prev_pred is None or last_alpha <= 0.01:
-                frame = avatar.frames[idx]
+                frame = avatar._apply_natural_head_motion(avatar.frames[idx], 0.0, n_frames + j, audiotype=0)
             else:
-                frame = avatar.compose_frame(idx, prev_pred, fade * last_alpha)
+                frame = avatar.compose_frame(
+                    idx, prev_pred, fade * last_alpha,
+                    rms_env=0.0, motion_frame_idx=n_frames + j, audiotype=0,
+                )
             if not self._store_ready_frame(utt_id, n_frames + j, frame):
                 return
+
+        total_ms = (time.perf_counter() - t_start) * 1000.0
+        eff_ms_actual = total_ms / max(1, n_frames)
+        infer_ms_avg = float(avatar._avg_ms_per_frame)
+        eff_fps = 1000.0 / max(1e-3, eff_ms_actual)
+        if eff_ms_actual > period_ms:
+            logger.warning(
+                f"{self.model_name}: render chậm hơn 25 FPS (infer_ms_avg={infer_ms_avg:.1f}ms, "
+                f"eff_ms={eff_ms_actual:.1f}ms, {eff_fps:.1f} FPS, {n_frames} khung)"
+            )
+        else:
+            logger.info(
+                f"{self.model_name}: render xong câu {utt_id} (infer_ms_avg={infer_ms_avg:.1f}ms, "
+                f"eff_ms={eff_ms_actual:.1f}ms, {eff_fps:.1f} FPS, {n_frames} khung)"
+            )
 
     def _get_master_start(self) -> float:
         if self.audio_track is not None and hasattr(self.audio_track, "get_master_start"):
@@ -732,10 +823,40 @@ class AvatarVideoTrack(VideoStreamTrack):
                 idx = self._shown_base[0]
             else:
                 idx = None
+        if idx is None and avatar.idle_range is not None:
+            return self._idle_loop_frame(avatar)
+        self._idle_phase = None
         if idx is None:
             idx = avatar.reserve_frame_sequence(1)[0]
         self._note_base(idx)
         return _prepare_frame(avatar.frames[idx])
+
+    def _idle_loop_frame(self, avatar) -> np.ndarray:
+        """Hình chờ: đung đưa chậm trong đoạn khung gốc khép miệng, dùng chỉ số nguyên (không trộn mờ)."""
+        a, b = avatar.idle_range
+        speed = max(0.5, float(getattr(avatar, "gesture_speed", 1.0)))
+        cycle = max(100.0, 4.0 * max(1, b - a)) / speed  # số khung cho một vòng đi và về
+        if self._idle_phase is None:
+            shown = self._shown_base
+            if shown is not None and not a - 1 <= shown[0] <= b + 1 and self._last_shown is not None:
+                # Câu bị ngắt giữa chừng ở tư thế khác: hòa hình ngắn thay vì nhảy
+                self._dissolve = (self._last_shown, IDLE_DISSOLVE)
+            at = float(np.clip(((shown[0] if shown else a) - a) / float(max(1, b - a)), 0.0, 1.0))
+            phase = float(np.arccos(1.0 - 2.0 * at)) / (2.0 * np.pi)
+            self._idle_phase = phase if (shown is None or shown[1] >= 0) else 1.0 - phase
+        self._idle_phase = (self._idle_phase + 1.0 / cycle) % 1.0
+        self._idle_tick += 1
+        pos = a + (b - a) * 0.5 * (1.0 - float(np.cos(2.0 * np.pi * self._idle_phase)))
+        idx = min(b, max(a, int(round(pos))))
+        frame = avatar._apply_natural_head_motion(avatar.frames[idx], 0.0, self._idle_tick, audiotype=0)
+        self._shown_base = (idx, 1 if self._idle_phase < 0.5 else -1)
+        frame = _prepare_frame(frame)
+        if self._dissolve is not None:
+            old, left = self._dissolve
+            if old.shape == frame.shape:
+                frame = cv2.addWeighted(old, left / (IDLE_DISSOLVE + 1.0), frame, 1.0 - left / (IDLE_DISSOLVE + 1.0), 0)
+            self._dissolve = (old, left - 1) if left > 1 else None
+        return frame
 
     def _pick_frame(self, k: int) -> tuple[np.ndarray | None, bool]:
         """(khung k hoặc khung gần nhất trước nó, câu đã hết chưa)."""
@@ -753,6 +874,8 @@ class AvatarVideoTrack(VideoStreamTrack):
                 self._utt_frames.pop(key, None)
             if frame is not None and shown_k < len(self._base_indices):
                 self._note_base(self._base_indices[shown_k])
+                self._idle_phase = self._dissolve = None
+                self._last_shown = frame
             if shown_k != k:
                 self._mid_utterance_idle_cuts += 1
         return frame, False

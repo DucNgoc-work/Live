@@ -1,7 +1,7 @@
 {
   "author": "Lê Đức Ngọc",
   "default_avatar": "phuongloan",
-  "default_model": "wav2lip",
+  "default_model": "musetalk",
   "default_voice": "vi-VN-HoaiMyNeural",
   "port": 8030
 }

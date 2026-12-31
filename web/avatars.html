@@ -213,7 +213,8 @@
 <body>
   <header>
     <div class="brand">👤 LiveTalking Quản lý nhân vật</div>
-    <a href="/">Về trang chủ</a>
+    <span id="serverConnBadge" style="margin-left:auto;margin-right:12px;font-size:12px;opacity:.92;">● Đang kiểm tra...</span>
+    <a href="/" target="livetalking_home" onclick="return openLiveHome(event, '/')">Về trang chủ</a>
   </header>
 
   <div class="container">
@@ -564,7 +565,41 @@ async function submitCreate() {
   }
 }
 
+function openLiveHome(e, url) {
+  try {
+    if (window.opener && !window.opener.closed) {
+      window.opener.focus();
+      if (e) e.preventDefault();
+      return false;
+    }
+  } catch (_) {}
+  return true;
+}
+
+async function checkServerHealth(refreshIfOk) {
+  const badge = document.getElementById("serverConnBadge");
+  try {
+    const res = await fetch("/health", { cache: "no-store" });
+    const ok = Boolean(res.ok);
+    if (badge) {
+      badge.textContent = ok ? "● Đã kết nối" : "● Mất kết nối";
+      badge.style.color = ok ? "#bbf7d0" : "#fecaca";
+    }
+    if (ok && refreshIfOk) loadAvatars();
+  } catch (_) {
+    if (badge) {
+      badge.textContent = "● Mất kết nối";
+      badge.style.color = "#fecaca";
+    }
+  }
+}
+
 loadAvatars();
+checkServerHealth(false);
+window.addEventListener("pageshow", () => checkServerHealth(true));
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") checkServerHealth(true);
+});
   </script>
 
 

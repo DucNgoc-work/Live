@@ -477,23 +477,27 @@
       const ov = document.getElementById("livePausedOverlay");
       if (ov) ov.style.display = "none";
       els.pill.style.background = "#ecfdf5";
-      els.pill.style.borderColor = "#bbf7d0";
+      els.pill.style.borderColor = "#a7f3d0";
+      els.pill.style.color = "#059669";
       els.dot.style.background = "#22c55e";
       els.dot.style.boxShadow = "0 0 0 3px rgba(34, 197, 94, 0.22)";
       const connecting = Boolean(window.isAvatarConnecting && window.isAvatarConnecting());
-      els.statusText.textContent = connecting ? t.connecting : `${t.connected} (${lang})`;
+      els.statusText.textContent = connecting ? t.connecting : t.connected;
       els.toggleBtn.textContent = t.stop;
       els.toggleBtn.style.background = "#ef4444";
+      els.toggleBtn.style.boxShadow = "0 2px 6px rgba(239, 68, 68, 0.18)";
       els.liveBadge.style.display = connecting ? "none" : "inline-flex";
       if (!connecting) startTimer();
     } else {
       els.pill.style.background = "#f1f5f9";
       els.pill.style.borderColor = "#e2e8f0";
+      els.pill.style.color = "#64748b";
       els.dot.style.background = "#9ca3af";
       els.dot.style.boxShadow = "none";
       els.statusText.textContent = t.disconnected;
       els.toggleBtn.textContent = t.start;
       els.toggleBtn.style.background = "#2563eb";
+      els.toggleBtn.style.boxShadow = "0 2px 6px rgba(37, 99, 235, 0.18)";
       els.liveBadge.style.display = "none";
       stopTimer();
     }
@@ -554,6 +558,8 @@
     }
     const ov = document.getElementById("livePausedOverlay");
     if (ov) ov.style.display = "none";
+    const standbyOv = document.getElementById("ltStandbyOverlay");
+    if (standbyOv) standbyOv.classList.remove("show");
     // Áp dụng âm lượng ngay trong sự kiện click của người dùng để trình duyệt mở khóa autoplay có tiếng
     LiveAudioControl.apply();
     const { video } = getMediaElements();
@@ -638,28 +644,41 @@
       style.id = "live-control-console-style";
       style.textContent = `
         .lf-kill-preview { display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }
-        #live-control-console { margin-top: 12px; border: 1px solid #e2e8f0; border-radius: 12px; background: #fff; padding: 10px 14px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.04); font-family: inherit; }
-        #live-control-console .cc-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-        #live-control-console .cc-divider { height: 1px; background: #f1f5f9; margin: 1px 0; }
-        #live-control-console .cc-left, #live-control-console .cc-right { display: flex; align-items: center; gap: 8px; }
-        #live-control-console .cc-timer { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; font-size: 13px; font-weight: 600; color: #1e293b; background: #f8fafc; border: 1px solid #e2e8f0; padding: 4px 10px; border-radius: 8px; }
-        #live-control-console .cc-live-badge { font-size: 11px; font-weight: 700; color: #ef4444; background: #fef2f2; border: 1px solid #fca5a5; padding: 3px 8px; border-radius: 6px; align-items: center; gap: 4px; animation: ccPulse 1.8s infinite; }
+        #live-control-console, #live-control-console * { box-sizing: border-box; }
+        #live-control-console { margin-top: 10px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; box-shadow: 0 3px 10px rgba(15, 23, 42, 0.035); padding: 9px 12px; display: flex; flex-direction: column; gap: 7px; font-family: inherit; min-width: 0; }
+        #live-control-console .cc-divider { height: 1px; background: #f1f5f9; width: 100%; margin: 0; }
+        #live-control-console .cc-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; margin: 0; padding: 0; flex-wrap: nowrap; }
+        @media (max-width: 640px) { #live-control-console .cc-row { flex-wrap: wrap; } #live-control-console .cc-right { width: 100%; min-width: 0; max-width: none; } }
+        #live-control-console .cc-left { display: flex; align-items: center; gap: 6px; min-height: 30px; margin: 0; padding: 0; min-width: 0; }
+        #live-control-console .cc-right { display: flex; align-items: center; gap: 6px; min-height: 30px; margin: 0; padding: 0; width: 248px; min-width: 248px; max-width: 248px; flex-shrink: 0; }
+        #live-control-console .cc-timer { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 30px; margin: 0; padding: 0 9px; border-radius: 8px; background: #f8fafc; border: 1px solid #e2e8f0; font-size: 12.5px; font-weight: 600; line-height: 1; color: #1e293b; font-variant-numeric: tabular-nums; white-space: nowrap; transition: all 0.18s ease; }
+        #live-control-console .cc-timer svg { width: 13px; height: 13px; flex-shrink: 0; }
+        #live-control-console .cc-live-badge { height: 30px; margin: 0; padding: 0 9px; border-radius: 999px; background: #fef2f2; border: 1px solid #fecaca; color: #ef4444; font-size: 11px; font-weight: 700; line-height: 1; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; transition: all 0.18s ease; animation: ccPulse 1.8s infinite; }
         @keyframes ccPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
-        #live-control-console .cc-speed-sel { border: 1px solid #cbd5e1; border-radius: 8px; padding: 4px 10px; font-size: 12.5px; font-weight: 600; color: #1e293b; background: #fff; cursor: pointer; outline: none; }
-        #live-control-console .cc-vol-wrap { display: inline-flex; align-items: center; gap: 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 4px 10px; }
-        #live-control-console .cc-mute-btn { border: none; background: transparent; padding: 0; margin: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
-        #live-control-console .cc-vol-slider { -webkit-appearance: none; appearance: none; width: 76px; height: 5px; border-radius: 999px; outline: none; cursor: pointer; }
-        #live-control-console .cc-vol-slider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 13px; height: 13px; border-radius: 50%; background: #2563eb; border: 2px solid #fff; box-shadow: 0 1px 3px rgba(37,99,235,.45); cursor: pointer; }
-        #live-control-console .cc-status-pill { display: inline-flex; align-items: center; gap: 7px; padding: 4px 12px; border-radius: 999px; border: 1px solid #e2e8f0; font-size: 13px; font-weight: 600; color: #1e293b; background: #f1f5f9; transition: all .2s; }
-        #live-control-console .cc-dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; transition: all .2s; }
-        #live-control-console .cc-switch { position: relative; width: 40px; height: 22px; cursor: pointer; }
-        #live-control-console .cc-switch input { opacity: 0; width: 0; height: 0; }
-        #live-control-console .cc-slider { position: absolute; inset: 0; background: #cbd5e1; border-radius: 999px; transition: .2s; }
-        #live-control-console .cc-slider:before { content: ''; position: absolute; height: 16px; width: 16px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .2s; box-shadow: 0 1px 2px rgba(0,0,0,.15); }
+        #live-control-console .cc-speed-sel { display: inline-flex; align-items: center; height: 30px; line-height: 28px; width: 62px; min-width: 62px; flex-shrink: 0; margin: 0; padding: 0 5px 0 8px; border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff; color: #1e293b; font-size: 12.5px; font-weight: 600; cursor: pointer; outline: none; white-space: nowrap; transition: all 0.18s ease; }
+        #live-control-console .cc-speed-sel:hover { border-color: #cbd5e1; }
+        #live-control-console .cc-vol-wrap { flex: 1; min-width: 0; display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; height: 30px; margin: 0; padding: 0 9px 0 3px; line-height: 1; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 999px; white-space: nowrap; transition: all 0.18s ease; }
+        #live-control-console .cc-play-btn { width: 24px; height: 24px; min-width: 24px; min-height: 24px; border-radius: 50%; border: none; background: #2563eb; color: #fff; display: inline-flex; align-items: center; justify-content: center; padding: 0; margin: 0; flex-shrink: 0; cursor: pointer; transition: all 0.18s ease; }
+        #live-control-console .cc-play-btn:hover { background: #3b82f6; box-shadow: 0 2px 5px rgba(37, 99, 235, 0.22); }
+        #live-control-console .cc-play-btn:active { transform: scale(0.95); }
+        #live-control-console .cc-mute-btn { width: 18px; height: 18px; border: none; background: transparent; padding: 0; margin: 0; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer; transition: all 0.18s ease; }
+        #live-control-console .cc-mute-btn svg { width: 14px; height: 14px; }
+        #live-control-console .cc-vol-slider { -webkit-appearance: none; appearance: none; flex: 1; min-width: 48px; width: auto; height: 3.5px; margin: 0; padding: 0; border-radius: 999px; outline: none; cursor: pointer; }
+        #live-control-console .cc-vol-slider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 11px; height: 11px; border-radius: 50%; background: #2563eb; border: 2px solid #ffffff; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2); cursor: pointer; }
+        #live-control-console .cc-vol-pct { margin: 0; min-width: 30px; font-size: 12px; font-weight: 600; color: #64748b; font-variant-numeric: tabular-nums; line-height: 1; text-align: right; }
+        #live-control-console .cc-status-pill { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; margin: 0; padding: 0 11px; border-radius: 999px; border: 1px solid #e2e8f0; background: #f1f5f9; color: #64748b; font-size: 12.5px; font-weight: 600; line-height: 1; white-space: nowrap; transition: all 0.18s ease; }
+        #live-control-console .cc-dot { width: 7px; height: 7px; border-radius: 50%; background: #9ca3af; transition: all 0.18s ease; flex-shrink: 0; }
+        #live-control-console .cc-switch { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 20px; margin: 0; padding: 0; border-radius: 999px; cursor: pointer; flex-shrink: 0; }
+        #live-control-console .cc-switch input { opacity: 0; width: 0; height: 0; margin: 0; position: absolute; }
+        #live-control-console .cc-slider { position: absolute; inset: 0; background: #cbd5e1; border-radius: 999px; transition: all 0.18s ease; }
+        #live-control-console .cc-slider:before { content: ''; position: absolute; height: 14px; width: 14px; left: 3px; top: 3px; background: #ffffff; border-radius: 50%; transition: all 0.18s ease; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.16); }
         #live-control-console input:checked + .cc-slider { background: #22c55e; }
-        #live-control-console input:checked + .cc-slider:before { transform: translateX(18px); }
-        #live-control-console button.cc-btn-act { border: none; border-radius: 8px; padding: 6px 14px; font-size: 13px; font-weight: 600; color: #fff; cursor: pointer; }
-        #live-control-console .cc-btn-reconnect { background: #eff6ff; color: #2563eb; border: 1px solid #bfdbfe; border-radius: 8px; padding: 6px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+        #live-control-console input:checked + .cc-slider:before { transform: translateX(16px); }
+        #live-control-console button.cc-btn-act { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 30px; margin: 0; padding: 0 10px; border: none; border-radius: 8px; font-size: 12.5px; font-weight: 600; line-height: 1; color: #ffffff; white-space: nowrap; cursor: pointer; box-shadow: 0 2px 6px rgba(37, 99, 235, 0.18); transition: all 0.18s ease; }
+        #live-control-console button.cc-btn-act:hover { transform: translateY(-1px); filter: brightness(1.05); }
+        #live-control-console button.cc-btn-act:active { transform: translateY(0); }
+        #live-control-console .cc-btn-reconnect { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 30px; margin: 0; padding: 0 10px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; color: #334155; font-size: 12.5px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer; transition: all 0.18s ease; }
+        #live-control-console .cc-btn-reconnect:hover { background: #f8fafc; border-color: #cbd5e1; color: #0f172a; }
       `;
       document.head.appendChild(style);
     }
@@ -681,8 +700,8 @@
           </select>
           <div class="cc-vol-wrap">
             <button type="button" class="cc-play-btn" title="Phát / Tạm dừng âm thanh">
-              <svg class="ic-play" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-              <svg class="ic-pause" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style="display:none"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+              <svg class="ic-play" width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+              <svg class="ic-pause" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" style="display:none"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
             </button>
             <button type="button" class="cc-mute-btn" aria-pressed="${isMuted}">${isMuted ? SVG_VOL_OFF : SVG_VOL_ON}</button>
             <input type="range" class="cc-vol-slider" min="0" max="1" step="0.05" value="${isMuted ? 0 : currentVolume}">
@@ -726,7 +745,7 @@
     els.volSlider.addEventListener("input", () => LiveAudioControl.setVolume(els.volSlider.value));
     els.volSlider.addEventListener("change", () => LiveAudioControl.setVolume(els.volSlider.value));
     els.chk.onchange = () => (els.chk.checked ? executeStart() : executeStop());
-    els.toggleBtn.onclick = () => (isLive ? executeStop() : executeStart());
+    els.toggleBtn.onclick = () => (checkIsLive() ? executeStop() : executeStart());
     els.reconnectBtn.onclick = executeReconnect;
 
     // Giữ nguyên âm lượng và trạng thái tắt/bật tiếng khi đổi nhân vật

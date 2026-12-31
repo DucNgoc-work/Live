@@ -17,46 +17,157 @@ from utils.audio import (
     sanitize_pcm16_for_webrtc,
     trim_silence_pcm,
 )
+from utils.device import on_gpu_thread
 from utils.logger import get_logger
 
 logger = get_logger("XTTSTTS")
 
 _LOCAL_ENGINE = None
 _LOCAL_ENGINE_BACKEND = ""
+_LOCAL_ONNX_ENGINE = None
+_FORCE_ONNX_FALLBACK = False
 _LOCAL_ENGINE_LOCK = threading.Lock()
+_ONNX_LOCK = threading.Lock()
 _CLONED_VOICE_CACHE: dict[tuple[str, int, int], str] = {}
+_ONNX_VOICE_CACHE: dict[tuple[str, int, int], str] = {}
 
 
-def _get_local_vieneu():
-    """Khởi tạo singleton VieNeu-TTS cục bộ (ưu tiên PyTorch CUDA GPU, fallback ONNX nếu cần)."""
+def _disable_vieneu_cudagraph(engine) -> None:
+    """Tắt CUDA Graph toàn cục (use_fused / use_cudagraph) trong VieNeu v3 Turbo
+    để không xung đột cudaErrorStreamCaptureInvalidated với luồng render avatar."""
+    if os.getenv("VIENEU_ALLOW_CUDAGRAPH", "").strip() == "1":
+        return
+    os.environ["VIENEU_FUSED_FRAME"] = "0"
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.backends.cudnn.benchmark = False
+    except Exception:
+        pass
+
+    visited: set[int] = set()
+    stack = [engine]
+    while stack:
+        obj = stack.pop()
+        if obj is None or id(obj) in visited:
+            continue
+        visited.add(id(obj))
+        for flag in ("use_fused", "use_cudagraph"):
+            if hasattr(obj, flag):
+                try:
+                    setattr(obj, flag, False)
+                except Exception:
+                    pass
+        for attr in ("_batch_engine", "batch_engine", "_serve_engine", "engine", "_engine"):
+            child = getattr(obj, attr, None)
+            if child is not None and id(child) not in visited:
+                stack.append(child)
+
+
+@on_gpu_thread
+def _load_vieneu_on_gpu():
+    """Nạp singleton VieNeu-TTS cục bộ trên đúng luồng gpu-worker (đã tắt CUDA Graph)."""
     global _LOCAL_ENGINE, _LOCAL_ENGINE_BACKEND
-    with _LOCAL_ENGINE_LOCK:
-        if _LOCAL_ENGINE is not None:
-            return _LOCAL_ENGINE, _LOCAL_ENGINE_BACKEND
+    if _LOCAL_ENGINE is not None:
+        return _LOCAL_ENGINE, _LOCAL_ENGINE_BACKEND
 
+    if os.getenv("VIENEU_ALLOW_CUDAGRAPH", "").strip() != "1":
+        os.environ["VIENEU_FUSED_FRAME"] = "0"
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.backends.cudnn.benchmark = False
+    except Exception:
+        pass
+
+    from vieneu import Vieneu
+
+    force_backend = os.getenv("VIENEU_BACKEND", "").strip().lower()
+    attempts = [force_backend] if force_backend else ["auto", "onnx"]
+    last_exc = None
+    for mode in attempts:
+        try:
+            engine = Vieneu() if mode in ("", "auto") else Vieneu(backend=mode)
+            _disable_vieneu_cudagraph(engine)
+            backend = str(getattr(engine, "backend", mode or "pytorch"))
+            _LOCAL_ENGINE = engine
+            _LOCAL_ENGINE_BACKEND = backend
+            logger.info(
+                f"Đã nạp VieNeu-TTS cục bộ (backend={backend}, cudagraph=off, sr={getattr(engine, 'sample_rate', 48000)}Hz)"
+            )
+            return _LOCAL_ENGINE, _LOCAL_ENGINE_BACKEND
+        except Exception as exc:
+            last_exc = exc
+            logger.warning(f"Không nạp được VieNeu-TTS backend='{mode}': {exc}")
+
+    raise RuntimeError(f"Không khởi tạo được VieNeu-TTS cục bộ: {last_exc}")
+
+
+def _get_local_onnx_engine():
+    """Khởi tạo singleton VieNeu-TTS chế độ ONNX CPU dự phòng (không dùng GPU/CUDA)."""
+    global _LOCAL_ONNX_ENGINE
+    with _ONNX_LOCK:
+        if _LOCAL_ONNX_ENGINE is not None:
+            return _LOCAL_ONNX_ENGINE
         from vieneu import Vieneu
 
-        force_backend = os.getenv("VIENEU_BACKEND", "").strip().lower()
-        attempts = [force_backend] if force_backend else ["auto", "onnx"]
-        last_exc = None
-        for mode in attempts:
-            try:
-                if mode in ("", "auto"):
-                    engine = Vieneu()
-                else:
-                    engine = Vieneu(backend=mode)
-                backend = str(getattr(engine, "backend", mode or "pytorch"))
-                _LOCAL_ENGINE = engine
-                _LOCAL_ENGINE_BACKEND = backend
-                logger.info(
-                    f"Đã nạp VieNeu-TTS cục bộ (backend={backend}, sr={getattr(engine, 'sample_rate', 48000)}Hz)"
-                )
-                return _LOCAL_ENGINE, _LOCAL_ENGINE_BACKEND
-            except Exception as exc:
-                last_exc = exc
-                logger.warning(f"Không nạp được VieNeu-TTS backend='{mode}': {exc}")
+        engine = Vieneu(backend="onnx")
+        _LOCAL_ONNX_ENGINE = engine
+        logger.warning(
+            f"Đã kích hoạt VieNeu-TTS ONNX/CPU dự phòng (sr={getattr(engine, 'sample_rate', 48000)}Hz)."
+        )
+        return _LOCAL_ONNX_ENGINE
 
-        raise RuntimeError(f"Không khởi tạo được VieNeu-TTS cục bộ: {last_exc}")
+
+def _run_engine_infer(engine, text: str, wav_path: str, voice_key: tuple, cache: dict) -> np.ndarray:
+    cached_name = cache.get(voice_key)
+    audio = None
+    if cached_name:
+        try:
+            audio = engine.infer(text, voice=cached_name)
+        except Exception:
+            cache.pop(voice_key, None)
+            audio = None
+
+    if audio is None:
+        if hasattr(engine, "add_voice"):
+            alias = "lt_" + hashlib.sha1(repr(voice_key).encode("utf-8")).hexdigest()[:12]
+            try:
+                engine.add_voice(alias, wav_path)
+                cache[voice_key] = alias
+                audio = engine.infer(text, voice=alias)
+            except Exception as exc:
+                logger.warning(f"add_voice thất bại ({exc}) -> dùng infer(ref_audio) trực tiếp.")
+                audio = engine.infer(text, ref_audio=wav_path, denoise=True)
+        else:
+            audio = engine.infer(text, ref_audio=wav_path, denoise=True)
+    return audio
+
+
+@on_gpu_thread
+def _infer_vieneu_on_gpu(text: str, wav_path: str, voice_key: tuple) -> tuple[np.ndarray, int, str]:
+    """Chạy suy luận VieNeu PyTorch trên đúng luồng gpu-worker chung với model avatar."""
+    engine, backend = _load_vieneu_on_gpu()
+    _disable_vieneu_cudagraph(engine)
+    sr = int(getattr(engine, "sample_rate", 48000) or 48000)
+    audio = _run_engine_infer(engine, text, wav_path, voice_key, _CLONED_VOICE_CACHE)
+    return audio, sr, backend
+
+
+def _infer_vieneu_on_cpu_onnx(text: str, wav_path: str, voice_key: tuple) -> tuple[np.ndarray, int, str]:
+    """Chạy suy luận VieNeu ONNX trên CPU (tách biệt hoàn toàn khỏi CUDA context)."""
+    engine = _get_local_onnx_engine()
+    sr = int(getattr(engine, "sample_rate", 48000) or 48000)
+    with _ONNX_LOCK:
+        audio = _run_engine_infer(engine, text, wav_path, voice_key, _ONNX_VOICE_CACHE)
+    return audio, sr, "onnx"
+
+
+def _is_cuda_conflict_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("cuda", "capture", "out of memory", "cudnn", "cublas", "device-side assert"))
 
 
 class XTTSTTS:
@@ -100,42 +211,34 @@ class XTTSTTS:
         return host not in ("", "127.0.0.1", "localhost", "::1")
 
     def _synthesize_local_sync(self, text: str, wav_path: str) -> bytes:
-        engine, backend = _get_local_vieneu()
-        self.active_backend = f"vieneu_{backend}"
-        sr = int(getattr(engine, "sample_rate", 48000) or 48000)
-
+        global _FORCE_ONNX_FALLBACK
         st = os.stat(wav_path)
         voice_key = (wav_path, int(st.st_mtime), int(st.st_size))
 
-        with _LOCAL_ENGINE_LOCK:
-            cached_name = _CLONED_VOICE_CACHE.get(voice_key)
-            audio = None
-            if cached_name:
-                try:
-                    audio = engine.infer(text, voice=cached_name)
-                except Exception:
-                    _CLONED_VOICE_CACHE.pop(voice_key, None)
-                    audio = None
+        force_env = os.getenv("VIENEU_BACKEND", "").strip().lower()
+        use_onnx = _FORCE_ONNX_FALLBACK or force_env == "onnx"
+        if use_onnx:
+            audio, sr, backend = _infer_vieneu_on_cpu_onnx(text, wav_path, voice_key)
+        else:
+            try:
+                audio, sr, backend = _infer_vieneu_on_gpu(text, wav_path, voice_key)
+            except Exception as exc:
+                if not _is_cuda_conflict_error(exc):
+                    raise
+                logger.warning(
+                    f"VieNeu-TTS GPU gặp lỗi CUDA ({exc}) -> tự động chuyển sang ONNX/CPU dự phòng để tiếp tục clone giọng."
+                )
+                with _LOCAL_ENGINE_LOCK:
+                    _FORCE_ONNX_FALLBACK = True
+                audio, sr, backend = _infer_vieneu_on_cpu_onnx(text, wav_path, voice_key)
 
-            if audio is None:
-                if hasattr(engine, "add_voice"):
-                    alias = "lt_" + hashlib.sha1(repr(voice_key).encode("utf-8")).hexdigest()[:12]
-                    try:
-                        engine.add_voice(alias, wav_path)
-                        _CLONED_VOICE_CACHE[voice_key] = alias
-                        audio = engine.infer(text, voice=alias)
-                    except Exception as exc:
-                        logger.warning(f"add_voice thất bại ({exc}) -> dùng infer(ref_audio) trực tiếp.")
-                        audio = engine.infer(text, ref_audio=wav_path, denoise=True)
-                else:
-                    audio = engine.infer(text, ref_audio=wav_path, denoise=True)
-
+        self.active_backend = f"vieneu_{backend}"
         arr = np.asarray(audio, dtype=np.float32).reshape(-1)
         if arr.size == 0:
             raise RuntimeError("VieNeu-TTS trả về âm thanh rỗng (0 mẫu).")
         arr = normalize_audio(arr, target_peak=0.88)
         pcm16 = (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16)
-        pcm16 = trim_silence_pcm(pcm16, sample_rate=sr, threshold_db=-38.0, pad_ms=40)
+        pcm16 = trim_silence_pcm(pcm16, sample_rate=sr, threshold_db=-40.0, keep_lead_ms=70, keep_trail_ms=130)
         pcm16 = sanitize_pcm16_for_webrtc(pcm16, sample_rate=sr, target_peak=0.88, fade_ms=5.0)
         return pcm16_to_wav_bytes(pcm16, sample_rate=sr)
 

@@ -45,7 +45,8 @@ def model_offset(avatar, avatar_id: str, max_frames: int):
             for k, p in zip(batch, preds):
                 y1, y2, x1, x2 = avatar.get_face_yxyx(k, avatar.frames[k].shape[:2])
                 real = cv2.resize(avatar.frames[k][y1:y2, x1:x2], (96, 96), interpolation=cv2.INTER_AREA)
-                p = cv2.resize(p, (96, 96), interpolation=cv2.INTER_AREA)
+                # Đưa về hộp mặt gốc trước (Wav2Lip xuất ảnh đã xoay thẳng)
+                p = cv2.resize(avatar._pred_to_box(p, k, (y1, y2, x1, x2)), (96, 96), interpolation=cv2.INTER_AREA)
                 total += float(np.abs(p[54:88, 24:72].astype(np.float32) - real[54:88, 24:72]).mean())
         err.append(total / len(ks))
     e = np.array(err)

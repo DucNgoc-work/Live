@@ -54,7 +54,7 @@ class FaceAlignment:
         network_size = int(network_size)
 
         if 'cuda' in device:
-            torch.backends.cudnn.benchmark = True
+            torch.backends.cudnn.benchmark = False
 
         # Get the face detector
         face_detector_module = __import__('avatars.wav2lip.face_detection.detection.' + face_detector,

@@ -13,7 +13,7 @@ def get_crop_box(box, expand):
     return crop_box, s
 
 
-def face_seg(image, mode="raw", fp=None):
+def face_seg(image, mode="jaw", fp=None):
     """
     对图像进行面部解析，生成面部区域的掩码。
 
@@ -32,7 +32,7 @@ def face_seg(image, mode="raw", fp=None):
     return seg_image
 
 
-def get_image(image, face, face_box, upper_boundary_ratio=0.5, expand=1.5, mode="raw", fp=None):
+def get_image(image, face, face_box, upper_boundary_ratio=0.5, expand=1.5, mode="jaw", fp=None):
     """
     将裁剪的面部图像粘贴回原始图像，并进行一些处理。
 
@@ -78,7 +78,7 @@ def get_image(image, face, face_box, upper_boundary_ratio=0.5, expand=1.5, mode=
     
     
     # 对掩码进行高斯模糊，使边缘更平滑
-    blur_kernel_size = int(0.05 * ori_shape[0] // 2 * 2) + 1  # 计算模糊核大小
+    blur_kernel_size = max(5, int(0.06 * ori_shape[0]) | 1)  # 计算模糊核大小
     mask_array = cv2.GaussianBlur(np.array(modified_mask_image), (blur_kernel_size, blur_kernel_size), 0)  # 高斯模糊
     #mask_array = np.array(modified_mask_image)
     mask_image = Image.fromarray(mask_array)  # 将模糊后的掩码转换回 PIL 图像
@@ -109,7 +109,7 @@ def get_image_blending(image, face, face_box, mask_array, crop_box):
     return body[:,:,::-1]
 
 
-def get_image_prepare_material(image, face_box, upper_boundary_ratio=0.5, expand=1.5, fp=None, mode="raw"):
+def get_image_prepare_material(image, face_box, upper_boundary_ratio=0.5, expand=1.5, fp=None, mode="jaw"):
     body = Image.fromarray(image[:,:,::-1])
 
     x, y, x1, y1 = face_box

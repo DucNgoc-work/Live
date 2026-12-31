@@ -167,7 +167,7 @@
           e.preventDefault();
           input.value = av.id;
           const modelSel = document.getElementById("avatarModel");
-          if (modelSel && av.model) {
+          if (modelSel && av.model && !window._userPinnedModel) {
             const targetModel = String(av.model).trim().toLowerCase();
             if (Array.from(modelSel.options).some((o) => o.value === targetModel)) {
               modelSel.value = targetModel;

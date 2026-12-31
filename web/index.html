@@ -6,7 +6,7 @@
   <title>Live Talking Avatar - Lê Đức Ngọc</title>
   <style>
     :root {
-      --bg: #f3f5fb;
+      --bg: #f5f7fb;
       --card: #ffffff;
       --border: #e2e8f0;
       --border-strong: #cbd5e1;
@@ -21,11 +21,11 @@
       --header-end: #3b5bdb;
       --danger: #ef4444;
       --success: #10b981;
-      --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05), 0 6px 18px rgba(15, 23, 42, 0.03);
-      --shadow-card-hover: 0 6px 20px rgba(37, 99, 235, 0.09);
-      --radius-card: 12px;
+      --shadow-card: 0 4px 20px rgba(15, 23, 42, 0.04);
+      --shadow-card-hover: 0 6px 22px rgba(37, 99, 235, 0.09);
+      --radius-card: 14px;
       --radius-control: 8px;
-      --control-h: 38px;
+      --control-h: 36px;
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; }
@@ -43,32 +43,32 @@
       width: 100%;
       background: linear-gradient(90deg, var(--header-start) 0%, var(--header-end) 100%);
       color: #fff;
-      padding: 0 24px;
-      height: 60px;
+      padding: 0 20px;
+      height: 54px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 12px;
       box-shadow: 0 2px 12px rgba(47, 73, 198, 0.24);
       position: sticky;
       top: 0;
       z-index: 100;
     }
     .brand {
-      font-size: 18px;
+      font-size: 16.5px;
       font-weight: 700;
       letter-spacing: -0.02em;
       display: inline-flex;
       align-items: center;
-      gap: 10px;
+      gap: 9px;
       color: #fff;
       white-space: nowrap;
       flex-shrink: 0;
     }
     .brand-logo {
-      width: 34px;
-      height: 34px;
-      border-radius: 10px;
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
       background: rgba(255, 255, 255, 0.18);
       border: 1px solid rgba(255, 255, 255, 0.28);
       display: inline-flex;
@@ -79,20 +79,20 @@
     .header-right {
       display: inline-flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       margin-left: auto;
       min-width: 0;
     }
-    #mainHeaderRightGroup { order: 1; gap: 10px !important; margin-left: 0 !important; }
+    #mainHeaderRightGroup { order: 1; gap: 8px !important; margin-left: 0 !important; }
     .lang-link {
       order: 1;
       color: #fff;
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 600;
       text-decoration: none;
       background: rgba(255, 255, 255, 0.16);
       border: 1px solid rgba(255, 255, 255, 0.3);
-      padding: 6px 12px;
+      padding: 5px 11px;
       border-radius: 999px;
       white-space: nowrap;
     }
@@ -101,19 +101,19 @@
       order: 1;
       background: #fff;
       color: var(--text);
-      padding: 6px 13px;
+      padding: 5px 11px;
       border-radius: 999px;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 600;
       display: inline-flex;
       align-items: center;
-      gap: 7px;
+      gap: 6px;
       white-space: nowrap;
       box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
     }
     .status-badge .dot {
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
       background: var(--danger);
       flex-shrink: 0;
@@ -126,13 +126,13 @@
       order: 2;
       display: inline-flex;
       align-items: center;
-      gap: 7px;
+      gap: 6px;
       background: rgba(255, 255, 255, 0.15);
       border: 1px solid rgba(255, 255, 255, 0.28);
       color: #fff;
-      padding: 5px 12px;
+      padding: 4px 11px;
       border-radius: 999px;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 600;
       white-space: nowrap;
       max-width: 190px;
@@ -158,84 +158,94 @@
     .container {
       width: 100%;
       max-width: 1480px;
-      margin: 20px auto 36px;
-      padding: 0 24px;
+      margin: 12px auto 24px;
+      padding: 0 20px;
     }
 
-    /* ===== Quick Nav (3 equal columns) ===== */
+    /* ===== Quick Nav (3 equal rectangular cards) ===== */
     .quick-nav {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 16px;
-      margin-bottom: 20px;
+      gap: 12px;
+      width: 100%;
+      margin-bottom: 14px;
     }
     .quick-card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-card);
-      padding: 15px 18px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 10px 14px;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
       text-decoration: none;
-      color: var(--text);
-      box-shadow: var(--shadow-card);
+      color: #0f172a;
       display: flex;
       align-items: center;
-      gap: 14px;
-      transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+      gap: 12px;
       min-width: 0;
+      transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
     }
     .quick-card:hover {
+      border-color: #3b82f6;
+      background: #f8fafc;
       transform: translateY(-1px);
-      border-color: var(--primary-border);
-      box-shadow: var(--shadow-card-hover);
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.08);
     }
     .quick-card .icon {
-      width: 42px;
-      height: 42px;
-      border-radius: 10px;
-      background: var(--primary-soft);
+      width: 36px;
+      height: 36px;
+      border-radius: 8px;
+      background: #eff6ff;
       color: var(--primary);
       border: 1px solid #dbeafe;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 19px;
+      font-size: 16px;
       flex-shrink: 0;
     }
-    .quick-card-body { min-width: 0; flex: 1; }
+    .quick-card-body {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      flex: 1;
+    }
     .quick-card .title {
-      font-weight: 600;
-      font-size: 14.5px;
-      color: var(--text);
+      font-weight: 700;
+      font-size: 13.5px;
+      color: #0f172a;
       line-height: 1.3;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
     .quick-card .sub {
-      font-size: 12.5px;
-      color: var(--muted);
-      margin-top: 2px;
+      font-weight: 400;
+      font-size: 12px;
+      color: #64748b;
+      line-height: 1.3;
+      margin-top: 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
-    /* ===== Main 2-column grid (56% / 44%) ===== */
+    /* ===== Main 2-column grid (59% / 41%) ===== */
     .grid {
       display: grid;
-      grid-template-columns: minmax(0, 56fr) minmax(0, 44fr);
-      gap: 20px;
+      grid-template-columns: minmax(0, 59fr) minmax(0, 41fr);
+      gap: 16px;
       align-items: start;
     }
-    .col { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
-    .col-right { gap: 16px; }
+    .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+    .col-right { gap: 12px; }
 
     /* ===== Cards ===== */
     .card {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: var(--radius-card);
-      padding: 18px 20px;
+      padding: 14px 16px;
       box-shadow: var(--shadow-card);
       min-width: 0;
     }
@@ -243,30 +253,30 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      margin-bottom: 14px;
+      gap: 10px;
+      margin-bottom: 10px;
       flex-wrap: wrap;
     }
     .card-title {
-      font-size: 15px;
+      font-size: 14.5px;
       font-weight: 600;
       margin: 0;
       display: inline-flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
       color: var(--text);
       letter-spacing: -0.01em;
     }
     .card-title-icon {
-      width: 26px;
-      height: 26px;
+      width: 24px;
+      height: 24px;
       border-radius: 7px;
       background: var(--primary-soft);
       color: var(--primary);
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 13.5px;
+      font-size: 13px;
       flex-shrink: 0;
     }
 
@@ -295,24 +305,25 @@
       transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
     select {
-      line-height: 36px !important;
+      line-height: 34px !important;
       padding: 0 11px !important;
       white-space: nowrap !important;
       cursor: pointer;
     }
     #mainUiLangSelect {
-      height: 34px !important;
-      line-height: 32px !important;
+      height: 32px !important;
+      line-height: 30px !important;
       padding: 0 10px !important;
       background-color: rgba(255, 255, 255, 0.16) !important;
     }
     input:focus, select:focus, textarea:focus {
       border-color: var(--primary);
-      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
     }
     textarea {
-      height: 112px;
-      padding: 10px 12px;
+      height: 100px;
+      padding: 9px 11px;
+      border-radius: 10px;
       resize: vertical;
       line-height: 1.5;
     }
@@ -337,6 +348,7 @@
     .btn-primary {
       background: var(--primary);
       color: #fff;
+      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.18);
     }
     .btn-primary:hover { background: var(--primary-hover); }
     .btn-outline {
@@ -365,9 +377,9 @@
     .avatar-toolbar {
       display: flex;
       align-items: flex-end;
-      gap: 10px;
+      gap: 8px;
       flex-wrap: wrap;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
     .avatar-field-wrap {
       position: relative;
@@ -382,7 +394,7 @@
     }
     .avatar-toolbar input[type="text"],
     .avatar-toolbar select {
-      height: 38px;
+      height: 36px;
       border-radius: 8px;
       border-color: #e2e8f0;
     }
@@ -394,7 +406,7 @@
       flex-wrap: nowrap;
     }
     .stage-btn-group .btn {
-      height: 38px;
+      height: 36px;
       padding: 0 12px;
       border-radius: 8px;
       border-color: #e2e8f0;
@@ -448,7 +460,7 @@
     }
     .ap-arrow {
       right: 10px !important;
-      bottom: 11px !important;
+      bottom: 10px !important;
       color: #64748b !important;
     }
 
@@ -478,15 +490,28 @@
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
     }
 
-    /* ===== Harmonize #live-control-console injected by live-toggle.js ===== */
+    /* ===== Harmonize #live-control-console injected by live-toggle.js (2-row compact studio) ===== */
+    #live-control-console,
+    #live-control-console * {
+      box-sizing: border-box !important;
+    }
     #live-control-console {
-      margin-top: 12px !important;
-      border: 1px solid var(--border) !important;
-      border-radius: 10px !important;
-      background: #f8fafc !important;
-      padding: 10px 12px !important;
-      gap: 8px !important;
-      box-shadow: none !important;
+      margin-top: 10px !important;
+      background: #ffffff !important;
+      border: 1px solid #e2e8f0 !important;
+      border-radius: 12px !important;
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.035) !important;
+      padding: 9px 12px !important;
+      display: flex !important;
+      flex-direction: column !important;
+      gap: 7px !important;
+      min-width: 0 !important;
+    }
+    #live-control-console .cc-divider {
+      height: 1px !important;
+      background: #f1f5f9 !important;
+      width: 100% !important;
+      margin: 0 !important;
     }
     #live-control-console .cc-row {
       width: 100% !important;
@@ -494,70 +519,143 @@
       align-items: center !important;
       justify-content: space-between !important;
       gap: 8px !important;
+      min-height: 30px !important;
       flex-wrap: nowrap !important;
       margin: 0 !important;
       padding: 0 !important;
     }
-    #live-control-console .cc-left,
+    @media (max-width: 640px) {
+      #live-control-console .cc-row {
+        flex-wrap: wrap !important;
+      }
+      #live-control-console .cc-right {
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: none !important;
+      }
+    }
+    #live-control-console .cc-left {
+      display: flex !important;
+      align-items: center !important;
+      gap: 6px !important;
+      min-height: 30px !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      min-width: 0 !important;
+    }
     #live-control-console .cc-right {
       display: flex !important;
       align-items: center !important;
-      gap: 8px !important;
+      gap: 6px !important;
+      min-height: 30px !important;
       margin: 0 !important;
       padding: 0 !important;
+      width: 248px !important;
+      min-width: 248px !important;
+      max-width: 248px !important;
+      flex-shrink: 0 !important;
     }
-    #live-control-console .cc-divider { background: var(--border) !important; margin: 1px 0 !important; }
     #live-control-console .cc-timer,
-    #live-control-console .cc-vol-wrap {
-      box-sizing: border-box !important;
-      height: 36px !important;
-      background: #fff !important;
-      border: 1px solid var(--border-strong) !important;
-      border-radius: 8px !important;
-      display: inline-flex !important;
-      align-items: center !important;
+    #live-control-console .cc-speed-sel,
+    #live-control-console .cc-vol-wrap,
+    #live-control-console .cc-status-pill,
+    #live-control-console .cc-btn-act,
+    #live-control-console .cc-btn-reconnect {
+      height: 30px !important;
+      line-height: 1 !important;
+      white-space: nowrap !important;
       margin: 0 !important;
+      transition: all 0.18s ease !important;
     }
     #live-control-console .cc-timer {
-      padding: 0 10px !important;
-      gap: 6px !important;
+      display: inline-flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      gap: 5px !important;
+      padding: 0 9px !important;
+      border-radius: 8px !important;
+      background: #f8fafc !important;
+      border: 1px solid #e2e8f0 !important;
+      font-size: 12.5px !important;
+      font-weight: 600 !important;
+      color: #1e293b !important;
+      font-variant-numeric: tabular-nums !important;
+    }
+    #live-control-console .cc-timer svg {
+      width: 13px !important;
+      height: 13px !important;
+      flex-shrink: 0 !important;
+    }
+    #live-control-console .cc-live-badge {
+      height: 30px !important;
+      margin: 0 !important;
+      padding: 0 9px !important;
+      border-radius: 999px !important;
+      background: #fef2f2 !important;
+      border: 1px solid #fecaca !important;
+      color: #ef4444 !important;
+      font-size: 11px !important;
+      font-weight: 700 !important;
       line-height: 1 !important;
+      align-items: center !important;
+      justify-content: center !important;
+      gap: 4px !important;
+      white-space: nowrap !important;
+      transition: all 0.18s ease !important;
     }
     #live-control-console .cc-speed-sel {
-      box-sizing: border-box !important;
-      height: 36px !important;
-      background: #fff !important;
-      border: 1px solid var(--border-strong) !important;
+      display: inline-flex !important;
+      align-items: center !important;
+      width: 62px !important;
+      min-width: 62px !important;
+      flex-shrink: 0 !important;
+      padding: 0 5px 0 8px !important;
+      border: 1px solid #e2e8f0 !important;
       border-radius: 8px !important;
-      margin: 0 !important;
-      width: auto !important;
-      min-width: 72px !important;
-      padding: 0 8px 0 10px !important;
+      background: #ffffff !important;
+      color: #1e293b !important;
       font-size: 12.5px !important;
-      line-height: 34px !important;
-      white-space: nowrap !important;
+      font-weight: 600 !important;
+      line-height: 28px !important;
       vertical-align: middle !important;
     }
+    #live-control-console .cc-speed-sel:hover {
+      border-color: #cbd5e1 !important;
+    }
     #live-control-console .cc-vol-wrap {
-      padding: 0 10px 0 6px !important;
-      gap: 7px !important;
+      flex: 1 !important;
+      min-width: 0 !important;
+      display: inline-flex !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+      gap: 6px !important;
+      padding: 0 9px 0 3px !important;
+      background: #f8fafc !important;
+      border: 1px solid #e2e8f0 !important;
+      border-radius: 999px !important;
     }
     #live-control-console .cc-play-btn {
-      width: 28px !important;
-      height: 28px !important;
-      min-width: 28px !important;
-      min-height: 28px !important;
+      width: 24px !important;
+      height: 24px !important;
+      min-width: 24px !important;
+      min-height: 24px !important;
       margin: 0 !important;
       padding: 0 !important;
       border-radius: 50% !important;
+      background: #2563eb !important;
       display: inline-flex !important;
       align-items: center !important;
       justify-content: center !important;
       flex-shrink: 0 !important;
+      transition: all 0.18s ease !important;
+    }
+    #live-control-console .cc-play-btn:hover {
+      background: #3b82f6 !important;
+      box-shadow: 0 2px 5px rgba(37, 99, 235, 0.22) !important;
     }
     #live-control-console .cc-mute-btn {
-      width: 20px !important;
-      height: 20px !important;
+      width: 18px !important;
+      height: 18px !important;
       margin: 0 !important;
       padding: 0 !important;
       display: inline-flex !important;
@@ -565,36 +663,87 @@
       justify-content: center !important;
       flex-shrink: 0 !important;
     }
+    #live-control-console .cc-mute-btn svg {
+      width: 14px !important;
+      height: 14px !important;
+    }
     #live-control-console .cc-vol-slider {
-      width: 74px !important;
+      flex: 1 !important;
+      min-width: 48px !important;
+      width: auto !important;
+      height: 3.5px !important;
       margin: 0 !important;
+      padding: 0 !important;
+      border-radius: 999px !important;
     }
     #live-control-console .cc-vol-pct {
-      min-width: 32px !important;
+      min-width: 30px !important;
       margin: 0 !important;
+      font-size: 12px !important;
+      font-weight: 600 !important;
+      color: #64748b !important;
+      font-variant-numeric: tabular-nums !important;
       line-height: 1 !important;
       text-align: right !important;
     }
-    #live-control-console .cc-btn-act,
-    #live-control-console .cc-btn-reconnect {
-      height: 36px !important;
-      padding: 0 14px !important;
-      margin: 0 !important;
-      border-radius: 8px !important;
-      white-space: nowrap !important;
+    #live-control-console .cc-status-pill {
       display: inline-flex !important;
       align-items: center !important;
       justify-content: center !important;
-      box-sizing: border-box !important;
+      gap: 6px !important;
+      padding: 0 11px !important;
+      border-radius: 999px !important;
+      font-size: 12.5px !important;
+      font-weight: 600 !important;
+    }
+    #live-control-console .cc-dot {
+      width: 7px !important;
+      height: 7px !important;
+      flex-shrink: 0 !important;
+    }
+    #live-control-console .cc-switch {
+      display: inline-flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      width: 36px !important;
+      height: 20px !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      border-radius: 999px !important;
+      flex-shrink: 0 !important;
+    }
+    #live-control-console .cc-btn-act,
+    #live-control-console .cc-btn-reconnect {
+      flex: 1 1 0 !important;
+      min-width: 0 !important;
+      display: inline-flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      gap: 5px !important;
+      border-radius: 8px !important;
+      font-size: 12.5px !important;
+      font-weight: 600 !important;
+    }
+    #live-control-console .cc-btn-act {
+      padding: 0 10px !important;
+    }
+    #live-control-console .cc-btn-act:hover {
+      transform: translateY(-1px) !important;
+      filter: brightness(1.05) !important;
+    }
+    #live-control-console .cc-btn-act:active {
+      transform: translateY(0) !important;
     }
     #live-control-console .cc-btn-reconnect {
-      background: #fff !important;
-      color: var(--text-secondary) !important;
-      border: 1px solid var(--border-strong) !important;
+      padding: 0 10px !important;
+      background: #ffffff !important;
+      color: #334155 !important;
+      border: 1px solid #e2e8f0 !important;
     }
     #live-control-console .cc-btn-reconnect:hover {
-      background: #f1f5f9 !important;
-      color: var(--text) !important;
+      background: #f8fafc !important;
+      border-color: #cbd5e1 !important;
+      color: #0f172a !important;
     }
 
     /* ===== Subtitle card ===== */
@@ -602,23 +751,23 @@
       display: flex !important;
       align-items: center !important;
       justify-content: space-between !important;
-      gap: 12px !important;
-      margin-bottom: 12px !important;
+      gap: 10px !important;
+      margin-bottom: 10px !important;
       flex-wrap: wrap !important;
     }
     .subtitle-box {
-      min-height: 150px;
-      max-height: 220px;
+      min-height: 96px;
+      max-height: 150px;
       overflow-y: auto;
       background: #f8fafc;
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 12px;
+      padding: 10px;
       font-size: 13px;
       color: var(--muted);
       display: flex;
       flex-direction: column;
-      gap: 7px;
+      gap: 6px;
     }
     .sub-line {
       color: var(--text);
@@ -630,15 +779,15 @@
       line-height: 1.45;
     }
     .audio-link-note {
-      margin-top: 10px;
+      margin-top: 8px;
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 8px 12px;
+      padding: 6px 10px;
       border-radius: 8px;
       background: #f8fafc;
       border: 1px solid var(--border);
-      font-size: 12px;
+      font-size: 11.5px;
       color: var(--muted);
     }
     .audio-link-note .note-dot {
@@ -655,8 +804,8 @@
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 10px;
-      margin-top: 12px;
+      gap: 8px;
+      margin-top: 10px;
     }
     .action-left, .action-right {
       display: flex;
@@ -664,7 +813,7 @@
       gap: 8px;
       flex-wrap: nowrap;
     }
-    #talkMode { width: auto; min-width: 155px; }
+    #talkMode { width: auto; min-width: 148px; }
     .switch-label {
       display: inline-flex;
       align-items: center;
@@ -685,64 +834,112 @@
       cursor: pointer;
     }
 
-    .audio-upload-row {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 10px;
+    .tool-section-label {
+      display: flex;
       align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      margin: 0 0 8px;
     }
-    .file-input-host { min-width: 0; }
+    .tool-divider {
+      height: 1px;
+      background: #f1f5f9;
+      margin: 12px 0;
+    }
+    .audio-upload-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 36px;
+    }
+    .file-input-host { flex: 1; min-width: 0; }
     .file-input-host .custom-file-wrap {
-      height: var(--control-h) !important;
-      padding: 0 10px 0 6px !important;
+      height: 36px !important;
+      padding: 0 8px 0 5px !important;
       border: 1px solid var(--border-strong) !important;
       border-radius: var(--radius-control) !important;
-      background: #fff !important;
+      background: #f8fafc !important;
     }
     .file-input-host .custom-file-btn {
-      height: 28px !important;
-      padding: 0 10px !important;
+      height: 26px !important;
+      padding: 0 9px !important;
       display: inline-flex !important;
       align-items: center !important;
-      font-size: 12.5px !important;
+      font-size: 12px !important;
+      border-radius: 6px !important;
+    }
+    .audio-upload-row .btn {
+      height: 36px;
+      padding: 0 13px;
+      width: auto;
+      flex-shrink: 0;
     }
 
     .record-row {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 10px;
-      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
     }
-    .record-row .btn { width: 100%; }
+    .record-row .btn {
+      width: auto;
+      height: 34px;
+      padding: 0 12px;
+      font-size: 12.5px;
+    }
     .card-divider {
       height: 1px;
       background: var(--border);
       margin: 4px 0 14px;
     }
     .inline-form {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 10px;
-      align-items: end;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .inline-form label {
+      margin: 0;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+    #audioTypeIdx {
+      width: 72px;
+      min-width: 64px;
+      max-width: 80px;
+      height: 34px;
+      text-align: center;
+      padding: 0 8px;
+      flex: 0 0 auto;
+      font-variant-numeric: tabular-nums;
+    }
+    .inline-form .btn {
+      height: 34px;
+      padding: 0 12px;
+      font-size: 12.5px;
+      width: auto;
     }
 
     /* ===== Responsive ===== */
     @media (max-width: 1024px) {
-      .container { padding: 0 16px; margin-top: 16px; }
+      .container { padding: 0 16px; margin-top: 12px; }
       .grid { grid-template-columns: 1fr; }
-      .quick-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
     @media (max-width: 720px) {
-      header.topbar { padding: 0 14px; height: auto; min-height: 58px; flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; }
+      header.topbar { padding: 0 14px; height: auto; min-height: 54px; flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; }
       .header-avatar-pill { display: none; }
-      .quick-nav { grid-template-columns: 1fr; gap: 10px; }
+      .quick-nav { grid-template-columns: 1fr; gap: 8px; }
       .avatar-field-wrap,
       .model-field-wrap { max-width: none; flex: 1 1 100%; }
       .stage-btn-group { margin-left: 0; width: 100%; flex-wrap: wrap; }
-      .advanced-voice-panel.open,
-      .record-row,
-      .audio-upload-row,
-      .inline-form { grid-template-columns: 1fr; }
+      .advanced-voice-panel.open { grid-template-columns: 1fr; }
+      .audio-upload-row { flex-wrap: wrap; }
+      .audio-upload-row .file-input-host { flex: 1 1 100%; }
       .action-left, .action-right { flex-wrap: wrap; }
     }
   </style>
@@ -816,21 +1013,21 @@
   <div class="container">
     <!-- Hàng 3 thẻ điều hướng nhanh -->
     <div class="quick-nav">
-      <a href="/avatars.html" class="quick-card">
+      <a href="/avatars.html" target="_blank" rel="noopener noreferrer" class="quick-card">
         <div class="icon">👤</div>
         <div class="quick-card-body">
           <div class="title">Quản lý nhân vật</div>
           <div class="sub">Tạo · Sửa · Dựng</div>
         </div>
       </a>
-      <a href="/admin.html" class="quick-card">
+      <a href="/admin.html" target="_blank" rel="noopener noreferrer" class="quick-card">
         <div class="icon">📊</div>
         <div class="quick-card-body">
           <div class="title">Trang quản trị</div>
           <div class="sub">Giám sát phiên và cấu hình</div>
         </div>
       </a>
-      <a href="/tts/index.html" class="quick-card">
+      <a href="/tts/index.html" target="_blank" rel="noopener noreferrer" class="quick-card">
         <div class="icon">🎙️</div>
         <div class="quick-card-body">
           <div class="title">TTS Quản lý giọng nói</div>
@@ -839,7 +1036,7 @@
       </a>
     </div>
 
-    <!-- Khu vực chính 2 cột (56% / 44%) -->
+    <!-- Khu vực chính 2 cột (59% / 41%) -->
     <div class="grid">
       <!-- Cột trái -->
       <div class="col">
@@ -964,31 +1161,25 @@
 
         <section class="card">
           <div class="card-head">
-            <h3 class="card-title"><span class="card-title-icon">🎙️</span><span>Tệp âm thanh để phát</span></h3>
+            <h3 class="card-title"><span class="card-title-icon">🧰</span><span>Công cụ mở rộng</span></h3>
           </div>
-          <label for="audioFile">Chọn tệp</label>
+          <div class="tool-section-label"><span>🎙️</span><span>Tệp âm thanh để phát</span></div>
+          <label for="audioFile" style="display:none;">Chọn tệp</label>
           <div class="audio-upload-row">
             <div class="file-input-host">
               <input type="file" id="audioFile" accept="audio/*" />
             </div>
-            <button class="btn btn-primary" onclick="uploadAudio()">⬆ Tải lên và phát</button>
+            <button class="btn btn-primary" onclick="uploadAudio()">⬆ Tải lên &amp; phát</button>
           </div>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <h3 class="card-title"><span class="card-title-icon">🎬</span><span>Quay video &amp; Động tác</span></h3>
-          </div>
+          <div class="tool-divider"></div>
+          <div class="tool-section-label"><span>🎬</span><span>Quay video &amp; Động tác</span></div>
           <div class="record-row">
-            <button class="btn btn-outline" onclick="recordAction('start')">⏺ Bắt đầu quay</button>
-            <button class="btn btn-outline" onclick="recordAction('download')">⬇ Tải xuống video đã quay</button>
+            <button class="btn btn-outline" onclick="recordAction('start')">● Bắt đầu quay</button>
+            <button class="btn btn-outline" onclick="recordAction('download')">⬇ Tải video</button>
           </div>
-          <div class="card-divider"></div>
           <div class="inline-form">
-            <div>
-              <label for="audioTypeIdx">Chỉ mục động tác</label>
-              <input type="number" id="audioTypeIdx" value="1" min="0" />
-            </div>
+            <label for="audioTypeIdx">Chỉ mục động tác</label>
+            <input type="number" id="audioTypeIdx" value="1" min="0" />
             <button class="btn btn-primary" onclick="setAudioType()">↻ Chuyển đổi trạng thái</button>
           </div>
         </section>
@@ -1023,6 +1214,38 @@
   </script>
 
   <script>
+    if (!window.name) window.name = "livetalking_home";
+    const LIVE_SESSION_KEY = "lt_live_session_v1";
+    window._userStoppedLive = false;
+    window._userPinnedModel = false;
+    window.LiveSessionStore = {
+      load() {
+        try {
+          const raw = localStorage.getItem(LIVE_SESSION_KEY);
+          const obj = raw ? JSON.parse(raw) : null;
+          return {
+            active: Boolean(obj && obj.active),
+            avatar_id: (obj && typeof obj.avatar_id === "string") ? obj.avatar_id : "",
+            model: (obj && typeof obj.model === "string") ? obj.model : ""
+          };
+        } catch (_) {
+          return { active: false, avatar_id: "", model: "" };
+        }
+      },
+      save(patch) {
+        try {
+          const next = Object.assign(this.load(), patch || {});
+          localStorage.setItem(LIVE_SESSION_KEY, JSON.stringify(next));
+          return next;
+        } catch (_) {
+          return this.load();
+        }
+      },
+      clearActive() {
+        return this.save({ active: false });
+      }
+    };
+
     let pc = null;
     let isConnecting = false;
     let sessionId = null;
@@ -1094,6 +1317,8 @@
     }
     window.disconnectAvatar = () => {
       stopCount += 1;
+      window._userStoppedLive = true;
+      window.LiveSessionStore.clearActive();
       closePeer();
       setStatus(false, "Sẵn sàng");
     };
@@ -1143,12 +1368,18 @@
 
     async function connectAvatar(isRetry) {
       if (isConnecting) return;
-      if (isRetry !== true) reconnectTries = 0;
+      if (isRetry !== true) {
+        reconnectTries = 0;
+        window._userStoppedLive = false;
+      }
       closePeer();
       isConnecting = true;
       const mySeq = ++connectSeq;
       const avatarId = document.getElementById("avatarId").value.trim() || "chinh";
       const avatarModel = (document.getElementById("avatarModel") && document.getElementById("avatarModel").value) || "wav2lip";
+      if (isRetry !== true) {
+        window.LiveSessionStore.save({ avatar_id: avatarId, model: avatarModel });
+      }
       const _ov = document.getElementById("livePausedOverlay");
       if (_ov) _ov.style.display = "none";
       resetAudioElement(document.getElementById("ttsAudio"));
@@ -1310,6 +1541,7 @@
         }
         if (offerAbortController === myAbort) offerAbortController = null;
         isConnecting = false;
+        window.LiveSessionStore.save({ active: true, avatar_id: avatarId, model: avatarModel });
         setStatus(true, "Đã kết nối (" + avatarId + ")");
         addSubtitle("Đã kết nối WebRTC với Avatar: " + avatarId + " (Session: " + sessionId + ")");
         if (answer.warning) addSubtitle("⚠️ " + answer.warning);
@@ -1354,6 +1586,66 @@
       }
     }
     window.connectAvatar = connectAvatar;
+
+    window.switchModelCleanly = async function (newModel) {
+      const m = String(newModel || "").trim().toLowerCase();
+      if (!m) return;
+      window._userPinnedModel = true;
+      window.LiveSessionStore.save({ model: m });
+      const active = Boolean(pc || sessionId || isConnecting || reconnectTimer || isWebRtcLive());
+      if (active) {
+        interruptTalk(true).catch(() => {});
+        closePeer();
+        window._userStoppedLive = false;
+        addSubtitle("Đang chuyển mô hình sang: " + m + "...");
+        await connectAvatar();
+      } else {
+        addSubtitle("Đã chọn mô hình: " + m + " (sẽ áp dụng khi Bật Live).");
+      }
+    };
+
+    function maybeAutoReconnectLive() {
+      const saved = window.LiveSessionStore.load();
+      if (!saved.active || window._userStoppedLive) return;
+      if (isConnecting || reconnectTimer) return;
+      const broken = !sessionId || !pc || ["failed", "closed", "disconnected"].includes(pc.connectionState);
+      if (!broken) return;
+      connectAvatar();
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") maybeAutoReconnectLive();
+    });
+    window.addEventListener("pageshow", () => {
+      setTimeout(maybeAutoReconnectLive, 350);
+    });
+    window.addEventListener("DOMContentLoaded", () => {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("avatar")) return;
+      const saved = window.LiveSessionStore.load();
+      const applySelect = (id, val) => {
+        if (!val) return;
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (el.tagName === "SELECT") {
+          const ok = Array.from(el.options).some((o) => o.value === val);
+          if (ok) el.value = val;
+        } else {
+          el.value = val;
+        }
+      };
+      applySelect("avatarId", saved.avatar_id);
+      applySelect("avatarModel", saved.model);
+      const modelEl = document.getElementById("avatarModel");
+      if (modelEl && !modelEl.dataset.switchBound) {
+        modelEl.dataset.switchBound = "1";
+        modelEl.addEventListener("change", (e) => {
+          if (typeof window.switchModelCleanly === "function") {
+            window.switchModelCleanly(e.target.value);
+          }
+        });
+      }
+    });
 
     // Âm thanh CHỈ phát qua WebRTC cùng khung hình đã nhép miệng. Hàm này tự Bật Live khi cần và chờ tới khi
     // kết nối xong, có đủ track hình + tiếng và đã giải mã được khung hình đầu tiên.
@@ -1426,12 +1718,14 @@
       const interrupt = document.getElementById("interruptSwitch").checked;
       const voice = document.getElementById("refAudio").value.trim() || "vi-VN-HoaiMyNeural";
       const avatarId = document.getElementById("avatarId").value.trim() || "chinh";
+      const avatarModel = (document.getElementById("avatarModel") && document.getElementById("avatarModel").value) || "";
       const data = await speakThroughLive((sid) => fetch("/human", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionid: sid, avatar_id: avatarId, voice, text, type: mode, interrupt, defer_play: false })
+        body: JSON.stringify({ sessionid: sid, avatar_id: avatarId, model: avatarModel, voice, text, type: mode, interrupt, defer_play: false })
       }));
       if (data) {
+        if (data.model_warning) addSubtitle("⚠️ " + data.model_warning);
         const tag = (mode === "chat" ? "AI" : "TTS") + (data.tts_engine ? ` [${data.tts_engine}]` : "");
         addSubtitle(`${tag}: ${data.reply || text}`);
       }
@@ -1941,7 +2235,7 @@
           e.preventDefault();
           input.value = av.id;
           const modelSel = document.getElementById("avatarModel");
-          if (modelSel && av.model) {
+          if (modelSel && av.model && !window._userPinnedModel) {
             const targetModel = String(av.model).trim().toLowerCase();
             if (Array.from(modelSel.options).some((o) => o.value === targetModel)) {
               modelSel.value = targetModel;
@@ -1995,7 +2289,7 @@
   }
 })();
 </script>
-  <script src="/web/lip-sync-guard.js"></script>
+  <script src="/web/lip-sync-guard.js?v=20261230"></script>
   
 
 
@@ -2004,7 +2298,7 @@
 
 
 
-<script src="/web/live-toggle.js"></script>
+<script src="/web/live-toggle.js?v=20261230f"></script>
 
 <!-- ROOM_AVATAR_SYNC_START -->
 <script>
@@ -2165,18 +2459,18 @@
 <!-- ROOM_AVATAR_SYNC_END -->
 <style id="live-audio-sync-style">
   #live-control-console .cc-play-btn {
-    width: 26px; height: 26px; border-radius: 50%; border: none;
+    width: 24px; height: 24px; border-radius: 50%; border: none;
     background: #2563eb; color: #fff; display: inline-flex;
     align-items: center; justify-content: center; cursor: pointer;
-    padding: 0; margin-right: 4px; flex-shrink: 0;
-    transition: background 0.15s, transform 0.1s, box-shadow 0.2s;
+    padding: 0; margin: 0; flex-shrink: 0;
+    transition: all 0.18s ease;
   }
-  #live-control-console .cc-play-btn:hover { background: #1d4ed8; }
-  #live-control-console .cc-play-btn:active { transform: scale(0.94); }
+  #live-control-console .cc-play-btn:hover { background: #3b82f6; box-shadow: 0 2px 5px rgba(37, 99, 235, 0.22); }
+  #live-control-console .cc-play-btn:active { transform: scale(0.95); }
   #live-control-console .cc-play-btn.needs-click { box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.28); }
   #live-control-console .cc-vol-pct {
-    font-size: 12px; color: #64748b; min-width: 34px; text-align: right;
-    font-variant-numeric: tabular-nums; margin-left: 4px;
+    font-size: 12px; font-weight: 600; color: #64748b; min-width: 30px; text-align: right;
+    font-variant-numeric: tabular-nums; margin: 0; line-height: 1;
   }
   .subtitle-head-row { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
   .audio-state-badge { font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 6px; background: #ecfdf5; color: #059669; }

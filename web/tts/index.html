@@ -323,7 +323,7 @@
         <i id="statusDot" class="dot"></i>
         <span id="statusText" data-i18n="disconnected">Đã ngắt kết nối</span>
       </span>
-      <a href="/"><i class="fa-solid fa-house"></i> <span data-i18n="home">Trang chủ</span></a>
+      <a href="/" target="livetalking_home" onclick="return openLiveHome(event, '/')"><i class="fa-solid fa-house"></i> <span data-i18n="home">Trang chủ</span></a>
     </div>
   </header>
 
@@ -333,8 +333,8 @@
       <div class="server-row">
         <div class="server-input-wrap">
           <label for="serverUrl" data-i18n="serverUrlLabel">Địa chỉ máy chủ TTS</label>
-          <input id="serverUrl" type="url" value="http://localhost:8091" />
-          <div class="hint" data-i18n="serverUrlHint">URL cơ sở của dịch vụ vLLM Omni (ví dụ: http://your-server:8091)</div>
+          <input id="serverUrl" type="url" value="" placeholder="http://localhost:8030" />
+          <div class="hint" data-i18n="serverUrlHint">URL máy chủ nội bộ LiveTalking (tự động dùng địa chỉ hiện tại)</div>
         </div>
         <div class="server-actions">
           <button class="btn btn-primary" onclick="checkConnection()">
@@ -493,7 +493,7 @@
         appTitle: "Quản lý giọng nói TTS", home: "Trang chủ",
         disconnected: "Đã ngắt kết nối", connected: "Đã kết nối",
         serverConfig: "Cấu hình máy chủ", serverUrlLabel: "Địa chỉ máy chủ TTS",
-        serverUrlHint: "URL cơ sở của dịch vụ vLLM Omni (ví dụ: http://your-server:8091)",
+        serverUrlHint: "URL máy chủ nội bộ LiveTalking (tự động dùng địa chỉ hiện tại)",
         testConn: "Kiểm tra kết nối", voiceList: "Danh sách giọng nói", refresh: "Làm mới",
         voiceUnit: "giọng nói", selectLabel: "Chọn",
         emptyVoices: "Vui lòng kết nối với máy chủ trước, sau đó nhấp vào \"Làm mới\" để nhận danh sách thoại.",
@@ -524,7 +524,7 @@
         appTitle: "TTS Voice Management", home: "Home",
         disconnected: "Disconnected", connected: "Connected",
         serverConfig: "Server Configuration", serverUrlLabel: "TTS Server URL",
-        serverUrlHint: "Base URL of vLLM Omni service (e.g. http://your-server:8091)",
+        serverUrlHint: "Base URL of LiveTalking internal server (auto-uses current origin)",
         testConn: "Test Connection", voiceList: "Voice List", refresh: "Refresh",
         voiceUnit: "voices", selectLabel: "Select",
         emptyVoices: "Please connect to the server first, then click \"Refresh\" to load voices.",
@@ -555,7 +555,7 @@
         appTitle: "TTS 语音管理", home: "首页",
         disconnected: "未连接", connected: "已连接",
         serverConfig: "服务器配置", serverUrlLabel: "TTS 服务器地址",
-        serverUrlHint: "vLLM Omni 服务基础 URL（例如：http://your-server:8091）",
+        serverUrlHint: "LiveTalking 内置服务基础 URL（默认自动使用当前访问地址）",
         testConn: "测试连接", voiceList: "语音列表", refresh: "刷新",
         voiceUnit: "个语音", selectLabel: "选择",
         emptyVoices: "请先连接服务器，然后点击“刷新”获取语音列表。",
@@ -646,8 +646,62 @@
       document.getElementById("speedRange").value = v;
       document.getElementById("speedInput").value = v;
     }
-    function getBaseUrl() { return document.getElementById("serverUrl").value.trim().replace(/\/+$/, ""); }
-    function saveServerUrl() { localStorage.setItem("tts_server_url", getBaseUrl()); alertMsg("savedUrl"); }
+    const LEGACY_PORT_RE = /:(8091|8020|8010|9880)(\/|$)/i;
+    let healthCheckInFlight = false;
+
+    function resolveServerUrl(raw) {
+      const cleaned = String(raw || "").trim().replace(/\/+$/, "");
+      if (!cleaned || /^file:\/\//i.test(cleaned) || LEGACY_PORT_RE.test(cleaned)) return window.location.origin;
+      return cleaned;
+    }
+
+    function openLiveHome(e, url) {
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.opener.focus();
+          if (e) e.preventDefault();
+          return false;
+        }
+      } catch (_) {}
+      return true;
+    }
+
+    function migrateStoredServerUrls() {
+      const origin = window.location.origin;
+      const savedUrl = localStorage.getItem("tts_server_url");
+      const resolvedUrl = resolveServerUrl(savedUrl);
+      if (savedUrl !== resolvedUrl) {
+        localStorage.setItem("tts_server_url", resolvedUrl);
+      }
+      try {
+        const rawCfg = localStorage.getItem("tts_config");
+        if (rawCfg) {
+          const cfg = JSON.parse(rawCfg);
+          if (cfg && typeof cfg === "object") {
+            const nextCfgUrl = resolveServerUrl(cfg.serverUrl);
+            if (cfg.serverUrl !== nextCfgUrl) {
+              cfg.serverUrl = nextCfgUrl;
+              localStorage.setItem("tts_config", JSON.stringify(cfg));
+            }
+          }
+        }
+      } catch (_) {}
+      return resolvedUrl;
+    }
+
+    function getBaseUrl() { return resolveServerUrl(document.getElementById("serverUrl").value); }
+    function saveServerUrl() {
+      const url = getBaseUrl();
+      document.getElementById("serverUrl").value = url;
+      localStorage.setItem("tts_server_url", url);
+      try {
+        const rawCfg = localStorage.getItem("tts_config");
+        const cfg = rawCfg ? (JSON.parse(rawCfg) || {}) : {};
+        cfg.serverUrl = url;
+        localStorage.setItem("tts_config", JSON.stringify(cfg));
+      } catch (_) {}
+      alertMsg("savedUrl");
+    }
     function setStatus(ok) {
       isConnected = ok;
       document.getElementById("statusDot").classList.toggle("connected", ok);
@@ -656,9 +710,11 @@
     }
     async function checkConnection() {
       try {
-        const res = await fetch(getBaseUrl() + "/health");
+        const base = getBaseUrl();
+        const res = await fetch(base + "/health", { cache: "no-store" });
         setStatus(res.ok);
-        alert(res.ok ? "OK" : "Error: " + res.status);
+        if (res.ok) await refreshVoices();
+        alert(res.ok ? "OK (" + base + ")" : "Error: " + res.status);
       } catch {
         setStatus(false);
         alert("Cannot connect to " + getBaseUrl());
@@ -669,7 +725,7 @@
       const select = document.getElementById("selectedVoice");
       const fallback = ["vi-VN-HoaiMyNeural", "vi-VN-NamMinhNeural"];
       try {
-        const res = await fetch(getBaseUrl() + "/v1/voices");
+        const res = await fetch(getBaseUrl() + "/v1/voices", { cache: "no-store" });
         if (!res.ok) throw new Error();
         const data = await res.json();
         const list = Array.isArray(data) ? data : (data.voices || fallback);
@@ -692,6 +748,23 @@
         }).join("");
       }
     }
+    async function ensureTtsConnected() {
+      if (healthCheckInFlight) return;
+      healthCheckInFlight = true;
+      const wasConnected = isConnected;
+      try {
+        const res = await fetch(getBaseUrl() + "/health", { cache: "no-store" });
+        const ok = Boolean(res.ok);
+        setStatus(ok);
+        if (ok && (!wasConnected || currentVoiceCount === 0)) {
+          await refreshVoices();
+        }
+      } catch {
+        setStatus(false);
+      } finally {
+        healthCheckInFlight = false;
+      }
+    }
     function uploadClone() {
       const name = document.getElementById("voiceName").value.trim();
       if (!name) return alert(I18N[currentUiLang].voiceName + " *");
@@ -709,9 +782,19 @@
     }
     function downloadAudio() { alertMsg("noAudioDl"); }
 
-    const saved = localStorage.getItem("tts_server_url");
-    if (saved) document.getElementById("serverUrl").value = saved;
+    const initialUrl = migrateStoredServerUrls();
+    const serverInput = document.getElementById("serverUrl");
+    serverInput.value = initialUrl;
+    serverInput.placeholder = window.location.origin;
     applyUiLang();
+    ensureTtsConnected();
+    window.addEventListener("load", ensureTtsConnected);
+    window.addEventListener("pageshow", ensureTtsConnected);
+    window.addEventListener("focus", ensureTtsConnected);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") ensureTtsConnected();
+    });
+    setInterval(ensureTtsConnected, 10000);
   </script>
 
 

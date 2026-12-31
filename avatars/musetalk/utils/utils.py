@@ -13,19 +13,41 @@ from avatars.musetalk.models.unet import UNet,PositionalEncoding
 
 
 def load_all_model(
-    unet_model_path=os.path.join("models", "musetalkV15", "unet.pth"),
-    vae_type="sd-vae",
-    unet_config=os.path.join("models", "musetalkV15", "musetalk.json"),
+    unet_model_path=None,
+    vae_type="sd-vae-ft-mse",
+    unet_config=None,
     device=None,
 ):
-    vae = VAE(
-        model_path = os.path.join("models", vae_type),
-    )
-    print(f"load unet model from {unet_model_path}")
+    if unet_model_path is None or not os.path.isfile(unet_model_path):
+        for cfg_c, bin_c in (
+            (os.path.join("models", "musetalk", "musetalkV15", "musetalk.json"),
+             os.path.join("models", "musetalk", "musetalkV15", "unet.pth")),
+            (os.path.join("models", "musetalk", "musetalk", "musetalk.json"),
+             os.path.join("models", "musetalk", "musetalk", "pytorch_model.bin")),
+            (os.path.join("models", "musetalk", "musetalk.json"),
+             os.path.join("models", "musetalk", "pytorch_model.bin")),
+            (os.path.join("models", "musetalkV15", "musetalk.json"),
+             os.path.join("models", "musetalkV15", "unet.pth")),
+        ):
+            if os.path.isfile(cfg_c) and os.path.isfile(bin_c):
+                unet_config = unet_config or cfg_c
+                unet_model_path = bin_c
+                break
+    vae_path = os.path.join("models", vae_type)
+    if not os.path.isdir(vae_path):
+        for cand in ("sd-vae-ft-mse", "sd-vae"):
+            cp = os.path.join("models", cand)
+            if os.path.isdir(cp):
+                vae_path = cp
+                break
+    target_dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    vae = VAE(model_path=vae_path, use_float16=False)
+    vae.vae = vae.vae.float().to(target_dev)
+    print(f"load unet model from {unet_model_path} (vae={vae_path} float32)")
     unet = UNet(
         unet_config=unet_config,
         model_path=unet_model_path,
-        device=device
+        device=target_dev
     )
     pe = PositionalEncoding(d_model=384)
     return vae, unet, pe

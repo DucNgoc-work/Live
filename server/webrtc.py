@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import time
 import uuid
@@ -91,6 +92,31 @@ def _patch_aiortc_dtls():
 _patch_aiortc_dtls()
 
 
+def _patch_aiortc_bitrate():
+    """Nâng bitrate mặc định của H264/VP8 trong aiortc (mặc định chỉ 1 Mbps / 500 kbps gây bệt vùng miệng)."""
+    if not HAS_AIORTC:
+        return
+    try:
+        from aiortc.codecs import h264, vpx
+
+        target_bps = int((CONFIG.get("webrtc") or {}).get("video_bitrate_bps", 4500000) or 4500000)
+        target_bps = max(1_000_000, min(8_000_000, target_bps))
+        min_bps = max(1_500_000, target_bps // 2)
+        max_bps = max(6_000_000, target_bps)
+        for mod in (h264, vpx):
+            mod.DEFAULT_BITRATE = target_bps
+            mod.MIN_BITRATE = min_bps
+            mod.MAX_BITRATE = max_bps
+        logger.info(
+            f"Đã nâng bitrate video WebRTC (H264/VP8): default={target_bps} bps, min={min_bps} bps, max={max_bps} bps"
+        )
+    except Exception as exc:
+        logger.warning(f"Không nâng được bitrate video WebRTC: {exc}")
+
+
+_patch_aiortc_bitrate()
+
+
 def _resolve_avatar_video(avatar_id: str) -> str:
     candidates = [
         os.path.join("data", "avatars", avatar_id, "source.mp4"),
@@ -111,6 +137,16 @@ def _resolve_avatar_model(avatar_id: str, requested_model: Optional[str]) -> str
         for row in db_list_avatars():
             if row.get("avatar_id") == avatar_id and row.get("model"):
                 return str(row["model"]).strip().lower()
+    except Exception:
+        pass
+    try:
+        voices_path = os.path.join("data", "avatar_voices.json")
+        if os.path.isfile(voices_path):
+            with open(voices_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            entry = data.get(avatar_id) if isinstance(data, dict) else None
+            if isinstance(entry, dict) and entry.get("model"):
+                return str(entry["model"]).strip().lower()
     except Exception:
         pass
     return (CONFIG.get("avatar", {}).get("model") or "wav2lip").strip().lower()
@@ -145,6 +181,13 @@ async def _release_unused(previous_sid: str, avatar_id: str, model: str):
             continue
         if reusable is None and track.model_ready and (sess.get("avatar_id"), sess.get("model")) == (avatar_id, model):
             reusable = await asyncio.to_thread(track.detach_avatar)
+            if reusable is not None:
+                try:
+                    reusable.reset_state()
+                    if hasattr(reusable, "_region_cache"):
+                        reusable._region_cache.clear()
+                except Exception:
+                    pass
         await _release_session_avatar(sess["sid"])
     return reusable
 
@@ -226,6 +269,13 @@ async def handle_offer(
     warning = "" if video_track.model_ready else _missing_model_message(aid, mdl)
     if warning:
         logger.warning(warning)
+    _av = getattr(video_track, "avatar", None)
+    _weight = getattr(_av, "checkpoint_path", getattr(_av, "model_path", mdl))
+    _device = getattr(_av, "device", "unknown")
+    logger.info(
+        f"[MODEL_SWITCH] requested={model or mdl} actual={mdl} ready={video_track.model_ready} "
+        f"weight={_weight} device={_device} sid={sid} avatar={aid}"
+    )
     answer_sdp = sdp
 
     if HAS_AIORTC and HAS_WEBRTC_MEDIA:

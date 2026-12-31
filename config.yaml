@@ -14,25 +14,50 @@ avatar:
   name: "phuongloan"
   default_id: "phuongloan"
   video_path: "data/avatars/phuongloan/source.mp4"
-  model: "wav2lip"
+  model: "musetalk"           # RTX 3050 8GB + du trong so MuseTalk + phuongloan/latents.pt (co the doi lai "wav2lip" bat ky luc nao)
   data_dir: "data/avatars"
   models_dir: "models"
   fps: 25
+  gesture_speed: 1.0
   img_size: 96
   batch_size: 16
   device: "auto"
-  face_enhance: "auto"       # "auto" (GFPGAN/CodeFormer neu co san tren GPU, mac dinh unsharp), "unsharp", "gfpgan", "codeformer", "off"
+  use_mouth_face_parsing: true
+  face_enhance: "unsharp"     # RTX 3050: GFPGANv1.4.onnx đã tải sẵn (140 ms/f -> đặt "gfpgan" nếu muốn xuất offline siêu nét; "unsharp" giữ >=25 FPS live)
   face_enhance_weight: 0.65
+  mouth_only_enhance: true
+  color_transfer_strength: 0.40
+  mouth_clahe_clip: 1.5
+  mouth_clahe_strength: 0.12
+  wav2lip:
+    prefer_gan: true
+    pads: [0, 4, 0, 0]
+    unsharp_strength: 0.36
+    detail_unsharp: 0.0
+    temporal_smooth: 0.0
+  ultralight:
+    img_size: 168
+    unsharp_strength: 0.32
+    detail_unsharp: 0.0
+    temporal_smooth: 0.0
+    max_frame_delta: 0.0
+  musetalk:
+    unsharp_strength: 0.38
+    detail_unsharp: 0.0
+    temporal_smooth: 0.0
+    vae_fp32: false             # đặt true để chạy riêng VAE ở float32 (chậm hơn nhưng không ép fp16)
 
 # Khớp khẩu hình, dùng chung cho Wav2Lip, Ultralight và MuseTalk
 sync:
   audio_video_sync_offset: 0   # ms. Dương: hình miệng muộn hơn; âm: hình miệng sớm hơn (giới hạn ±300)
   per_model:                   # cộng thêm riêng cho từng model
-    wav2lip: 0
-    ultralight: 0
-    musetalk: 0
+    wav2lip: 55
+    ultralight: -7
+    musetalk: -10
   silence_threshold_db: -42    # dưới mức này coi là khoảng lặng
   min_silence_ms: 200          # khoảng lặng ngắn hơn vẫn tính là đang nói
+  speech_fade_in_frames: 4     # số khung hòa trộn khi bắt đầu nói (nghỉ -> nói)
+  silence_fade_frames: 4       # số khung khép dần khi kết thúc câu (nói -> nghỉ)
 
 tts:
   engine: "xtts"
@@ -52,6 +77,9 @@ webrtc:
         - "stun:stun1.l.google.com:19302"
   audio_sample_rate: 48000
   video_fps: 25
+  video_bitrate_bps: 4500000
+  max_dim: 960
+  mjpeg_quality: 94
   ice_gather_timeout: 3.0
 
 llm:
@@ -62,4 +90,4 @@ llm:
 
 performance:
   # Dò thuật toán tích chập nhanh nhất khi nạp model. Đặt false để Bật Live nhanh hơn (đo trên RTX 3050: FPS như nhau).
-  cudnn_benchmark: true
+  cudnn_benchmark: false

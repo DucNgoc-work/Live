@@ -217,6 +217,12 @@ async def _synthesize_for_avatar(
                 res = (wav_bytes, "audio/wav", "xtts")
             except Exception as exc:
                 logger.error(f"Clone giọng từ '{ref_wav}' thất bại cho '{avatar_id}': {exc}")
+                mp3_bytes = await _synthesize_edge_mp3(text, avatar_id=avatar_id, voice=voice, lang=lang)
+                if mp3_bytes:
+                    logger.warning(
+                        f"Đã fallback sang EdgeTTS cho '{avatar_id}' để không mất tiếng do lỗi clone giọng."
+                    )
+                    return (mp3_bytes, "audio/mpeg", "edge_fallback")
                 raise RuntimeError(f"Lỗi clone giọng cho '{avatar_id}': {exc}") from exc
 
         if len(_TTS_CACHE) > 128:
@@ -252,28 +258,31 @@ async def _synthesize_for_avatar(
     return res
 
 
+NO_STORE_HEADERS = {"Cache-Control": "no-store"}
+
+
 async def index(request):
-    return web.FileResponse("web/index.html")
+    return web.FileResponse("web/index.html", headers=NO_STORE_HEADERS)
 
 
 async def avatars_page(request):
-    return web.FileResponse("web/avatars.html")
+    return web.FileResponse("web/avatars.html", headers=NO_STORE_HEADERS)
 
 
 async def admin_page(request):
-    return web.FileResponse("web/admin.html")
+    return web.FileResponse("web/admin.html", headers=NO_STORE_HEADERS)
 
 
 async def dashboard_page(request):
-    return web.FileResponse("web/dashboard.html")
+    return web.FileResponse("web/dashboard.html", headers=NO_STORE_HEADERS)
 
 
 async def tts_page(request):
-    return web.FileResponse("web/tts/index.html")
+    return web.FileResponse("web/tts/index.html", headers=NO_STORE_HEADERS)
 
 
 async def virtualcam_page(request):
-    return web.FileResponse("web/virtualcam.html")
+    return web.FileResponse("web/virtualcam.html", headers=NO_STORE_HEADERS)
 
 
 def _is_local_client(request) -> bool:
@@ -341,6 +350,28 @@ async def human(request):
     reply = await llm_client.chat(text, system_prompt=system_prompt) if mode == "chat" else text
     avatar_id = (params.get("avatar_id") or session.get("avatar_id") or "").strip()
     voice = (params.get("voice") or session.get("voice") or "").strip()
+    requested_model = str(params.get("model") or "").strip().lower()
+    actual_model = str(session.get("model") or "").strip().lower()
+    vt = session.get("video_track")
+    av = getattr(vt, "avatar", None)
+    model_ready = bool(vt and getattr(vt, "model_ready", False))
+    weight_info = str(getattr(av, "checkpoint_path", getattr(av, "model_path", actual_model)))
+    device_info = str(getattr(av, "device", "unknown"))
+    model_warning = ""
+    if requested_model and actual_model and requested_model != actual_model:
+        model_warning = (
+            f"Phiên đang chạy '{actual_model}' nhưng bạn chọn '{requested_model}' — hãy đợi chuyển model hoàn tất hoặc bấm Kết nối lại."
+        )
+        logger.warning(
+            f"[MODEL_SWITCH] requested={requested_model} actual={actual_model} ready={model_ready} "
+            f"weight={weight_info} device={device_info} sid={session_id}"
+        )
+    elif not model_ready:
+        model_warning = f"Model '{actual_model}' chưa sẵn sàng (thiếu trọng số) -> đang dùng chế độ dự phòng."
+        logger.warning(
+            f"[MODEL_SWITCH] requested={requested_model or actual_model} actual={actual_model} ready=False "
+            f"weight={weight_info} device={device_info} sid={session_id}"
+        )
 
     try:
         audio_bytes, content_type, used_engine = await _synthesize_for_avatar(
@@ -355,6 +386,10 @@ async def human(request):
     if session.get("speech_seq", 0) != speech_seq:
         return web.json_response({"status": "interrupted", "sessionid": session_id, "reply": reply})
     defer_play = bool(params.get("defer_play", False))
+    video_track = session.get("video_track")
+    if video_track is not None and hasattr(video_track, "set_utterance_audiotype"):
+        default_at = int(session.get("audiotype", 1))
+        video_track.set_utterance_audiotype(_detect_expressive_audiotype(reply, default_at))
     audio_track = session.get("audio_track")
     if audio_track is not None and hasattr(audio_track, "put_pcm") and len(pcm):
         audio_track.clear()
@@ -386,6 +421,9 @@ async def human(request):
         "tts_engine": used_engine,
         "audio_url": audio_url,
         "has_ref_audio": bool(_resolve_avatar_ref_wav(avatar_id, voice)),
+        "actual_model": actual_model,
+        "model_ready": model_ready,
+        "model_warning": model_warning,
     })
 
 
@@ -599,11 +637,34 @@ async def record_video(request):
     return web.json_response({"status": "ok", "action": params.get("action", "toggle")})
 
 
+_EXPRESSIVE_KEYWORDS = (
+    "tuyệt vời", "chúc mừng", "ưu đãi", "giảm giá", "siêu", "hot", "cảm ơn", "hào hứng",
+)
+
+
+def _detect_expressive_audiotype(text: str, default_at: int = 1) -> int:
+    """Trả mức 2 (hào hứng) khi câu có dấu '!' hoặc từ khóa cảm xúc, giữ mức 0 nếu người dùng đặt nghỉ."""
+    if int(default_at) == 0:
+        return 0
+    low = (text or "").lower()
+    if "!" in low or any(kw in low for kw in _EXPRESSIVE_KEYWORDS):
+        return 2
+    return max(0, min(2, int(default_at)))
+
+
 async def set_audiotype(request):
     params = await request.json() if request.can_read_body else {}
-    sid = params.get("sessionid")
-    audiotype = params.get("audiotype", 1)
-    session_manager.register(sid=sid or "default", model=f"audiotype:{audiotype}") if sid else None
+    sid = str(params.get("sessionid") or "").strip()
+    try:
+        audiotype = max(0, min(2, int(params.get("audiotype", 1))))
+    except Exception:
+        audiotype = 1
+    session = session_manager.get(sid) if sid else None
+    if session is not None:
+        session["audiotype"] = audiotype
+        video_track = session.get("video_track")
+        if video_track is not None and hasattr(video_track, "set_audiotype"):
+            video_track.set_audiotype(audiotype)
     return web.json_response({"status": "ok", "audiotype": audiotype})
 
 
@@ -680,7 +741,8 @@ async def video_feed(request):
             last_ts = t_start
             n_chunks = max(1, int(round(dt / 0.02)))
             frame = await _asyncio.to_thread(vtrack.next_synced_frame, True, n_chunks)
-            ok, buf = _cv2.imencode(".jpg", frame, [int(_cv2.IMWRITE_JPEG_QUALITY), 88])
+            mjpeg_q = max(60, min(100, int((CONFIG.get("webrtc") or {}).get("mjpeg_quality", 95) or 95)))
+            ok, buf = _cv2.imencode(".jpg", frame, [int(_cv2.IMWRITE_JPEG_QUALITY), mjpeg_q])
             if ok:
                 await resp.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + buf.tobytes() + b"\r\n")
             render_dt = _time.perf_counter() - t_start
@@ -1040,11 +1102,13 @@ def setup_routes(app: web.Application):
     app.router.add_post("/api/livestream/products/{product_id}/pin", api_livestream_pin_product)
     app.router.add_delete("/api/livestream/products/{product_id}", api_livestream_delete_product)
     app.router.add_post("/api/livestream/comment", api_livestream_comment)
-    app.router.add_get('/index-en.html', lambda req: web.FileResponse('web/index-en.html'))
-    app.router.add_get('/en', lambda req: web.FileResponse('web/index-en.html'))
+    app.router.add_get('/index-en.html', lambda req: web.FileResponse('web/index-en.html', headers=NO_STORE_HEADERS))
+    app.router.add_get('/en', lambda req: web.FileResponse('web/index-en.html', headers=NO_STORE_HEADERS))
     app.router.add_get("/dashboard", dashboard_page)
     app.router.add_get("/avatars", avatars_page)
     app.router.add_get("/admin", admin_page)
+    app.router.add_get("/tts", tts_page)
+    app.router.add_get("/tts/", tts_page)
     app.router.add_get("/tts/index.html", tts_page)
     app.router.add_get("/virtualcam.html", virtualcam_page)
     app.router.add_post("/offer", offer)
@@ -1151,7 +1215,53 @@ async def virtualcam_start_fixed(request):
         return web.json_response({"running": False, "error": str(exc)}, status=400)
 
 
+async def api_health(request):
+    return web.json_response(
+        {
+            "status": "ok",
+            "service": "livetalking",
+            "sessions": len(session_manager.list_sessions()),
+        },
+        headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"},
+    )
+
+
+async def api_v1_voices(request):
+    voices_map = _load_avatar_voices_map()
+    presets = [
+        "vi-VN-HoaiMyNeural",
+        "vi-VN-NamMinhNeural",
+        "en-US-JennyNeural",
+        "zh-CN-XiaoxiaoNeural",
+    ]
+    uploaded_voices = []
+    voices = []
+    seen = set()
+    for aid, info in (voices_map or {}).items():
+        if not isinstance(info, dict):
+            info = {}
+        uploaded_voices.append({
+            "name": aid,
+            "ref_audio": info.get("ref_audio") or info.get("vi", ""),
+            "model": info.get("model", ""),
+        })
+        if aid not in seen:
+            voices.append(aid)
+            seen.add(aid)
+    for preset in presets:
+        if preset not in seen:
+            voices.append(preset)
+            seen.add(preset)
+    return web.json_response(
+        {"voices": voices, "uploaded_voices": uploaded_voices},
+        headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"},
+    )
+
+
 def _register_extra_routes(app: web.Application):
+    app.router.add_get("/health", api_health)
+    app.router.add_get("/v1/voices", api_v1_voices)
+    app.router.add_get("/v1/audio/voices", api_v1_voices)
     app.router.add_get("/api/sessions", api_sessions_list)
     app.router.add_get("/sessions", api_sessions_list)
     app.router.add_get("/admin/sessions", api_sessions_list)
@@ -1187,7 +1297,13 @@ def _register_extra_routes(app: web.Application):
     }
     for route_path, file_path in extra_pages.items():
         if _Path(file_path).is_file():
-            app.router.add_get(route_path, lambda req, fp=file_path: web.FileResponse(fp))
+            if file_path.endswith(".html"):
+                app.router.add_get(
+                    route_path,
+                    lambda req, fp=file_path: web.FileResponse(fp, headers=NO_STORE_HEADERS),
+                )
+            else:
+                app.router.add_get(route_path, lambda req, fp=file_path: web.FileResponse(fp))
     if _Path("web/asr").is_dir():
         app.router.add_static("/asr/", path="web/asr", name="asr_static")
 # === [END AUTO-ENABLED FEATURES] ===

@@ -73,17 +73,17 @@
 
   <div class="container">
     <div class="quick-nav">
-      <a href="/avatars" class="quick-card">
+      <a href="/avatars" target="_blank" rel="noopener noreferrer" class="quick-card">
         <div class="icon">👤</div>
         <div class="title">Avatar Manager</div>
         <div class="sub">Create · Edit · Build</div>
       </a>
-      <a href="/admin" class="quick-card">
+      <a href="/admin" target="_blank" rel="noopener noreferrer" class="quick-card">
         <div class="icon">📊</div>
         <div class="title">Admin Console</div>
         <div class="sub">Session Monitor & Config</div>
       </a>
-      <a href="/tts/index.html" class="quick-card">
+      <a href="/tts/index.html" target="_blank" rel="noopener noreferrer" class="quick-card">
         <div class="icon">🎙️</div>
         <div class="title">TTS Voice Manager</div>
         <div class="sub">Voices · Clone · Synthesize</div>
@@ -178,6 +178,7 @@
 
   <script src="/client.js"></script>
   <script>
+    if (!window.name) window.name = "livetalking_home";
     let sessionId = null;
     function setStatus(online, text) {
       document.getElementById("statusBadge").classList.toggle("online", online);

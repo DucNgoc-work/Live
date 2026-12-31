@@ -46,7 +46,7 @@
     setInterval(() => {
       const audio = document.getElementById("ttsAudio") || document.querySelector("audio");
       const video = document.getElementById("avatarVideo") || document.querySelector("video");
-      if (!video || video.srcObject) return;
+      if (!video || video.srcObject || video.id === "muxedVideo") return;
       if (!Number.isFinite(video.duration) || video.duration <= 0) return;
       if (!audio || audio.srcObject || audio.paused || audio.ended) {
         if (video.playbackRate !== 1.0) video.playbackRate = 1.0;

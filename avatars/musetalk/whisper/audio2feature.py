@@ -21,6 +21,13 @@ class Audio2Feature():
         self.whisper = WhisperModel.from_pretrained(model_path)
         self.whisper = self.whisper.to(device=device, dtype=weight_dtype).eval()
         self.whisper.requires_grad_(False)
+        # Hook để lấy đầu ra layer cuối TRƯỚC layer_norm, khớp đúng đặc trưng MuseTalk V1.0 (OpenAI whisper tiny.pt)
+        self._last_pre_ln = None
+
+        def _capture_pre_ln(_module, _inp, out):
+            self._last_pre_ln = (out[0] if isinstance(out, tuple) else out).detach()
+
+        self.whisper.encoder.layers[-1].register_forward_hook(_capture_pre_ln)
 
     def get_sliced_feature(self,
                            feature_array, 
@@ -110,10 +117,13 @@ class Audio2Feature():
             sampling_rate=16000
         ).input_features
         input_feature = input_feature.to(device).to(weight_dtype)
-        whisper_feature = self.whisper.encoder(input_feature, output_hidden_states=True).hidden_states
-        #print(f"input_feature shape:{input_feature.shape}, whisper_feature shape:{whisper_feature[0].shape}, whisper_feature len:{len(whisper_feature)}")
+        self._last_pre_ln = None
+        whisper_feature = list(self.whisper.encoder(input_feature, output_hidden_states=True).hidden_states)
+        if self._last_pre_ln is not None and len(whisper_feature) > 0:
+            if self._last_pre_ln.shape == whisper_feature[-1].shape:
+                whisper_feature[-1] = self._last_pre_ln
+            self._last_pre_ln = None
         whisper_feature = torch.stack(whisper_feature, dim=2)
-        #print(f"stacked whisper_feature shape:{whisper_feature.shape}")
         return whisper_feature.squeeze(0).cpu().numpy()
 
     # def audio2feat(self,audio_path):

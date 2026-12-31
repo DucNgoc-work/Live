@@ -27,6 +27,8 @@ def trim_silence_pcm(
     sample_rate: int = 48000,
     threshold_db: float = -38.0,
     pad_ms: int = 40,
+    keep_lead_ms: int | None = None,
+    keep_trail_ms: int | None = None,
 ) -> np.ndarray:
     """Cắt bỏ khoảng lặng thừa ở đầu/cuối mảng PCM int16 để audio & khẩu hình bắt đầu/kết thúc chuẩn xác."""
     arr = np.asarray(pcm, dtype=np.int16).reshape(-1)
@@ -42,9 +44,12 @@ def trim_silence_pcm(
     active = np.nonzero(rms >= thr)[0]
     if active.size == 0:
         return arr
-    pad_samples = int(sample_rate * max(0, pad_ms) / 1000.0)
-    start = max(0, int(active[0] * hop) - pad_samples)
-    end = min(arr.size, int((active[-1] + 1) * hop) + pad_samples)
+    lead_ms = pad_ms if keep_lead_ms is None else keep_lead_ms
+    trail_ms = pad_ms if keep_trail_ms is None else keep_trail_ms
+    lead_samples = int(sample_rate * max(0, lead_ms) / 1000.0)
+    trail_samples = int(sample_rate * max(0, trail_ms) / 1000.0)
+    start = max(0, int(active[0] * hop) - lead_samples)
+    end = min(arr.size, int((active[-1] + 1) * hop) + trail_samples)
     return arr[start:end].copy()
 
 

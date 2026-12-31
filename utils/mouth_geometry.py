@@ -17,7 +17,7 @@ from utils.logger import get_logger
 logger = get_logger("MouthGeometry")
 
 SIZE = 128
-VERSION = 4
+VERSION = 8
 _SKIN = 1
 _EYES = ((4,), (5,))
 _NOSE = 10
@@ -43,27 +43,35 @@ def build_masks(lip_box, face: np.ndarray | None) -> tuple[np.ndarray, np.ndarra
         cv2.ellipse(out, center, (int(round(ax)), max(4, int(round((bottom - top) / 2)))), 0, 0, 360, 1.0, -1)
         return out
 
-    mask = lip_ellipse(0.09, 0.07, 0.18, 0.20 * SIZE)
-    tight = lip_ellipse(0.055, 0.055, 0.075, 0.17 * SIZE)
+    mask = lip_ellipse(0.095, 0.065, 0.195, 0.22 * SIZE)
+    tight = lip_ellipse(0.085, 0.055, 0.175, 0.22 * SIZE)
     mouth = np.zeros((SIZE, SIZE), np.float32)
     cv2.ellipse(
         mouth, (int(round(cx)), int(round(cy))),
         (int(round(0.5 * w + 0.05 * SIZE)), int(round(0.5 * h + 0.06 * SIZE))), 0, 0, 360, 1.0, -1,
     )
     if face is not None:
-        # Không để ảnh dự đoán tràn ra nền, tóc hoặc cổ
-        inner = cv2.erode(face.astype(np.float32), np.ones((5, 5), np.uint8))
-        mask = np.maximum(mask * inner, mouth * face)
-        tight = tight * face
+        # Không để ảnh dự đoán tràn ra nền/tóc, đồng thời nới nhẹ xuống dưới cằm để khi mở miệng không bị cắt/vỡ cằm
+        chin_k = np.zeros((5, 3), dtype=np.uint8)
+        chin_k[2:, :] = 1
+        face_jaw = cv2.dilate(face.astype(np.uint8), chin_k, iterations=1).astype(np.float32)
+        inner = cv2.erode(face_jaw, np.ones((3, 3), np.uint8))
+        mask = np.maximum(mask * inner, mouth * face_jaw)
+        tight = tight * face_jaw
         skin = face.astype(np.float32) * (1.0 - mouth)
     else:
         skin = 1.0 - mouth
 
-    # Chỉ dùng nửa dưới khuôn mặt: nửa trên là ảnh gốc, giữ nguyên mũi và mắt
+    # Chỉ dùng nửa dưới khuôn mặt và nới đáy lên 91..98.5% để môi dưới mở rộng không bao giờ bị cắt
     side = _smoothstep(SIZE, 0.06, 0.14)
-    ramp = _smoothstep(SIZE, 0.50, 0.58)[:, None] * (side * side[::-1])[None, :]
-    mask = cv2.GaussianBlur(mask, (0, 0), 0.032 * SIZE) * ramp
-    tight = cv2.GaussianBlur(tight, (0, 0), 0.030 * SIZE) * ramp
+    bot = 1.0 - _smoothstep(SIZE, 0.91, 0.985)
+    ramp = (_smoothstep(SIZE, 0.50, 0.58) * bot)[:, None] * (side * side[::-1])[None, :]
+    # Làm mờ êm ở viền ngoài và chỉ ép lõi đã thu gọn (erode 5x5) về 1.0 để tránh gờ oval cứng
+    mask = cv2.GaussianBlur(mask, (0, 0), 0.022 * SIZE)
+    tight = cv2.GaussianBlur(tight, (0, 0), 0.022 * SIZE)
+    mouth_core = cv2.erode((mouth > 0.5).astype(np.uint8), np.ones((5, 5), np.uint8), iterations=1).astype(np.float32)
+    mask = cv2.GaussianBlur(np.maximum(mask, mouth_core), (0, 0), 1.4) * ramp
+    tight = cv2.GaussianBlur(np.maximum(tight, mouth_core), (0, 0), 1.4) * ramp
     skin[: int(0.42 * SIZE)] = 0.0
     return tuple(np.clip(m * 255.0, 0, 255).astype(np.uint8) for m in (mask, skin, tight))
 

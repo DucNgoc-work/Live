@@ -93,6 +93,35 @@ class FaceParsing():
             if mode == "neck":
                 parsing[np.isin(parsing, [1, 11, 12, 13, 14])] = 255
                 parsing[np.where(parsing!=255)] = 0
+            elif mode == "mouth_chin":
+                H_p, W_p = parsing.shape[:2]
+                lip_mask = np.isin(parsing, [11, 12, 13]).astype(np.uint8)
+                ys, xs = np.nonzero(lip_mask)
+                if xs.size > 0:
+                    lx1, lx2 = int(xs.min()), int(xs.max())
+                    ly1, ly2 = int(ys.min()), int(ys.max())
+                    lw, lh = max(1, lx2 - lx1), max(1, ly2 - ly1)
+                    cx = (lx1 + lx2) // 2
+                    top_cut = max(0, ly1 - max(int(H_p * 0.035), int(lh * 0.30)))
+                    bot_cut = min(int(H_p * 0.94), ly2 + max(int(H_p * 0.13), int(lh * 1.10)))
+                    rx = max(18, int(round(max(lw * 0.72, W_p * 0.27))))
+                    cy = (top_cut + bot_cut) // 2
+                    ry = max(16, (bot_cut - top_cut) // 2)
+                    ell = np.zeros((H_p, W_p), dtype=np.uint8)
+                    cv2.ellipse(ell, (cx, cy), (rx, ry), 0, 0, 360, 255, -1)
+                    ell[:top_cut, :] = 0
+                    ell[bot_cut:, :] = 0
+                    face_skin = np.isin(parsing, [1, 11, 12, 13]).astype(np.uint8) * 255
+                    chin_k = np.zeros((9, 5), dtype=np.uint8)
+                    chin_k[4:, :] = 1
+                    face_skin = cv2.dilate(face_skin, chin_k, iterations=2)
+                    out_mask = cv2.bitwise_and(ell, face_skin)
+                    out_mask[np.isin(parsing, [10])] = 0
+                    out_mask[np.isin(parsing, [11, 12, 13])] = 255
+                    parsing = out_mask
+                else:
+                    parsing[np.isin(parsing, [1, 11, 12, 13])] = 255
+                    parsing[np.where(parsing != 255)] = 0
             elif mode == "jaw":
                 face_region = np.isin(parsing, [1])*255
                 face_region = face_region.astype(np.uint8)

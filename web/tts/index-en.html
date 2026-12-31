@@ -369,7 +369,7 @@
                     <span class="status-dot off" id="serverDot"></span>
                     <span id="serverStatusText">Disconnected</span>
                 </span>
-                <a href="/index-en.html" class="text-white-50 small text-decoration-none"><i class="bi bi-house"></i> Home</a>
+                <a href="/index-en.html" target="livetalking_home" onclick="return openLiveHome(event, '/index-en.html')" class="text-white-50 small text-decoration-none"><i class="bi bi-house"></i> Home</a>
             </div>
         </div>
     </nav>
@@ -384,9 +384,9 @@
                     <div class="col-md-9">
                         <label class="form-label">TTS Server URL</label>
                         <input type="text" class="form-control" id="serverUrl"
-                        placeholder="http://localhost:8091"
-                        value="http://localhost:8091">
-                        <div class="param-hint mt-1">Base URL of the vLLM Omni service (e.g. http://your-server:8091)</div>
+                        placeholder=""
+                        value="">
+                        <div class="param-hint mt-1">Base URL of the LiveTalking internal server (auto-uses current origin)</div>
                     </div>
                     <div class="col-md-3 d-flex gap-2">
                         <button class="btn-primary-custom flex-grow-1" onclick="checkServer()">
@@ -603,13 +603,33 @@
 
         <script>
             // ==================== State ====================
+            const LEGACY_PORT_RE = /:(8091|8020|8010|9880)(\/|$)/i;
             let audioBlob = null;
             let audioUrl = null;
             let currentVoices = { voices: [], uploaded_voices: [] };
+            let isServerConnected = false;
+            let healthCheckInFlight = false;
 
             // ==================== Utilities ====================
+            function resolveServerUrl(raw) {
+                const cleaned = String(raw || '').trim().replace(/\/+$/, '');
+                if (!cleaned || /^file:\/\//i.test(cleaned) || LEGACY_PORT_RE.test(cleaned)) return window.location.origin;
+                return cleaned;
+            }
+
+            function openLiveHome(e, url) {
+                try {
+                    if (window.opener && !window.opener.closed) {
+                        window.opener.focus();
+                        if (e) e.preventDefault();
+                        return false;
+                    }
+                } catch (_) {}
+                return true;
+            }
+
             function getBaseUrl() {
-                return document.getElementById('serverUrl').value.replace(/\/+$/, '');
+                return resolveServerUrl(document.getElementById('serverUrl').value);
             }
 
             function showSpinner(text = 'Processing...') {
@@ -635,9 +655,10 @@
             }
 
             function setServerStatus(connected) {
+                isServerConnected = Boolean(connected);
                 const dot = document.getElementById('serverDot');
                 const text = document.getElementById('serverStatusText');
-                if (connected) {
+                if (isServerConnected) {
                     dot.className = 'status-dot on';
                     text.textContent = 'Connected';
                 } else {
@@ -648,21 +669,61 @@
 
             // ==================== Server Config ====================
             function saveConfig() {
+                const url = getBaseUrl();
+                document.getElementById('serverUrl').value = url;
                 const config = {
-                    serverUrl: document.getElementById('serverUrl').value,
+                    serverUrl: url,
                 };
                 localStorage.setItem('tts_config', JSON.stringify(config));
+                localStorage.setItem('tts_server_url', url);
                 showToast('<i class="bi bi-check-circle me-1"></i>Configuration saved locally', 'success');
             }
 
             function loadConfig() {
+                let resolved = window.location.origin;
                 try {
                     const saved = localStorage.getItem('tts_config');
                     if (saved) {
                         const config = JSON.parse(saved);
-                        if (config.serverUrl) document.getElementById('serverUrl').value = config.serverUrl;
+                        if (config && typeof config === 'object') {
+                            resolved = resolveServerUrl(config.serverUrl);
+                            if (config.serverUrl !== resolved) {
+                                config.serverUrl = resolved;
+                                localStorage.setItem('tts_config', JSON.stringify(config));
+                            }
+                        }
+                    } else {
+                        const legacyUrl = localStorage.getItem('tts_server_url');
+                        resolved = resolveServerUrl(legacyUrl);
+                    }
+                    const savedUrl = localStorage.getItem('tts_server_url');
+                    const cleanedUrl = resolveServerUrl(savedUrl);
+                    if (savedUrl !== cleanedUrl) {
+                        localStorage.setItem('tts_server_url', cleanedUrl);
                     }
                 } catch (e) { /* ignore */ }
+                const input = document.getElementById('serverUrl');
+                input.value = resolved;
+                input.placeholder = window.location.origin;
+            }
+
+            async function ensureTtsConnected() {
+                if (healthCheckInFlight) return;
+                healthCheckInFlight = true;
+                const wasConnected = isServerConnected;
+                try {
+                    const resp = await fetch(`${getBaseUrl()}/health`, { cache: 'no-store' });
+                    const ok = Boolean(resp.ok);
+                    setServerStatus(ok);
+                    const total = (currentVoices.voices?.length || 0) + (currentVoices.uploaded_voices?.length || 0);
+                    if (ok && (!wasConnected || total === 0)) {
+                        await refreshVoices(true);
+                    }
+                } catch (e) {
+                    setServerStatus(false);
+                } finally {
+                    healthCheckInFlight = false;
+                }
             }
 
             // ==================== Server Check ====================
@@ -680,6 +741,7 @@
                     const resp = await fetch(`${baseUrl}/v1/audio/voices`, {
                         method: 'GET',
                         headers: { 'Content-Type': 'application/json' },
+                        cache: 'no-store',
                     });
 
                     if (resp.ok) {
@@ -705,17 +767,17 @@
             }
 
             // ==================== Voice List ====================
-            async function refreshVoices() {
+            async function refreshVoices(silent = false) {
                 const baseUrl = getBaseUrl();
                 if (!baseUrl) {
-                    showToast('<i class="bi bi-exclamation-triangle me-1"></i>Please configure server URL first', 'error');
+                    if (!silent) showToast('<i class="bi bi-exclamation-triangle me-1"></i>Please configure server URL first', 'error');
                     return;
                 }
 
-                showSpinner('Fetching voice list...');
+                if (!silent) showSpinner('Fetching voice list...');
 
                 try {
-                    const resp = await fetch(`${baseUrl}/v1/audio/voices`);
+                    const resp = await fetch(`${baseUrl}/v1/audio/voices`, { cache: 'no-store' });
                     if (!resp.ok) {
                         const errText = await resp.text();
                         throw new Error(`${resp.status} ${resp.statusText}: ${errText}`);
@@ -727,15 +789,17 @@
                     populateVoiceSelect(data);
                     setServerStatus(true);
 
-                    const uploadedNames = (data.uploaded_voices || []).map(v => v.name);
-                    const presetCount = (data.voices || []).filter(v => !uploadedNames.includes(v)).length;
-                    const total = presetCount + (data.uploaded_voices?.length || 0);
-                    showToast(`<i class="bi bi-check-circle me-1"></i>Refreshed, ${total} voices total`, 'success');
+                    if (!silent) {
+                        const uploadedNames = (data.uploaded_voices || []).map(v => v.name);
+                        const presetCount = (data.voices || []).filter(v => !uploadedNames.includes(v)).length;
+                        const total = presetCount + (data.uploaded_voices?.length || 0);
+                        showToast(`<i class="bi bi-check-circle me-1"></i>Refreshed, ${total} voices total`, 'success');
+                    }
                 } catch (e) {
-                    showToast(`<i class="bi bi-x-circle me-1"></i>Failed: ${e.message}`, 'error');
+                    if (!silent) showToast(`<i class="bi bi-x-circle me-1"></i>Failed: ${e.message}`, 'error');
                     console.error('Refresh voices error:', e);
                 } finally {
-                    hideSpinner();
+                    if (!silent) hideSpinner();
                 }
             }
 
@@ -1225,6 +1289,14 @@
             // ==================== Init ====================
             window.addEventListener('DOMContentLoaded', () => {
                 loadConfig();
+                ensureTtsConnected();
+                setInterval(ensureTtsConnected, 10000);
+            });
+            window.addEventListener('load', ensureTtsConnected);
+            window.addEventListener('pageshow', ensureTtsConnected);
+            window.addEventListener('focus', ensureTtsConnected);
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') ensureTtsConnected();
             });
         </script>
     
