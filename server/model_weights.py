@@ -3,7 +3,7 @@ Quản lý, kiểm tra (strict=True), tải lên dạng stream, sao lưu (.bak),
 kích hoạt an toàn bằng lock và khôi phục trọng số chạy CPU cho LiveTalking (cổng 8030).
 
 Chỉ quản lý đúng 3 kiến trúc có sẵn trong avatars/:
-  - wav2lip      -> models/wav2lip.pth (hoặc wav2lip_gan.pth / wav2lip256.pth trong cùng slot Wav2Lip)
+  - wav2lip      -> models/wav2lip.pth (hoặc wav2lip_v2.pth / wav2lip256.pth / wav2lip_gan.pth trong cùng slot Wav2Lip)
   - ultralight   -> data/avatars/<id>/ultralight.pth hoặc models/ultralight.pth (kèm HuBERT)
   - musetalk     -> models/musetalk/musetalkV15/unet.pth (kèm sd-vae-ft-mse & Whisper, yêu cầu GPU CUDA)
 """
@@ -23,6 +23,7 @@ import cv2
 import torch
 import yaml
 
+from avatars.wav2lip.models import HD_NAMES, build_model, find_weight, variant_label
 from config import CONFIG, CONFIG_PATH
 from utils.device import get_runtime_capabilities, has_cuda as _has_cuda
 from utils.logger import get_logger
@@ -152,28 +153,11 @@ def _rel_posix(path: Path) -> str:
         return path.resolve().as_posix()
 
 
-def resolve_wav2lip_weight_path() -> Path:
-    """Chọn trọng số thực tế cho slot Wav2Lip (ưu tiên active_weight cấu hình -> wav2lip256 -> wav2lip_gan -> wav2lip)."""
+def resolve_wav2lip_weight_path(use_pin: bool = True) -> Path:
+    """Trọng số cho slot Wav2Lip: active_weight trong config (nếu use_pin), rồi theo thứ tự WEIGHT_NAMES."""
     w2l_cfg = (CONFIG.get("avatar", {}) or {}).get("wav2lip", {}) or {}
-    active_w = str(w2l_cfg.get("active_weight") or "").strip()
-    if active_w:
-        cand = (MODELS_DIR / active_w).resolve()
-        if cand.is_file():
-            return cand
-        cand2 = (MODELS_DIR / "wav2lip" / active_w).resolve()
-        if cand2.is_file():
-            return cand2
-    for p in (
-        MODELS_DIR / "wav2lip256.pth",
-        MODELS_DIR / "wav2lip" / "wav2lip256.pth",
-        MODELS_DIR / "wav2lip_gan.pth",
-        MODELS_DIR / "wav2lip" / "wav2lip_gan.pth",
-        MODELS_DIR / "wav2lip.pth",
-        MODELS_DIR / "wav2lip" / "wav2lip.pth",
-    ):
-        if p.is_file():
-            return p.resolve()
-    return (MODELS_DIR / "wav2lip.pth").resolve()
+    pin = str(w2l_cfg.get("active_weight") or "").strip() if use_pin else ""
+    return find_weight(MODELS_DIR, pin) or (MODELS_DIR / "wav2lip.pth").resolve()
 
 
 def resolve_musetalk_paths() -> tuple[Path, bool, bool]:
@@ -235,8 +219,8 @@ def resolve_upload_dest(target: str, filename: str, avatar_id: str | None = None
             raise ValueError("Trọng số Wav2Lip phải có đuôi .pth hoặc .pt.")
         if clean_name.lower() == "wav2lip_gan.pth" or t == "wav2lip_gan":
             return "wav2lip", (MODELS_DIR / "wav2lip_gan.pth").resolve()
-        if clean_name.lower() == "wav2lip256.pth":
-            return "wav2lip", (MODELS_DIR / "wav2lip256.pth").resolve()
+        if clean_name.lower() in HD_NAMES:
+            return "wav2lip", (MODELS_DIR / clean_name.lower()).resolve()
         return "wav2lip", (MODELS_DIR / "wav2lip.pth").resolve()
     if t == "ultralight":
         if ext not in (".pth", ".pt"):
@@ -296,24 +280,22 @@ def validate_wav2lip_weight(path: Path, force: bool = False) -> dict[str, Any]:
         return dict(_VALIDATION_CACHE[cache_key])
 
     try:
-        from avatars.wav2lip.models.wav2lip import Wav2Lip
 
-        raw = torch.load(str(resolved), map_location="cpu", weights_only=False)
+        raw = torch.load(str(resolved), map_location="cpu", weights_only=True)
         clean, _ = _extract_state_dict(raw)
         _check_tensors_finite(clean)
 
-        model = Wav2Lip().eval()
-        model.load_state_dict(clean, strict=True)
+        model, size = build_model(clean)
 
         mel = torch.zeros((1, 1, 80, 16), dtype=torch.float32)
-        img = torch.zeros((1, 6, 96, 96), dtype=torch.float32)
+        img = torch.zeros((1, 6, size, size), dtype=torch.float32)
         with torch.inference_mode():
             t0 = time.perf_counter()
             out = model(mel, img)
             cpu_ms = (time.perf_counter() - t0) * 1000.0
 
-        if tuple(out.shape) != (1, 3, 96, 96):
-            raise ValueError(f"Output shape không khớp: {tuple(out.shape)} != (1, 3, 96, 96).")
+        if tuple(out.shape) != (1, 3, size, size):
+            raise ValueError(f"Output shape không khớp: {tuple(out.shape)} != (1, 3, {size}, {size}).")
         if not bool(torch.isfinite(out).all()):
             raise ValueError("Output forward pass chứa NaN hoặc Inf.")
         omin = float(out.min().item())
@@ -321,12 +303,11 @@ def validate_wav2lip_weight(path: Path, force: bool = False) -> dict[str, Any]:
         if omin < -1e-4 or omax > 1.0 + 1e-4:
             raise ValueError(f"Output ngoài miền [0, 1]: [{omin:.4f}, {omax:.4f}].")
 
-        bn = resolved.name.lower()
-        variant = "256x256 HD" if "256" in bn else ("96x96 GAN" if "gan" in bn else "96x96 Standard")
         res = {
             "ok": True,
             "status": "ready",
-            "variant": variant,
+            "variant": variant_label(resolved.name, size),
+            "img_size": size,
             "num_tensors": len(clean),
             "output_shape": list(out.shape),
             "out_range": [round(omin, 4), round(omax, 4)],
@@ -353,7 +334,7 @@ def validate_ultralight_weight(path: Path, force: bool = False) -> dict[str, Any
     try:
         from avatars.ultralight.unet import Model as UltralightUNet
 
-        raw = torch.load(str(resolved), map_location="cpu", weights_only=False)
+        raw = torch.load(str(resolved), map_location="cpu", weights_only=True)
         clean, meta = _extract_state_dict(raw)
         _check_tensors_finite(clean)
 
@@ -568,6 +549,9 @@ def get_models_status(avatar_id: str | None = None) -> dict[str, Any]:
         active_model = "wav2lip"
 
     models_map = get_cpu_model_info(default_id)
+    from utils.face_enhancer import status as enhancer_status
+
+    enhancer = enhancer_status()
 
     # Quét trạng thái ultralight cho toàn bộ nhân vật
     hubert_path = MODELS_DIR / "hubert-large-ls960-ft" / "pytorch_model.bin"
@@ -656,6 +640,10 @@ def get_models_status(avatar_id: str | None = None) -> dict[str, Any]:
         "active_model": active_model,
         "active_weight": active_info.get("file_name") or "",
         "active_sha256": active_info.get("sha256") or "",
+        "weight_file": str((models_map.get(active_model) or {}).get("file_path") or ""),
+        "enhancer_name": enhancer["enhancer_name"] or "off",
+        "enhance_mode": enhancer["enhance_mode"],
+        "enhancer": enhancer,
         "models": models_map,
         "models_list": [models_map[k] for k in MODEL_KEYS],
         "support_weights": {
@@ -697,6 +685,22 @@ def _persist_config_atomic() -> None:
     os.replace(tmp_path, cfg_path)
 
 
+def set_enhance_mode_sync(mode: str) -> dict[str, Any]:
+    """Đổi avatar.enhance_mode trong config.yaml. Không đổi được khi biến môi trường ENHANCE_MODE đang ghi đè."""
+    from utils import face_enhancer as fe
+
+    val = str(mode or "").strip().lower()
+    if val not in fe.MODES:
+        raise ValueError(f"ENHANCE_MODE phải là một trong: {', '.join(fe.MODES)}.")
+    if os.getenv("ENHANCE_MODE", "").strip().lower() in fe.MODES:
+        raise ValueError("ENHANCE_MODE đang được đặt trong biến môi trường, hãy sửa ở .env rồi khởi động lại.")
+    if val in ("fast", "sharp") and fe.find_enhancer(val) is None:
+        raise ValueError("Chưa có tệp làm nét. Chép GPEN-BFR-256.onnx vào models/enhancers/ trước.")
+    CONFIG.setdefault("avatar", {})["enhance_mode"] = val
+    _persist_config_atomic()
+    return {"status": "ok", **fe.status()}
+
+
 def commit_uploaded_weight_sync(tmp_path: Path, target: str, dest_path: Path) -> dict[str, Any]:
     """Kiểm tra strict=True trên CPU từ file .tmp, lỗi phải xóa .tmp; hợp lệ mới sao lưu .bak và kích hoạt."""
     tmp_p = tmp_path.resolve()
@@ -724,6 +728,12 @@ def commit_uploaded_weight_sync(tmp_path: Path, target: str, dest_path: Path) ->
 
         if not val.get("ok"):
             raise ValueError(str(val.get("error") or "Trọng số không vượt qua kiểm tra strict=True trên CPU."))
+        if t == "wav2lip":
+            # Đặt đúng tên theo loại model thật trong file, để bản 256 không ghi đè bản 96
+            if val["img_size"] == 256 and dest_p.name not in HD_NAMES:
+                dest_p = dest_p.with_name(HD_NAMES[0])
+            elif val["img_size"] == 96 and dest_p.name in HD_NAMES:
+                raise ValueError("File này là bản 96x96, không phải bản 256x256. Hãy đổi tên thành wav2lip.pth hoặc wav2lip_gan.pth rồi tải lại.")
     except Exception:
         if tmp_p.is_file():
             try:
@@ -804,7 +814,7 @@ def activate_model_sync(model_key: str, avatar_id: str | None = None, apply_all:
         if not val.get("ok"):
             raise ValueError(f"Không thể kích hoạt 'musetalk': {val.get('error')}")
     elif key == "wav2lip":
-        wpath = resolve_wav2lip_weight_path()
+        wpath = resolve_wav2lip_weight_path(use_pin=False)
         val = validate_wav2lip_weight(wpath)
         if not val.get("ok"):
             raise ValueError(
@@ -830,9 +840,9 @@ def activate_model_sync(model_key: str, avatar_id: str | None = None, apply_all:
         av_cfg["model"] = key
         w2l_cfg = av_cfg.setdefault("wav2lip", {})
         if key == "wav2lip":
-            w2l_cfg["active_weight"] = wpath.name
+            w2l_cfg["active_weight"] = ""  # bỏ ghim, luôn dùng bản tốt nhất đang có
             w2l_cfg["prefer_gan"] = ("gan" in wpath.name.lower())
-            av_cfg["img_size"] = 256 if "256" in wpath.name.lower() else 96
+            av_cfg["img_size"] = int(val["img_size"])
         elif key == "ultralight":
             av_cfg["img_size"] = 160
         else:

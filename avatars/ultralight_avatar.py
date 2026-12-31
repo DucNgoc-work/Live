@@ -1,4 +1,5 @@
 import os
+import time
 import cv2
 import numpy as np
 import torch
@@ -19,6 +20,8 @@ class UltralightAvatar(BaseAvatar):
         self.unsharp_strength = float(self.profile["sharpen_amount"])
         self.temporal_smooth = max(0.0, min(0.35, float(ul_cfg.get("temporal_smooth", 0.0))))
         self._in_muxed_sentence: bool = False
+        self._sentence_fades: bool = False
+        self.last_timing: dict[str, float] = {}
         self.coord_mode = "landmark"  # "landmark" (coords_ultralight.json) | "full_face" (legacy train_ultralight.py)
         self.model = None
         self.audio_feat = None
@@ -69,7 +72,7 @@ class UltralightAvatar(BaseAvatar):
             from avatars.ultralight.unet import Model as UltralightUNet
             from avatars.ultralight.audio2feature import Audio2Feature
 
-            raw_ckpt = torch.load(ckpt_path, map_location=self.device, weights_only=False)
+            raw_ckpt = torch.load(ckpt_path, map_location=self.device, weights_only=True)
             ckpt_meta = raw_ckpt if isinstance(raw_ckpt, dict) else None
             self.coord_mode = self._detect_coord_mode(ckpt_meta)
 
@@ -115,6 +118,27 @@ class UltralightAvatar(BaseAvatar):
         base_box = self.get_face_yxyx(idx, frame_shape, add_default_bottom_pad=(self.coord_mode == "full_face"))
         return self.smooth_box_ema(base_box, frame_shape, alpha=0.75)
 
+    def _paste(self, frame: np.ndarray, pred: np.ndarray, box: tuple[int, int, int, int], idx: int, scale: float) -> np.ndarray:
+        """Dán vùng miệng bằng đúng phần hậu xử lý và model làm nét của Wav2Lip."""
+        if self.coord_mode == "landmark":
+            # Hộp landmark bắt đầu từ chóp mũi (lms[52]) xuống cằm, miệng nằm ở giữa hộp
+            shape = dict(mouth_center_y_ratio=0.50, mouth_rx_ratio=0.33, mouth_ry_ratio=0.28, top_cut_ratio=0.08, feather_ratio=0.075)
+        else:
+            shape = dict(mouth_center_y_ratio=0.77, mouth_rx_ratio=0.25, mouth_ry_ratio=0.145, top_cut_ratio=0.58, feather_ratio=0.065)
+        roll = self.face_rolls[idx] if 0 <= idx < len(self.face_rolls) else 0.0
+        return self._blend_lower_face(
+            frame,
+            pred,
+            box,
+            frame_idx=idx,
+            unsharp_strength=self.unsharp_strength,
+            suppress_magenta=False,
+            blend_scale=scale,
+            enhance_box=self.get_face_yxyx(idx, frame.shape[:2], add_default_bottom_pad=False),
+            enhance_roll=roll if abs(roll) >= 1.0 else 0.0,
+            **shape,
+        )
+
     @torch.inference_mode()
     def render_muxed_frames(
         self,
@@ -124,6 +148,7 @@ class UltralightAvatar(BaseAvatar):
         offset_samples: int = 0,
         batch_size: int = 2,
         sample_rate: int = 48000,
+        should_stop=None,
     ) -> list[np.ndarray]:
         """
         Tối ưu cực mạnh trên CPU cho Muxed Chunk:
@@ -159,7 +184,11 @@ class UltralightAvatar(BaseAvatar):
         bs = max(1, int(batch_size or 2))
         out_frames: list[np.ndarray] = []
 
+        infer_s = blend_s = 0.0
         for start_i in range(0, int(n_frames), bs):
+            if should_stop is not None and should_stop():
+                raise TimeoutError("Quá thời gian cho phép khi suy luận khẩu hình.")
+            t_prep = time.perf_counter()
             count = min(bs, int(n_frames) - start_i)
             img_list = []
             aud_list = []
@@ -201,7 +230,11 @@ class UltralightAvatar(BaseAvatar):
 
             img_t = torch.from_numpy(np.stack(img_list, axis=0)).to(self.device)
             aud_t = torch.from_numpy(np.stack(aud_list, axis=0)).to(self.device)
+            t_inf = time.perf_counter()
             preds = self.model(img_t, aud_t).detach().cpu().numpy()
+            t_blend = time.perf_counter()
+            infer_s += t_blend - t_inf
+            blend_s += t_inf - t_prep
 
             for j, (idx, frame, inner_box) in enumerate(meta):
                 pred = np.clip(np.transpose(preds[j], (1, 2, 0)) * 255.0, 0, 255).astype(np.uint8)
@@ -209,37 +242,13 @@ class UltralightAvatar(BaseAvatar):
                     pred = cv2.addWeighted(pred, 1.0 - self.temporal_smooth, self._prev_pred, self.temporal_smooth, 0)
                 self._prev_pred = pred.copy()
                 self._last_fade_pred = pred
-                if self.coord_mode == "landmark":
-                    blended = self._blend_lower_face(
-                        frame,
-                        pred,
-                        inner_box,
-                        frame_idx=idx,
-                        mouth_center_y_ratio=0.50,
-                        mouth_rx_ratio=0.33,
-                        mouth_ry_ratio=0.28,
-                        top_cut_ratio=0.08,
-                        feather_ratio=0.075,
-                        unsharp_strength=self.unsharp_strength,
-                        suppress_magenta=False,
-                        blend_scale=1.0,
-                    )
-                else:
-                    blended = self._blend_lower_face(
-                        frame,
-                        pred,
-                        inner_box,
-                        frame_idx=idx,
-                        mouth_center_y_ratio=0.77,
-                        mouth_rx_ratio=0.25,
-                        mouth_ry_ratio=0.145,
-                        top_cut_ratio=0.58,
-                        feather_ratio=0.065,
-                        unsharp_strength=self.unsharp_strength,
-                        suppress_magenta=False,
-                        blend_scale=1.0,
-                    )
+                # 60ms đầu và 100ms cuối là khoảng lặng: chuyển dần từ/về miệng gốc như Wav2Lip
+                f_i = start_i + j
+                scale = min(1.0, (f_i + 1) / 2.0, (int(n_frames) - 1 - f_i) / 5.0) if self._sentence_fades else 1.0
+                blended = self._paste(frame, pred, inner_box, idx, scale)
                 out_frames.append(blended)
+            blend_s += time.perf_counter() - t_blend
+        self.last_timing = {"inference_s": infer_s, "blend_s": blend_s}
         return out_frames
 
     @torch.no_grad()
@@ -311,37 +320,7 @@ class UltralightAvatar(BaseAvatar):
                 self._prev_pred = pred.copy()
                 self._last_fade_pred = pred
 
-            if self.coord_mode == "landmark":
-                # Hộp landmark bắt đầu từ chóp mũi (lms[52]) xuống cằm -> miệng nằm đúng vùng giữa (y ≈ 0.48)
-                return self._blend_lower_face(
-                    frame,
-                    pred,
-                    inner_box,
-                    frame_idx=idx,
-                    mouth_center_y_ratio=0.50,
-                    mouth_rx_ratio=0.33,
-                    mouth_ry_ratio=0.28,
-                    top_cut_ratio=0.08,
-                    feather_ratio=0.075,
-                    unsharp_strength=self.unsharp_strength,
-                    suppress_magenta=False,
-                    blend_scale=alpha,
-                )
-
-            return self._blend_lower_face(
-                frame,
-                pred,
-                inner_box,
-                frame_idx=idx,
-                mouth_center_y_ratio=0.77,
-                mouth_rx_ratio=0.25,
-                mouth_ry_ratio=0.145,
-                top_cut_ratio=0.58,
-                feather_ratio=0.065,
-                unsharp_strength=self.unsharp_strength,
-                suppress_magenta=False,
-                blend_scale=alpha,
-            )
+            return self._paste(frame, pred, inner_box, idx, alpha)
         except Exception as exc:
             if not self._err_logged:
                 self._err_logged = True

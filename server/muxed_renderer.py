@@ -27,7 +27,9 @@ import numpy as np
 
 from avatars.coords import COORDS_FILES
 from config import get_audio_lip_offset_frames, get_gesture_speed, get_model_offset_ms
-from utils.avatar_profiles import profile_signature
+from avatars.face_enhancer import enhancer_cache_name
+from utils.face_enhancer import cache_tag, status as enhancer_status
+from utils.avatar_profiles import get_profile, profile_signature
 from utils.device import get_device
 from utils.logger import get_logger
 
@@ -36,7 +38,7 @@ logger = get_logger("MuxedRenderer")
 MUXED_CACHE_DIR = os.path.join("data", "muxed_cache")
 MUXED_FPS = 25
 MUXED_SAMPLE_RATE = 24000
-RENDER_VERSION = "v17"  # Tăng khi đổi thuật toán dựng hình/giọng để không phát lại cache cũ
+RENDER_VERSION = "v21"  # Tăng khi đổi thuật toán dựng hình/giọng để không phát lại cache cũ
 MUXED_MAX_DIM = int(os.getenv("MUXED_MAX_DIM", "1280"))
 
 _GLOBAL_RENDER_LOCK = threading.Lock()
@@ -128,6 +130,9 @@ def make_chunk_id(
     raw = "|".join([
         f"model_name={(model_name or '').strip().lower()}",
         f"weight_file={(weight_name or model_name or '').strip().lower()}",
+        f"gfpgan={enhancer_cache_name()}",
+        cache_tag(),
+        f"mask_preset={get_profile(avatar_id)['mask_preset']}",
         f"avatar_id={(avatar_id or '').strip().lower()}",
         f"voice={voice}",
         f"fps={int(fps)}",
@@ -299,6 +304,8 @@ def render_muxed_mp4_sync(
     t_lock = time.perf_counter()
     try:
         with _GLOBAL_RENDER_LOCK, lock:
+            if hasattr(avatar, "sentence_timeout"):
+                timeout_sec = max(timeout_sec, avatar.sentence_timeout(n_frames))
             t_lock = time.perf_counter()  # Giới hạn thời gian tính từ lúc tới lượt, không tính lúc chờ khóa
             if hasattr(avatar, "begin_sentence"):
                 avatar.begin_sentence(n_frames, variant)
@@ -353,6 +360,7 @@ def render_muxed_mp4_sync(
                             offset_samples=offset_samples,
                             batch_size=bs,
                             **({"sample_rate": sr} if "sample_rate" in sig_params else {}),
+                            **({"should_stop": _should_stop} if "should_stop" in sig_params else {}),
                         )
                 if has_whole_clip:
                     if isinstance(res_clip, tuple):
@@ -399,7 +407,7 @@ def render_muxed_mp4_sync(
                 "-af", "aresample=async=1:first_pts=0",
                 "-c:v", "libx264",
                 "-preset", "ultrafast",
-                "-crf", "18",
+                "-crf", "16",
                 "-pix_fmt", "yuv420p",
                 "-c:a", "aac",
                 "-b:a", "128k",
@@ -472,7 +480,7 @@ def render_muxed_mp4_sync(
                     pass
 
         stderr_bytes = proc.stderr.read() if proc.stderr else b""
-        ret = proc.wait(timeout=180)
+        ret = proc.wait(timeout=max(5.0, timeout_sec - (time.perf_counter() - t_lock)))
         if ret != 0 or not os.path.isfile(tmp_mp4) or os.path.getsize(tmp_mp4) <= 4096:
             err_msg = stderr_bytes.decode("utf-8", errors="replace").strip()
             raise RuntimeError(f"FFmpeg mux thất bại (rc={ret}): {err_msg}")
@@ -509,12 +517,16 @@ def render_muxed_mp4_sync(
             weight_file = os.path.basename(str(getattr(avatar, "checkpoint_path", "") or model_name))
         tts_m = getattr(avatar, "_last_tts_metrics", None) or {}
         timing = getattr(avatar, "last_timing", None) or {}
+        sent_enh = getattr(avatar, "sentence_enhancer", None)
+        enhance_s = sent_enh.seconds if sent_enh is not None else 0.0
+        enhancer_name = enhancer_status()["enhancer_name"] if sent_enh is not None and sent_enh.frames else "off"
+        blend_only_s = max(0.0, timing.get("blend_s", 0.0) - enhance_s)
         raw_txt = f"{tts_m['raw_s']:.3f}" if tts_m.get("raw_s") else "cache"
         avatar.last_sync_metrics = {
             "trimmed_s": round(duration_sec, 3), "wav_total_s": round(duration_total_sec, 3), "mp4_s": round(mp4_dur, 3),
             "delta_s": round(delta_ms / 1000.0, 4), "video_frames": n_frames_total, "mel_frames": mel_frames_count,
             "render_s": round(elapsed, 2), "max_mouth_diff": round(max_mouth_diff, 1),
-            "inference_s": round(timing.get("inference_s", 0.0), 2), "blend_s": round(timing.get("blend_s", 0.0), 2), "mux_s": round(mux_s, 2),
+            "inference_s": round(timing.get("inference_s", 0.0), 2), "enhance_s": round(enhance_s, 2), "enhancer_name": enhancer_name, "blend_s": round(blend_only_s, 2), "mux_s": round(mux_s, 2),
             "weight_file": weight_file, "model": model_name,
         }
         logger.info(
@@ -523,7 +535,7 @@ def render_muxed_mp4_sync(
             f"model_used={model_name}, weight_file={weight_file}, mel_frames={mel_frames_count}, video_frames={n_frames_total} (tail={tail_frames}), "
             f"audio_lip_offset={offset_frames:+d}, duration_wav={duration_total_sec:.3f}s, duration_mp4={mp4_dur:.3f}s, "
             f"delta_s={delta_ms / 1000.0:+.4f}s, active_lip={active_lip_frames}/{n_frames}, max_mouth_diff={max_mouth_diff:.1f} (vùng môi), "
-            f"inference_s={timing.get('inference_s', 0.0):.2f}, blend_s={timing.get('blend_s', 0.0):.2f}, mux_s={mux_s:.2f}, render_time_s={elapsed:.2f}s"
+            f"inference_s={timing.get('inference_s', 0.0):.2f}, enhance_s={enhance_s:.2f}, enhancer_name={enhancer_name}, blend_s={blend_only_s:.2f}, mux_s={mux_s:.2f}, render_time_s={elapsed:.2f}s"
         )
         return out_mp4
     except Exception:
@@ -691,12 +703,12 @@ def schedule_background_chunks(tasks_spec: list[dict]) -> None:
                     m = getattr(spec["avatar"], "last_sync_metrics", None) or {}
                     logger.info(
                         f"[SYNC] Câu xong {cid[:8]} tts_s={tts_s:.2f} inference_s={m.get('inference_s', 0)} "
-                        f"blend_s={m.get('blend_s', 0)} mux_s={m.get('mux_s', 0)} total_s={total_s:.2f}"
+                        f"enhance_s={m.get('enhance_s', 0)} blend_s={m.get('blend_s', 0)} mux_s={m.get('mux_s', 0)} total_s={total_s:.2f}"
                     )
                     if not fut.done():
                         fut.set_result(out_mp4)
                 except (asyncio.TimeoutError, TimeoutError) as exc:
-                    err_msg = f"Quá {CHUNK_TIMEOUT_SEC:.0f} giây cho một câu. {exc}".strip()
+                    err_msg = f"Câu này dựng quá thời gian cho phép. {exc}".strip()
                     logger.error(f"[SYNC] {err_msg} chunk={cid[:8]}")
                     while len(_CHUNK_ERRORS) >= 64:
                         _CHUNK_ERRORS.pop(next(iter(_CHUNK_ERRORS)), None)
@@ -725,7 +737,7 @@ def schedule_background_chunks(tasks_spec: list[dict]) -> None:
     loop.create_task(_worker())
 
 
-async def wait_for_chunk(chunk_id: str, timeout: float = 240.0) -> str | None:
+async def wait_for_chunk(chunk_id: str, timeout: float = 960.0) -> str | None:
     """Chờ đoạn .mp4 sẵn sàng (nếu đang dựng trên nền) rồi trả về đường dẫn tệp."""
     cached = get_cached_mp4(chunk_id)
     if cached:

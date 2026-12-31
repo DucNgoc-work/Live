@@ -42,6 +42,13 @@ def upsert_avatar(avatar_id: str, name: str, model: str = "wav2lip", img_size: i
         """, (avatar_id, name, model, img_size, description, time.time()))
         conn.commit()
 
+def delete_avatar(avatar_id: str):
+    init_db()
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("DELETE FROM avatars WHERE avatar_id = ?", (avatar_id,))
+        conn.commit()
+
+
 def list_avatars():
     init_db()
     with sqlite3.connect(DB_PATH) as conn:

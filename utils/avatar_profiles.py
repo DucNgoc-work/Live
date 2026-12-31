@@ -19,6 +19,7 @@ PROFILES_PATH = Path(__file__).resolve().parent.parent / "data" / "avatar_profil
 DEFAULTS = {
     "mask_preset": "natural_jaw",
     "mouth_ry_top_ratio": 0.0,  # 0 = bằng mouth_ry_ratio
+    "y_top_clip": 0.58,  # mép trên của mặt nạ, luôn nằm dưới đầu mũi
     "pads": [0, 10, 0, 0],
     "mouth_cy_ratio": 0.72,
     "mouth_rx_ratio": 0.30,
@@ -33,19 +34,20 @@ DEFAULTS = {
 PRESETS = {
     # Dán cả môi, khóe miệng và hàm dưới để cằm hạ theo khẩu hình
     "natural_jaw": {
-        "mouth_rx_ratio": 0.40, "mouth_ry_ratio": 0.26, "mouth_ry_top_ratio": 0.15,
-        "bottom_fade_start": 0.92, "bottom_fade_end": 0.99, "feather_kernel": 13,
+        "pads": [0, 15, 0, 0], "mouth_rx_ratio": 0.40, "mouth_ry_ratio": 0.25, "mouth_ry_top_ratio": 0.15,
+        "bottom_fade_start": 0.90, "bottom_fade_end": 0.98, "feather_kernel": 13,
         "color_strength": 0.20, "sharpen_amount": 0.25,
     },
     # Bản cũ: chỉ dán môi, giữ nguyên cằm gốc
     "mouth_only": {
-        "mouth_rx_ratio": 0.30, "mouth_ry_ratio": 0.16, "mouth_ry_top_ratio": 0.0,
+        "pads": [0, 10, 0, 0], "mouth_rx_ratio": 0.30, "mouth_ry_ratio": 0.16, "mouth_ry_top_ratio": 0.0,
         "bottom_fade_start": 0.85, "bottom_fade_end": 0.92, "feather_kernel": 9,
         "color_strength": 0.20, "sharpen_amount": 0.45,
     },
 }
 _RANGES = {
     "mouth_ry_top_ratio": (0.0, 0.24),
+    "y_top_clip": (0.50, 0.64),
     "mouth_cy_ratio": (0.60, 0.85),
     "mouth_rx_ratio": (0.20, 0.42),
     "mouth_ry_ratio": (0.10, 0.30),

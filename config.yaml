@@ -25,6 +25,7 @@ avatar:
   device: auto
   gesture_speed: 1.0
   face_enhance: none
+  enhance_mode: auto
   mouth_only_enhance: true
   use_mouth_face_parsing: false
   blend_mode: feather
@@ -53,7 +54,7 @@ avatar:
     detail_unsharp: 0.0
     upright_face: true
     temporal_smooth: 0.0
-    active_weight: wav2lip.pth
+    active_weight: ''
 tts:
   engine: xtts
   voice: data/avatars/minhthu/ref.wav

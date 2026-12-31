@@ -7,11 +7,12 @@ import numpy as np
 import torch
 from avatars.base_avatar import BaseAvatar
 from avatars.wav2lip import audio as w2l_audio
-from avatars.wav2lip.models.wav2lip import Wav2Lip
+from avatars.wav2lip.models import build_model, clean_state, find_weight, variant_label
 from avatars.wav2lip.mouth_masks import wav2lip_box
 from config import CONFIG, get_audio_lip_offset_frames
 from registry import AVATAR_REGISTRY
 from utils.audio import to_float16k
+from utils.face_enhancer import log_model
 from utils.logger import get_logger
 
 logger = get_logger("Wav2LipAvatar")
@@ -23,10 +24,13 @@ logger = get_logger("Wav2LipAvatar")
 # trung bình khoảng nửa khung, nên dùng -0.5 (mel 80 bước/giây nên dịch được dưới 1 khung).
 MEL_ALIGN_FRAMES = -0.5
 # Mọi nhân vật dùng chung một bản trọng số trong RAM (trước đây mỗi người nạp riêng ~145 MB)
-_SHARED_MODELS: dict[tuple, torch.nn.Module] = {}
+_SHARED_MODELS: dict[tuple, tuple[torch.nn.Module, int]] = {}
 _SHARED_LOCK = threading.Lock()
 # Mặt nạ dán không bao giờ lên quá nửa trên hộp mặt, nên 2 tầng giải mã cuối chỉ cần tính phần dưới.
-DECODER_CROPS = {5: 7, 6: 19}  # tầng: số hàng bỏ ở đầu vào (24 và 48 hàng)
+DECODER_CROPS = {
+    96: {5: 7, 6: 19},  # tầng: số hàng bỏ ở đầu vào
+    256: {4: 3, 5: 9, 6: 24, 7: 56},
+}
 # Giá trị mel của im lặng khi symmetric_mels=True, max_abs_value=4.0. Đệm bằng 0 sẽ bị hiểu là có tiếng nói.
 MEL_SILENCE = -float(w2l_audio.hp.max_abs_value)
 
@@ -65,28 +69,10 @@ class Wav2LipAvatar(BaseAvatar):
         self.load_model()
 
     def _resolve_checkpoint_path(self) -> str:
-        """
-        Chọn trọng số cho slot Wav2Lip (ưu tiên active_weight cấu hình -> wav2lip256.pth -> wav2lip_gan.pth -> wav2lip.pth).
-        """
+        """Trọng số cho slot Wav2Lip: active_weight trong config, rồi thứ tự của WEIGHT_NAMES."""
         w2l_cfg = (CONFIG.get("avatar", {}) or {}).get("wav2lip", {}) or {}
-        active_w = str(w2l_cfg.get("active_weight") or "").strip()
-        if active_w:
-            for base_dir in ("models", os.path.join("models", "wav2lip")):
-                custom_p = os.path.join(base_dir, active_w)
-                if os.path.isfile(custom_p):
-                    return custom_p
-        search_order = [
-            os.path.join("models", "wav2lip256.pth"),
-            os.path.join("models", "wav2lip", "wav2lip256.pth"),
-            os.path.join("models", "wav2lip_gan.pth"),
-            os.path.join("models", "wav2lip", "wav2lip_gan.pth"),
-            os.path.join("models", "wav2lip.pth"),
-            os.path.join("models", "wav2lip", "wav2lip.pth"),
-        ]
-        for p in search_order:
-            if os.path.isfile(p):
-                return p
-        return os.path.join("models", "wav2lip.pth")
+        found = find_weight("models", str(w2l_cfg.get("active_weight") or "").strip())
+        return str(found) if found else os.path.join("models", "wav2lip.pth")
 
     def load_model(self):
         if not os.path.exists(self.checkpoint_path):
@@ -97,30 +83,19 @@ class Wav2LipAvatar(BaseAvatar):
             st = os.stat(self.checkpoint_path)
             key = (os.path.abspath(self.checkpoint_path), st.st_mtime_ns, st.st_size, str(self.device))
             with _SHARED_LOCK:
-                model = _SHARED_MODELS.get(key)
-                if model is None:
-                    ckpt = torch.load(self.checkpoint_path, map_location=self.device, weights_only=False)
-                    state = ckpt.get("state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
-                    clean_state = {k.replace("module.", ""): v for k, v in state.items()}
-                    model = Wav2Lip()
-                    model.load_state_dict(clean_state, strict=True)
+                shared = _SHARED_MODELS.get(key)
+                if shared is None:
+                    ckpt = torch.load(self.checkpoint_path, map_location=self.device, weights_only=True)
+                    model, size = build_model(clean_state(ckpt))
                     for p_name, p_val in model.named_parameters():
                         if p_val.is_floating_point() and not bool(torch.isfinite(p_val).all()):
                             raise ValueError(f"Tham số '{p_name}' chứa NaN/Inf.")
                     model = model.to(self.device).eval()
                     _SHARED_MODELS.clear()  # chỉ giữ bản trọng số mới nhất
-                    _SHARED_MODELS[key] = model
-            self.model = model
-            bn = os.path.basename(self.checkpoint_path).lower()
-            is_hd = "256" in bn
-            is_gan = "gan" in bn
-            variant = "256x256 HD" if is_hd else ("96x96 GAN" if is_gan else "96x96 Standard")
-            if is_hd:
-                self.img_size = 256
-            if not is_gan and not is_hd and self.model_name == "wav2lip":
-                logger.info(
-                    "Đang dùng models/wav2lip.pth (96x96 Standard). Đặt thêm models/wav2lip_gan.pth để tăng độ nét răng/môi."
-                )
+                    shared = _SHARED_MODELS[key] = (model, size)
+            self.model, self.img_size = shared
+            variant = variant_label(os.path.basename(self.checkpoint_path), self.img_size)
+            log_model(self.checkpoint_path, int(self.img_size))
             logger.info(
                 f"Đã nạp Wav2Lip strict=True ({variant}, pads={self.pads}, mel_step={self.mel_step_size}, unsharp={self.unsharp_strength:.2f}) "
                 f"từ {self.checkpoint_path} trên {self.device.upper()}"
@@ -169,9 +144,10 @@ class Wav2LipAvatar(BaseAvatar):
         return np.transpose(stacked.astype(np.float32) / 255.0, (2, 0, 1))
 
     def _infer(self, mel_t: torch.Tensor, img_t: torch.Tensor) -> np.ndarray:
-        """Như Wav2Lip.forward nhưng bỏ tính phần trên khuôn mặt ở 2 tầng cuối (kết quả vùng miệng y hệt)."""
+        """Như Wav2Lip.forward nhưng bỏ tính phần trên khuôn mặt ở các tầng cuối (kết quả vùng miệng y hệt)."""
         m = self.model
-        if int(self.img_size) != 96 or len(m.face_decoder_blocks) != 7:
+        crops = DECODER_CROPS.get(int(self.img_size))
+        if crops is None or len(m.face_decoder_blocks) != max(crops) + 1:
             return m(mel_t, img_t).detach().cpu().numpy()
         feats = []
         x = img_t
@@ -181,7 +157,7 @@ class Wav2LipAvatar(BaseAvatar):
         x = m.audio_encoder(mel_t)
         top = 0  # số hàng đã bỏ, tính ở độ phân giải hiện tại
         for i, block in enumerate(m.face_decoder_blocks):
-            want = DECODER_CROPS.get(i, top)
+            want = crops.get(i, top)
             x = x[:, :, want - top :]
             x = block(x)
             top = want * 2 if i >= 2 else 0
@@ -209,7 +185,7 @@ class Wav2LipAvatar(BaseAvatar):
     def _paste(self, frame: np.ndarray, pred: np.ndarray, box: tuple[int, int, int, int], idx: int, scale: float = 1.0) -> np.ndarray:
         """Phóng to (và xoay trả lại góc nghiêng) rồi dán vùng miệng. Dùng chung cho mọi đường chạy."""
         roll = self._roll_deg(idx)
-        face = pred
+        face = pred = self.sentence_enhancer.upscale(pred)
         if roll:
             y1, y2, x1, x2 = box
             fw, fh = x2 - x1, y2 - y1
@@ -225,7 +201,7 @@ class Wav2LipAvatar(BaseAvatar):
             mouth_center_y_ratio=pf["mouth_cy_ratio"],
             mouth_rx_ratio=pf["mouth_rx_ratio"],
             mouth_ry_ratio=pf["mouth_ry_ratio"],
-            top_cut_ratio=0.55,
+            top_cut_ratio=pf["y_top_clip"],
             bottom_cut_ratio=pf["bottom_fade_end"],
             bottom_fade=(pf["bottom_fade_start"], pf["bottom_fade_end"]),
             feather_ratio=0.055,
@@ -233,6 +209,7 @@ class Wav2LipAvatar(BaseAvatar):
             detail_unsharp=self.detail_unsharp,
             suppress_magenta=True,
             blend_scale=scale,
+            enhance_roll=roll,
         )
 
     def _mel_window(self, mel: np.ndarray, start: int) -> np.ndarray:

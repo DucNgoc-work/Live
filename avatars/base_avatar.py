@@ -9,6 +9,7 @@ from avatars.coords import load_coords
 from avatars.frame_store import FrameStore
 from utils.avatar_profiles import get_profile
 from utils.device import get_device
+from utils.face_enhancer import SentenceEnhancer
 from utils.logger import get_logger
 from avatars.face_enhancer import (
     apply_lab_color_transfer,
@@ -127,6 +128,7 @@ class BaseAvatar(ABC):
         self._lip_ref: np.ndarray | None = None
         self._lip_ref_ready = False
         self._lip_delta: np.ndarray | None = None
+        self.sentence_enhancer = SentenceEnhancer()
 
         self._load_media()
 
@@ -168,6 +170,16 @@ class BaseAvatar(ABC):
             cv2.putText(blank, f"Thieu video: {self.avatar_id}", (60, 240), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
             self.frames.append(blank)
 
+        try:
+            if self.model_name == "ultralight":
+                ul_boxes, self.coords_file = load_coords(self.avatar_dir, "ultralight")
+                self.landmark_coords = [(x, y, x + w, y + h) for x, y, w, h in ul_boxes]
+                self.coords, _ = load_coords(self.avatar_dir, "wav2lip")  # checkpoint cũ train trên khung cả mặt
+            else:
+                self.coords, self.coords_file = load_coords(self.avatar_dir, self.model_name)
+        except Exception as exc:
+            logger.warning(f"[{self.model_name}] '{self.avatar_id}': không đọc được tọa độ khuôn mặt: {exc}")
+
         masks_npz = os.path.join(self.avatar_dir, "mouth_masks.npz")
         # Mặt nạ tính theo hộp mặt Wav2Lip (coords.json + pads) nên chỉ Wav2Lip được dùng
         if self.model_name == "wav2lip" and os.path.isfile(masks_npz):
@@ -179,7 +191,7 @@ class BaseAvatar(ABC):
                     if "lips" in data and data["lips"].shape == masks.shape:
                         from avatars.wav2lip.mouth_masks import masks_from_lips
 
-                        masks, lips = masks_from_lips(data["lips"].astype(np.uint8), self.coords, mask_pads, self.profile)
+                        masks, lips = masks_from_lips(data["lips"].astype(np.uint8), self.coords, mask_pads, self.profile, self._nose_tips())
                         self._precomputed_lip_masks = lips
                     self._precomputed_mouth_masks = masks
                     self.active_mask_mode = str(data["mode"]) if "mode" in data else "face_parsing_precomputed"
@@ -188,16 +200,6 @@ class BaseAvatar(ABC):
                     )
             except Exception as exc:
                 logger.warning(f"[{self.model_name}] Bỏ qua mouth_masks.npz lỗi ({exc}) -> dùng mặt nạ elip mềm.")
-
-        try:
-            if self.model_name == "ultralight":
-                ul_boxes, self.coords_file = load_coords(self.avatar_dir, "ultralight")
-                self.landmark_coords = [(x, y, x + w, y + h) for x, y, w, h in ul_boxes]
-                self.coords, _ = load_coords(self.avatar_dir, "wav2lip")  # checkpoint cũ train trên khung cả mặt
-            else:
-                self.coords, self.coords_file = load_coords(self.avatar_dir, self.model_name)
-        except Exception as exc:
-            logger.warning(f"[{self.model_name}] '{self.avatar_id}': không đọc được tọa độ khuôn mặt: {exc}")
 
         roll_path = os.path.join(self.avatar_dir, "face_roll.json")
         if os.path.isfile(roll_path):
@@ -213,6 +215,14 @@ class BaseAvatar(ABC):
             logger.warning(
                 f"[{self.model_name}] '{self.avatar_id}' lệch số lượng: {len(self.frames)} khung hình nhưng {len(self.coords)} tọa độ."
             )
+
+    def _nose_tips(self) -> list[int] | None:
+        """Tung độ đầu mũi từng khung: cạnh trên của khung coords_ultralight.json (landmark số 52)."""
+        try:
+            boxes, _ = load_coords(self.avatar_dir, "ultralight")
+            return [int(b[1]) for b in boxes] if len(boxes) == len(self.coords) else None
+        except Exception:
+            return None
 
     def _loop_window(self) -> tuple[int, int]:
         """Đoạn khung hình dùng để lặp (bỏ 1 giây tĩnh ở mỗi đầu khi video đủ dài)."""
@@ -257,6 +267,7 @@ class BaseAvatar(ABC):
         """
         self._sentence_path = []
         self._lip_delta = None
+        self.sentence_enhancer = SentenceEnhancer(n_frames, 0.5 * self.sentence_timeout(n_frames))
         n = int(n_frames)
         lo, hi = self._loop_window()
         if n < 2 or hi <= lo or int(self.motion_stride) <= 0:
@@ -284,6 +295,12 @@ class BaseAvatar(ABC):
             pos = abs(pos) % (2.0 * span)
             path.append(int(round(lo + (2.0 * span - pos if pos > span else pos))))
         self._sentence_path = path
+
+    def sentence_timeout(self, n_frames: int) -> float:
+        """Giới hạn thời gian dựng một câu: 120 giây, riêng model 256x256 trên CPU được 4 giây mỗi khung (tối đa 15 phút)."""
+        if int(self.img_size) == 256 and self.device == "cpu":
+            return float(min(900, max(120, 4 * int(n_frames))))
+        return 120.0
 
     def end_sentence(self) -> None:
         self._sentence_path = []
@@ -630,6 +647,8 @@ class BaseAvatar(ABC):
         detail_unsharp: float = 0.0,
         suppress_magenta: bool = False,
         blend_scale: float = 1.0,
+        enhance_box: tuple[int, int, int, int] | None = None,
+        enhance_roll: float = 0.0,
     ) -> np.ndarray:
         """
         Dán vùng miệng do model tạo lên khung gốc:
@@ -710,6 +729,8 @@ class BaseAvatar(ABC):
         used_c = np.flatnonzero(mask_2d.max(axis=0) > 0.004)
         if used_r.size == 0 or used_c.size == 0:
             return frame
+        # Hộp cả khuôn mặt cho model làm nét; hộp Ultralight chỉ có nửa dưới nên lấy theo coords
+        face_box = enhance_box or box
         margin = 14
         r1, r2 = max(0, min(int(used_r[0]) - margin, int(fh * 0.50))), min(fh, int(used_r[-1]) + 1 + margin)
         c1, c2 = max(0, int(used_c[0]) - margin), min(fw, int(used_c[-1]) + 1 + margin)
@@ -718,10 +739,10 @@ class BaseAvatar(ABC):
         my1, my2, mx1, mx2 = my1 - r1, my2 - r1, mx1 - c1, mx2 - c1
         face_w = fw
 
-        # 5. Khớp màu da & ánh sáng trong không gian CIE-LAB, chỉ lấy mẫu ở má trên và cạnh mũi (0.50 -> 0.60 hộp mặt)
+        # 5. Khớp màu da & ánh sáng trong không gian CIE-LAB, chỉ lấy mẫu ở má trên và cạnh mũi (0.50 -> 0.58 hộp mặt)
         rows_abs = (np.arange(r1, r2) / float(fh))[:, None]
         cols_abs = np.abs(np.arange(c1, c2) / float(fw) - 0.5)[None, :]
-        ring = (rows_abs >= 0.50) & (rows_abs <= 0.60) & (cols_abs <= 0.36) & (cols_abs >= 0.12)
+        ring = (rows_abs >= 0.50) & (rows_abs <= 0.58) & (cols_abs <= 0.36) & (cols_abs >= 0.12)
         mouth_zone = lip_zone = None
         if lip_mask is not None:
             lip_mask = lip_mask[r1:r2, c1:c2]
@@ -740,8 +761,12 @@ class BaseAvatar(ABC):
         if lip_mask is not None:
             resized_u8 = match_local_skin(resized_u8, roi, lip_mask, scale=face_w / float(max(1, self.img_size)))
         if suppress_magenta:
-            resized_u8 = suppress_mouth_purple(resized_u8, ring, mouth_zone)
             ref_lip = self._original_lip_color() if mouth_zone is not None else None
+            # Tỉ lệ vàng/đỏ của môi thật: thấp hơn mức này là viền tím do model sinh ra
+            lip_ba = 0.55
+            if ref_lip is not None:
+                lip_ba = float(np.clip(0.85 * (ref_lip[2] - 128.0) / max(4.0, ref_lip[1] - 128.0), 0.45, 0.95))
+            resized_u8 = suppress_mouth_purple(resized_u8, ring, mouth_zone, lip_ba)
             stats = lip_color_stats(resized_u8, lip_zone) if ref_lip is not None else None
             if stats is not None:
                 # Kéo màu môi của model về màu môi thật, làm mượt theo thời gian để không nhấp nháy
@@ -754,11 +779,13 @@ class BaseAvatar(ABC):
         if lip_mask is not None:
             resized_u8 = restore_skin_texture(resized_u8, roi, lip_mask, scale=face_w / float(max(1, self.img_size)))
 
+        # Model làm nét chạy sau khi ghép nên ở đây chỉ giữ rất ít unsharp để không thành hai lớp viền
+        enhancing = blend_scale > 0.05 and self.sentence_enhancer.prepare(frame, face_box)
         # 6. Làm nét riêng vùng miệng; bán kính theo hệ số phóng to vì ảnh 96px phóng 3 lần bị mờ ở bán kính lớn hơn 1px
         sharp = enhance_mouth_roi_cv(
             resized_u8,
             mouth_box=(my1, my2, mx1, mx2),
-            strength=float(unsharp_strength) + float(detail_unsharp),
+            strength=(float(unsharp_strength) + float(detail_unsharp)) * (0.2 if enhancing else 1.0),
             threshold=1.5,
             detail_weight=0.0,
             sigma=float(np.clip(1.0 * face_w / float(max(1, self.img_size)), 1.0, 4.0)),
@@ -777,6 +804,8 @@ class BaseAvatar(ABC):
                     try:
                         cloned = cv2.seamlessClone(sharp, roi.copy(), p_mask, (int((xs.min() + xs.max()) // 2), int((ys.min() + ys.max()) // 2)), cv2.NORMAL_CLONE)
                         frame[y1:y2, x1:x2] = cloned
+                        if enhancing:
+                            self.sentence_enhancer.restore(frame, face_box, (y1, y2, x1, x2), mask_2d, enhance_roll)
                         return frame
                     except Exception:
                         pass
@@ -784,6 +813,8 @@ class BaseAvatar(ABC):
         alpha = np.clip(mask_2d * float(blend_scale), 0.0, 1.0)[..., None]
         blended = sharp.astype(np.float32) * alpha + roi.astype(np.float32) * (1.0 - alpha)
         frame[y1:y2, x1:x2] = np.clip(blended, 0.0, 255.0).astype(np.uint8)
+        if enhancing:
+            self.sentence_enhancer.restore(frame, face_box, (y1, y2, x1, x2), alpha[..., 0], enhance_roll)
         return frame
 
     def _audio_reactive_mouth(self, frame: np.ndarray, idx: int, rms: float) -> np.ndarray:

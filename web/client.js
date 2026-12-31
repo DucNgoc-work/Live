@@ -1,5 +1,5 @@
 let _pc = null;
-async function start(avatarId = "ngoclinh") {
+async function start(avatarId = "minhthu") {
   if (_pc) _pc.close();
   _pc = new RTCPeerConnection();
   _pc.ontrack = (evt) => {

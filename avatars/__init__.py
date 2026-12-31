@@ -29,7 +29,7 @@ def _validate_ultralight_ckpt(ckpt_path: str) -> tuple[bool, str]:
 
         from avatars.ultralight.unet import Model as UltralightUNet
 
-        raw = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        raw = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         epochs = None
         if isinstance(raw, dict) and "state_dict" in raw and isinstance(raw["state_dict"], dict):
             epochs = raw.get("epochs")
@@ -69,17 +69,9 @@ def _has_ultralight_weights(avatar_id: str) -> bool:
 
 
 def _has_wav2lip_weights() -> bool:
-    return any(
-        os.path.isfile(p)
-        for p in (
-            os.path.join("models", "wav2lip256.pth"),
-            os.path.join("models", "wav2lip", "wav2lip256.pth"),
-            os.path.join("models", "wav2lip_gan.pth"),
-            os.path.join("models", "wav2lip", "wav2lip_gan.pth"),
-            os.path.join("models", "wav2lip.pth"),
-            os.path.join("models", "wav2lip", "wav2lip.pth"),
-        )
-    )
+    from avatars.wav2lip.models import find_weight
+
+    return find_weight("models") is not None
 
 
 def _has_musetalk_weights() -> bool:

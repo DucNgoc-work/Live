@@ -36,20 +36,23 @@ def wav2lip_box(coord, frame_h: int, frame_w: int, pads=(0, 10, 0, 0)) -> tuple[
     return y1, y2, x1, x2
 
 
-def make_alpha(lip_hull: np.ndarray | None, size: int = MASK_SIZE, profile: dict | None = None) -> np.ndarray:
+def make_alpha(lip_hull: np.ndarray | None, size: int = MASK_SIZE, profile: dict | None = None, nose_y: float = 0.0) -> np.ndarray:
     """
     Lõi alpha = 1.0 gồm bao lồi môi gốc (nới nhẹ) và elip quanh tâm miệng
     (rx, ry theo hộp mặt), viền GaussianBlur, mờ dần ở đáy. Nửa trên elip có bán kính riêng để không trùm lên mũi.
+    Phía trên y_top_clip và đầu mũi (nose_y, tỉ lệ theo hộp) alpha luôn bằng 0.
     Thông số lấy từ data/avatar_profiles.json.
     """
     pf = {**DEFAULTS, **(profile or {})}
     blur = int(pf["feather_kernel"]) | 1
     fade0, fade1 = float(pf["bottom_fade_start"]), float(pf["bottom_fade_end"])
     core = np.zeros((size, size), np.uint8)
+    lip_top = 1.0
     cx, cy, rx = size * 0.5, size * float(pf["mouth_cy_ratio"]), size * float(pf["mouth_rx_ratio"])
     if lip_hull is not None:
         x, _y, w, _h = cv2.boundingRect(lip_hull)
         ys = lip_hull[:, 0, 1].astype(np.float32)
+        lip_top = float(ys.min()) / size
         cx, cy = x + w * 0.5, float((ys.min() + ys.max()) * 0.5) + size * 0.015
         rx = float(np.clip(w * 0.60, size * 0.24, size * max(0.24, float(pf["mouth_rx_ratio"]) + 0.04)))
         cv2.fillConvexPoly(core, lip_hull, 255)
@@ -67,12 +70,15 @@ def make_alpha(lip_hull: np.ndarray | None, size: int = MASK_SIZE, profile: dict
     alpha[core > 0] = 1.0
     rows = np.arange(size, dtype=np.float32) / float(size)
     alpha *= np.clip((fade1 - rows) / max(1e-3, fade1 - fade0), 0.0, 1.0)[:, None]
+    # Chặn trên: không chạm đầu mũi, và chừa đủ chỗ để môi trên vẫn được dán trọn
+    top = max(nose_y + 0.03, min(float(pf["y_top_clip"]), lip_top - 0.05))
+    alpha *= np.clip((rows - top) / 0.05, 0.0, 1.0)[:, None]
     edge = np.ones(size, np.float32)
     edge[:4] = edge[-4:][::-1] = np.linspace(0.0, 1.0, 4, dtype=np.float32)
     return np.clip(alpha * edge[None, :], 0.0, 1.0)
 
 
-def masks_from_lips(lips: np.ndarray, coords, old_pads, profile: dict) -> tuple[np.ndarray, np.ndarray]:
+def masks_from_lips(lips: np.ndarray, coords, old_pads, profile: dict, nose_ys=None) -> tuple[np.ndarray, np.ndarray]:
     """
     Dựng lại alpha từ vùng môi đã lưu trong mouth_masks.npz, nên đổi preset hoặc pads không phải chạy lại BiSeNet.
     Mặt nạ được làm mượt nhẹ theo thời gian (0.85 khung hiện tại + 0.15 khung trước), không đụng tới điểm ảnh răng/môi.
@@ -92,7 +98,10 @@ def masks_from_lips(lips: np.ndarray, coords, old_pads, profile: dict) -> tuple[
             lip = cv2.warpAffine(lip, m, (size, size), flags=cv2.INTER_LINEAR)
         out_lips[i] = lip
         pts = cv2.findNonZero((lip > 127).astype(np.uint8))
-        cur = make_alpha(cv2.convexHull(pts) if pts is not None and len(pts) > 8 else None, size, profile)
+        nose = 0.0
+        if nose_ys is not None and i < len(nose_ys) and i < len(coords):
+            nose = float(np.clip((nose_ys[i] - coords[i][1] + top1) / (h + top1 + bot1), 0.0, 0.58))
+        cur = make_alpha(cv2.convexHull(pts) if pts is not None and len(pts) > 8 else None, size, profile, nose)
         prev = cur if prev is None else 0.85 * cur + 0.15 * prev
         out[i] = np.round(prev * 255.0).astype(np.uint8)
     return out, out_lips

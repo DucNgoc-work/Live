@@ -417,7 +417,6 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
                 <option value="chinh"></option>
                 <option value="mai"></option>
                 <option value="minhthu"></option>
-                <option value="ngoclinh"></option>
                 <option value="phuongloan"></option>
                 <option value="tam"></option>
                 <option value="thu"></option>
@@ -586,13 +585,33 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       function hold() {
         const v = el("muxedVideo");
         const c = el("stageHold");
+        clearFade(c);
         if (!v.videoWidth || v.readyState < 2) return;
         c.width = v.videoWidth;
         c.height = v.videoHeight;
         c.getContext("2d").drawImage(v, 0, 0);
         c.style.display = "block";
       }
-      return { setPoster, hold, rest: () => show("rest"), poster: () => show("poster"), mp4: () => show("mp4"), liveReady };
+      // Hết cả đoạn: khung cuối mờ dần trong 200ms để lộ ảnh tĩnh (hoặc luồng Live) bên dưới
+      function fadeToRest() {
+        const c = el("stageHold");
+        hold();
+        const held = c.style.display === "block";
+        show("rest");
+        if (!held) return;
+        c.style.display = "block";
+        void c.offsetWidth; // chốt opacity 1 trước khi bắt đầu mờ
+        c.style.transition = "opacity 200ms linear";
+        c.style.opacity = "0";
+        clearTimeout(c._fadeTimer);
+        c._fadeTimer = setTimeout(() => { c.style.display = "none"; clearFade(c); }, 260);
+      }
+      function clearFade(c) {
+        clearTimeout(c._fadeTimer);
+        c.style.transition = "none";
+        c.style.opacity = "1";
+      }
+      return { setPoster, hold, fadeToRest, rest: () => show("rest"), poster: () => show("poster"), mp4: () => show("mp4"), liveReady };
     })();
 
     function requireLive() {
@@ -1492,7 +1511,7 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     window.MuxedChunkPlayer = (function () {
       const POLL_MS = 700;
       const MAX_NET_ERR = 6;
-      const CHUNK_WAIT_MS = 300000;
+      const CHUNK_WAIT_MS = 960000;
       let queue = [];
       let lastBatch = [];
       let playing = false;
@@ -1544,10 +1563,11 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
       }
 
       // Dừng video, bỏ nguồn và quay lại ảnh tĩnh
-      function toRest() {
+      function toRest(fade = false) {
         const v = byId("muxedVideo");
         // Đổi sang ảnh tĩnh và tắt phụ đề trước, rồi mới gỡ nguồn video, để không treo khung cuối
-        window.Stage.rest();
+        if (fade) window.Stage.fadeToRest();
+        else window.Stage.rest();
         byId("muxedCaptionBar").style.display = "none";
         byId("btnPlayReady").style.display = "none";
         try { v.pause(); v.removeAttribute("src"); v.load(); } catch (_) {}
@@ -1749,8 +1769,9 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         while (mySeq === seq && queue.length) {
           const chunk = queue[0];
           if (!chunk.ready) {
-            // Khung cuối của mỗi câu trùng với preview.jpg nên chuyển sang ảnh tĩnh không bị nhảy hình
-            window.Stage.poster();
+            // Chờ câu sau: giữ nguyên khung cuối của câu vừa phát, chỉ hiện ảnh tĩnh khi chưa phát câu nào
+            if (chunk._i > 1) window.Stage.hold();
+            else window.Stage.poster();
             byId("muxedCaptionBar").style.display = "none";
             if (!(await waitUntil(() => chunk.ready, mySeq))) return;
           }
@@ -1761,7 +1782,7 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
         }
         if (mySeq !== seq) return;
         playing = false;
-        toRest();
+        toRest(true);
         setBadge("paused", "● Sẵn sàng");
         setBanner("Đã phát xong. Bấm nút Play để nghe lại.");
         if (typeof window._onLiveScriptAudioEnded === "function") window._onLiveScriptAudioEnded();
@@ -2248,7 +2269,13 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     }
     if (!avatars.length) return;
 
-    const input = findAvatarInput(avatars.map((a) => a.id));
+    // Trình duyệt còn nhớ nhân vật đã bị xóa thì bỏ đi, nếu không ảnh đại diện và khung video sẽ lỗi
+    const ids = avatars.map((a) => a.id);
+    window.__avatarIds = ids;
+    const KEY = "lt_dashboard_active_avatar";
+    try { if (!ids.includes(localStorage.getItem(KEY))) localStorage.removeItem(KEY); } catch (_) {}
+
+    const input = findAvatarInput(ids);
     const video = document.getElementById("avatarVideo") ||
                   document.getElementById("video") ||
                   document.querySelector("video");
@@ -2258,6 +2285,10 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     }
 
     injectStyles();
+    if (!ids.includes((input.value || "").trim())) {
+      input.value = ids.includes("minhthu") ? "minhthu" : ids[0];
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
 
     // Tắt hoàn toàn hộp gợi ý datalist mặc định của trình duyệt
     input.removeAttribute("list");
@@ -2421,10 +2452,9 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
     } catch (_) { return def; }
   };
   const loadSpeed = (def = 1.0) => {
-    try {
-      const v = parseFloat(sessionStorage.getItem(STORE_SPEED));
-      return (Number.isFinite(v) && v >= 0.5 && v <= 2.0) ? v : def;
-    } catch (_) { return def; }
+    // Mỗi lần mở trang luôn về 1.0x, xóa tốc độ cũ còn lưu lại
+    try { sessionStorage.removeItem(STORE_SPEED); localStorage.removeItem(STORE_SPEED); } catch (_) {}
+    return def;
   };
   const loadBool = (k, def) => {
     try {
@@ -2597,7 +2627,6 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
   const applyPlaybackRate = (rateVal) => {
     const parsed = parseFloat(rateVal);
     playbackRate = (Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 2.0) ? parsed : 1.0;
-    try { sessionStorage.setItem(STORE_SPEED, String(playbackRate)); } catch (_) {}
     if (els.spd) {
       if (String(els.spd.value) !== String(playbackRate)) {
         const match = Array.from(els.spd.options).find((o) => Math.abs(parseFloat(o.value) - playbackRate) < 0.001);
@@ -2953,6 +2982,11 @@ video { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px;
   const STORAGE_ACTIVE = "lt_dashboard_active_avatar";
 
   function getTargetAvatar() {
+    const id = readTargetAvatar();
+    return window.__avatarIds && !window.__avatarIds.includes(id) ? "" : id;
+  }
+
+  function readTargetAvatar() {
     const params = new URLSearchParams(window.location.search);
     const fromUrl = (params.get("avatar") || params.get("avatar_id") || "").trim();
     if (fromUrl) {

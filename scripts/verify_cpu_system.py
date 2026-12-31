@@ -2,7 +2,10 @@
 Kiểm tra tổng thể hệ thống trọng số chạy CPU (cổng 8030, tạm bỏ GPU/MuseTalk):
 1. Kiểm tra strict=True trên CPU cho Wav2Lip, Ultralight (nếu có), SCRFD ONNX và viXTTS.
 2. Kiểm tra khóa cache make_chunk_id phân biệt rõ theo weight_name + model_name.
-3. Kiểm tra đủ 7 nhân vật: ref.wav (24kHz, mono, 16-bit PCM), source.mp4 (25/1 CFR), frames, face_imgs, coords, idle_indices.
+3. Kiểm tra các nhân vật: ref.wav (24kHz, mono, 16-bit PCM), source.mp4 (25/1 CFR), frames, face_imgs, coords, idle_indices.
+
+--quality: chỉ đo độ nét và độ phóng của mặt gốc, răng hở, khung lạc nguồn, rồi ghi vào mục "quality" của từng nhân vật
+trong data/avatar_profiles.json. Không nạp model, chạy nhẹ.
 """
 from __future__ import annotations
 
@@ -84,7 +87,68 @@ def check_mp4_fps(p: Path) -> dict:
     }
 
 
+def measure_quality(aid: str) -> dict | None:
+    """Số đo trên ảnh gốc, để biết nhân vật nào cần quay lại video nguồn."""
+    import cv2
+
+    d = ROOT / "data" / "avatars" / aid
+    try:
+        boxes = json.loads((d / "coords_wav2lip.json").read_text(encoding="utf-8"))
+        with np.load(d / "mouth_masks.npz") as z:
+            lips = z["lips"]
+            pads = [int(v) for v in z["pads"]] if "pads" in z.files else [0, 10, 0, 0]
+    except (OSError, KeyError, ValueError):
+        return None
+    boxes = boxes.get("coords", boxes) if isinstance(boxes, dict) else boxes
+    files = sorted((d / "frames").glob("*.jpg")) or sorted((d / "frames").glob("*.png"))
+    n = min(len(files), len(boxes), len(lips))
+    if n < 2:
+        return None
+    from avatars.wav2lip.mouth_masks import wav2lip_box
+
+    sharp, teeth, hists = [], [], []
+    for i in range(n):
+        img = cv2.imdecode(np.fromfile(str(files[i]), np.uint8), cv2.IMREAD_COLOR)
+        hsv = cv2.cvtColor(cv2.resize(img, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2HSV)
+        hists.append(cv2.normalize(cv2.calcHist([hsv], [0, 1], None, [24, 16], [0, 180, 0, 256]), None))
+        if i % 5:
+            continue
+        y1, y2, x1, x2 = wav2lip_box(boxes[i], *img.shape[:2], pads)
+        face = cv2.resize(img[y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_AREA)
+        sharp.append(cv2.Laplacian(cv2.cvtColor(face, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
+        lab = cv2.cvtColor(face, cv2.COLOR_BGR2LAB).astype(np.int16)
+        lip = cv2.resize(lips[i], (256, 256)) > 127
+        # Răng: sáng và gần như không có sắc đỏ, khác hẳn môi
+        white = lip & (lab[:, :, 0] > 120) & (lab[:, :, 1] < 143)
+        teeth.append(white.sum() / max(1, lip.sum()) > 0.08)
+    cuts = [i for i in range(1, n) if cv2.compareHist(hists[i - 1], hists[i], cv2.HISTCMP_CORREL) < 0.80]
+    ratio = float(np.mean(teeth))
+    return {
+        "scale_factor": round(float(np.median([b[3] for b in boxes])) / 96.0, 2),
+        "smile_teeth_ratio": round(ratio, 2),
+        "teeth_open_warning": ratio > 0.5,
+        "orig_laplacian_sharpness": round(float(np.median(sharp)), 1),
+        "source_cut_frames": cuts,
+    }
+
+
+def run_quality() -> None:
+    path = ROOT / "data" / "avatar_profiles.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for aid in ("chinh", "mai", "minhthu", "phuongloan", "tam", "thu"):
+        q = measure_quality(aid)
+        print(f"  {aid:10s} {q if q else 'thiếu dữ liệu'}")
+        if q:
+            data.setdefault(aid, {})["quality"] = q
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
+
+
 def main():
+    if "--quality" in sys.argv:
+        run_quality()
+        return
     print("=== 1. STRICT CPU WEIGHT VALIDATION ===")
     w2l = validate_wav2lip_weight(ROOT / "models" / "wav2lip.pth", force=True)
     print("  wav2lip.pth:", w2l)
@@ -101,7 +165,7 @@ def main():
     st = get_models_status("minhthu")
     print("  active_model:", st["active_model"], "| active_weight:", st["active_weight"], "| sha256:", st["active_sha256"])
     print("  models_list keys:", [m["key"] for m in st["models_list"]])
-    assert "musetalk" not in [m["key"] for m in st["models_list"]]
+    assert [m["key"] for m in st["models_list"]] == ["wav2lip", "ultralight", "musetalk"]
     vx = st["support_weights"]["vixtts"]
     print("  vixtts:", {k: vx[k] for k in ("status", "size_mb", "sha256", "config_exists", "vocab_exists", "mode")})
     assert vx["status"] == "ready"
@@ -114,8 +178,8 @@ def main():
     print(f"  w2l={c1} | gan={c2} | ul={c3} | w2l_new_sha={c4}")
     assert len({c1, c2, c3, c4}) == 4, "Cache keys collided!"
 
-    print("\n=== 3. 7-AVATAR COMPLETENESS AUDIT ===")
-    expected = ["chinh", "mai", "minhthu", "ngoclinh", "phuongloan", "tam", "thu"]
+    print("\n=== 3. AVATAR COMPLETENESS AUDIT ===")
+    expected = ["chinh", "mai", "minhthu", "phuongloan", "tam", "thu"]
     all_ok = True
     for aid in expected:
         d = ROOT / "data" / "avatars" / aid

@@ -36,7 +36,7 @@ os.chdir(str(ROOT))
 from avatars.coords import save_coords
 from avatars.wav2lip.genavatar import _try_load_s3fd, compute_face_rolls, compute_smooth_coords_for_frames
 
-AVATARS = sys.argv[1:] or ["chinh", "mai", "minhthu", "ngoclinh", "phuongloan", "tam", "thu"]
+AVATARS = sys.argv[1:] or ["chinh", "mai", "minhthu", "phuongloan", "tam", "thu"]
 
 
 def _box_stats(coords: list[list[int]], W: int, H: int) -> tuple[float, float, float, int]:

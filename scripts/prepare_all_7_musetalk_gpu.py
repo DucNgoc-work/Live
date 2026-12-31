@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-ALL_IDS = ("chinh", "mai", "minhthu", "ngoclinh", "phuongloan", "tam", "thu")
+ALL_IDS = ("chinh", "mai", "minhthu", "phuongloan", "tam", "thu")
 
 
 def main() -> int:

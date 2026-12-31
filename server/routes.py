@@ -1814,7 +1814,7 @@ async def api_muxed_chunk(request):
     chunk_id = request.match_info.get("chunk_id", "").strip().lower()
     if not _re.fullmatch(r"[a-f0-9]{8,40}", chunk_id):
         return web.json_response({"error": "chunk_id không hợp lệ."}, status=400)
-    mp4_path = await wait_for_chunk(chunk_id, timeout=240.0)
+    mp4_path = await wait_for_chunk(chunk_id)
     if not mp4_path or not os.path.isfile(mp4_path):
         return web.json_response({"error": "Đoạn video chưa sẵn sàng hoặc đã hết hạn."}, status=404)
     return web.FileResponse(
@@ -2420,8 +2420,9 @@ async def api_models_activate(request: web.Request) -> web.Response:
     POST /api/models/activate:
       - action='activate' (mặc định): chuyển đổi model CPU an toàn bằng lock, KHÔNG fallback âm thầm.
       - action='rollback': khôi phục trọng số từ bản sao lưu .bak.
+      - action='enhance_mode': đổi ENHANCE_MODE (mode = auto, off, fast, sharp).
     """
-    from server.model_weights import activate_model_sync, rollback_weight_sync
+    from server.model_weights import activate_model_sync, rollback_weight_sync, set_enhance_mode_sync
 
     try:
         body = await request.json() if request.can_read_body else {}
@@ -2433,6 +2434,8 @@ async def api_models_activate(request: web.Request) -> web.Response:
     apply_all = bool(body.get("apply_all", False))
 
     try:
+        if action == "enhance_mode":
+            return web.json_response(await asyncio.to_thread(set_enhance_mode_sync, body.get("mode")))
         if action == "rollback":
             target = str(body.get("target") or body.get("model") or "wav2lip").strip().lower()
             res = await asyncio.to_thread(rollback_weight_sync, target, avatar_id)
@@ -2496,6 +2499,8 @@ def _register_extra_routes(app: web.Application):
         "/rtcpushchat.html": "web/rtcpushchat.html",
         "/index-whep.html": "web/index-whep.html",
         "/client.js": "web/client.js",
+        "/lip-sync-guard.js": "web/lip-sync-guard.js",
+        "/live-toggle.js": "web/live-toggle.js",
         "/whep.js": "web/whep.js",
         "/srs.sdk.js": "web/srs.sdk.js",
     }

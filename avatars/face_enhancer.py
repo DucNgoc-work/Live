@@ -118,6 +118,7 @@ def match_local_skin(
     den = cv2.GaussianBlur(base, (0, 0), sig) + 0.02 * cv2.GaussianBlur(base, (0, 0), 3.0 * sig) + 1e-4
     delta = (r - p) * base[:, :, None]
     corr = (cv2.GaussianBlur(delta, (0, 0), sig) + 0.02 * cv2.GaussianBlur(delta, (0, 0), 3.0 * sig)) / den[:, :, None]
+    corr[:, :, 1:] = np.clip(corr[:, :, 1:], -9.0, 9.0)  # lệch hơn mức này là môi/răng lọt vào mẫu, không phải da
     corr = np.clip(corr, -30.0, 30.0) * cv2.GaussianBlur(skin_weight(p, 8.0), (0, 0), 1.0)[:, :, None]
     corr *= np.array([luma, chroma, chroma], dtype=np.float32)
     lab = cv2.cvtColor(pred_bgr, cv2.COLOR_BGR2LAB).astype(np.float32) + cv2.resize(corr, (w, h), interpolation=cv2.INTER_LINEAR)
@@ -125,7 +126,8 @@ def match_local_skin(
 
 
 def suppress_mouth_purple(
-    img_bgr: np.ndarray, skin_mask: np.ndarray | None = None, mouth_zone: np.ndarray | None = None
+    img_bgr: np.ndarray, skin_mask: np.ndarray | None = None, mouth_zone: np.ndarray | None = None,
+    lip_ba: float = 0.55,
 ) -> np.ndarray:
     """
     Wav2Lip hay sinh màu tím/xanh ở răng và khoang miệng. Môi luôn ngả vàng-đỏ gần với màu da (kênh b của LAB),
@@ -153,7 +155,7 @@ def suppress_mouth_purple(
     a_new = np.maximum(a_ch * (1.0 - w) + target_a * w, 2.0)  # không để ngả xanh lá
     b_new = b_ch * (1.0 - w) + target_b * w
     lab[:, :, 1] = 128.0 + a_new
-    lab[:, :, 2] = 128.0 + np.maximum(b_new, np.maximum(0.55 * a_new, 0.35 * skin_b))  # viền tím ở khóe môi: môi thật luôn có sắc vàng đi kèm sắc đỏ
+    lab[:, :, 2] = 128.0 + np.maximum(b_new, np.maximum(lip_ba * a_new, 0.35 * skin_b))  # viền tím ở khóe môi: môi thật luôn có sắc vàng đi kèm sắc đỏ
     lab[:, :, 0] += 0.3 * w * np.maximum(0.0, 62.0 - lab[:, :, 0])
     return cv2.cvtColor(np.clip(lab, 0.0, 255.0).astype(np.uint8), cv2.COLOR_LAB2BGR)
 
@@ -287,6 +289,15 @@ def _get_requested_mode() -> str:
         return env_mode
     cfg_mode = (CONFIG.get("avatar", {}).get("face_enhance") or "none").strip().lower()
     return cfg_mode
+
+
+def enhancer_cache_name() -> str:
+    """Tên bộ làm nét đang thật sự dùng, để đưa vào khóa cache video."""
+    mode = _get_requested_mode()
+    if mode in ("", "none", "off", "false", "0"):
+        return "none"
+    weights = _find_gfpgan_weights()
+    return f"{mode}:{os.path.basename(weights) if weights else 'missing'}"
 
 
 def _is_mouth_only_enabled() -> bool:

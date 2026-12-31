@@ -44,7 +44,7 @@ from tts.local_vixtts import ensure_loaded, synthesize_wav_bytes
 from utils.audio import decode_bytes_to_pcm16
 
 TEST_TEXT = "Xin chào mọi người, hôm nay mình bán bộ mỹ phẩm mới."
-ALL_AVATARS = ["chinh", "mai", "minhthu", "ngoclinh", "phuongloan", "tam", "thu"]
+ALL_AVATARS = ["chinh", "mai", "minhthu", "phuongloan", "tam", "thu"]
 OUT_DIR = ROOT / "debug_all_avatars"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 

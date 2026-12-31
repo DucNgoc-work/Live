@@ -7,6 +7,7 @@ from aiohttp import web
 
 from server.admin_db import (
     upsert_avatar,
+    delete_avatar as db_delete_avatar,
     list_avatars as db_list_avatars,
     init_db,
 )
@@ -397,6 +398,7 @@ async def handle_delete_avatar(request: web.Request) -> web.Response:
 
     if os.path.isdir(target_dir):
         shutil.rmtree(target_dir)
+        db_delete_avatar(avatar_id)
 
         logger.info(f"Đã xóa nhân vật '{avatar_id}'")
 

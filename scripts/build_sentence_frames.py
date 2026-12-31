@@ -24,7 +24,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 cv2.setNumThreads(1)
 
 # Khung khép miệng, mở mắt, mặt nhìn thẳng, đã xem bằng mắt
-POSTERS = {"chinh": 78, "mai": 219, "thu": 219, "minhthu": 96, "ngoclinh": 148, "phuongloan": 94, "tam": 63}
+POSTERS = {"chinh": 78, "mai": 219, "thu": 219, "minhthu": 96, "phuongloan": 94, "tam": 63}
 
 
 def mouth_open(files: list[Path]) -> np.ndarray:
