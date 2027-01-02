@@ -68,4 +68,4 @@ Tạo (hoặc mở) tệp `C:\Users\Le DucNgoc\Desktop\Live\.env` và thêm dòn
 ```env
 XTTS_URL=https://xxxx.trycloudflare.com
 ```
-Sau đó khởi động lại `python app.py`. Từ lúc này, mỗi khi bạn gửi văn bản cho bất kỳ nhân vật nào (`chinh`, `mai`, `minhthu`, `ngoclinh`, `phuongloan`, `thu`, `tam`), server sẽ tự gửi `data/avatars/<avatar_id>/ref.wav` sang ViXTTS để nói đúng giọng nhân vật đó; nếu tắt Colab, server tự dự phòng về EdgeTTS.
+Sau đó khởi động lại `python app.py`. Từ lúc này, mỗi khi bạn gửi văn bản cho bất kỳ nhân vật nào (`chinh`, `mai`, `minhthu`, `ngoclinh`, `phuongloan`, `thu`), server sẽ tự gửi `data/avatars/<avatar_id>/ref.wav` sang ViXTTS để nói đúng giọng nhân vật đó; nếu tắt Colab, server tự dự phòng về EdgeTTS.

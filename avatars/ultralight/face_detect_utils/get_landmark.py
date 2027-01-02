@@ -8,10 +8,16 @@ import math
 import torch
 from utils.device import has_cuda
 import torchvision
+from pathlib import Path
+
 from .detect_face import SCRFD
 # from models.pfld_lite import PFLDInference
 # from models.pfld import PFLDInference
 from .pfld_mobileone import PFLD_GhostOne as PFLDInference
+
+_MODELS = Path(__file__).resolve().parents[3] / 'models'
+
+
 def face_det(img, model):
 
     cropped_imgs = []
@@ -71,15 +77,15 @@ def face_det(img, model):
 class Landmark:
     def __init__(self):
         self.device = torch.device('cuda' if has_cuda() else 'cpu')
-        with open('./avatars/ultralight/face_detect_utils/mean_face.txt', 'r') as f_mean_face:
+        with open(Path(__file__).resolve().with_name('mean_face.txt'), 'r', encoding='utf-8') as f_mean_face:
             mean_face = f_mean_face.read()
         self.mean_face = np.asarray(mean_face.split(' '), dtype=np.float32)
-        self.det_net = SCRFD('./models/scrfd_2.5g_kps.onnx', confThreshold=0.1, nmsThreshold=0.5)
+        self.det_net = SCRFD(str(_MODELS / 'scrfd_2.5g_kps.onnx'), confThreshold=0.1, nmsThreshold=0.5)
 
         try:
-            checkpoint = torch.load('./models/checkpoint_epoch_335.pth.tar', map_location=self.device, weights_only=False)
+            checkpoint = torch.load(str(_MODELS / 'checkpoint_epoch_335.pth.tar'), map_location=self.device, weights_only=False)
         except TypeError:
-            checkpoint = torch.load('./models/checkpoint_epoch_335.pth.tar', map_location=self.device)
+            checkpoint = torch.load(str(_MODELS / 'checkpoint_epoch_335.pth.tar'), map_location=self.device)
         self.pfld_backbone = PFLDInference().to(self.device)
         self.pfld_backbone.load_state_dict(checkpoint['pfld_backbone'])
         self.pfld_backbone.eval()

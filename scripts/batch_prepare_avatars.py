@@ -24,6 +24,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from avatars.ultralight.core import find_weight as find_ultralight_weight
 from avatars.ultralight.genavatar import generate_avatar as generate_ultralight_avatar
 from server.admin_db import upsert_avatar
 from utils.audio import extract_ref_wav_from_video
@@ -324,7 +325,7 @@ def main():
         n_faces = len(list((avatar_dir / "face_imgs").glob("*.jpg")))
         has_pkl = (avatar_dir / "coords.pkl").is_file()
         has_json = (avatar_dir / "coords.json").is_file()
-        has_own_ckpt = (avatar_dir / "ultralight.pth").is_file()
+        has_own_ckpt = find_ultralight_weight(avatar_dir.name) is not None
 
         voice_status = "skipped"
         ref_wav_path = avatar_dir / "ref.wav"

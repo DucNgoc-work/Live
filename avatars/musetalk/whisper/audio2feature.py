@@ -7,20 +7,22 @@ import sys
 from transformers import AutoFeatureExtractor
 from transformers import WhisperModel
 import torch
-sys.path.append("..")
+from utils.device import get_device
 
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-weight_dtype = torch.float16 if torch.cuda.is_available() else torch.float32
 class Audio2Feature():
-    def __init__(self, 
+    def __init__(self,
                  whisper_model_type="tiny",
-                 model_path="./models/whisper"):
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.weight_dtype = torch.float16 if torch.cuda.is_available() else torch.float32
+                 model_path="./models/whisper",
+                 final_norm=True):
+        """final_norm: MuseTalk V1.5 train với đầu ra tầng cuối đã qua LayerNorm, V1.0 train với đầu ra chưa chuẩn hóa."""
+        self.device = torch.device(get_device())
+        self.weight_dtype = torch.float16 if self.device.type == "cuda" else torch.float32
+        self.final_norm = bool(final_norm)
         self.feature_extractor = AutoFeatureExtractor.from_pretrained(model_path)
-        self.whisper = WhisperModel.from_pretrained(model_path)
-        self.whisper = self.whisper.to(device=self.device, dtype=self.weight_dtype).eval()
-        self.whisper.requires_grad_(False)
+        # Chỉ cần encoder; bỏ decoder để nhẹ VRAM
+        self.encoder = WhisperModel.from_pretrained(model_path).encoder
+        self.encoder = self.encoder.to(device=self.device, dtype=self.weight_dtype).eval()
+        self.encoder.requires_grad_(False)
 
     def get_sliced_feature(self,
                            feature_array, 
@@ -107,16 +109,33 @@ class Audio2Feature():
         return whisper_chunks
     
     @torch.no_grad()
-    def audio2feat(self, wav_data): #, weight_dtype=None
+    def _encode(self, wav_data):
+        """wav_data: 16kHz mono float32, tối đa 30 giây -> [1500, 5, 384] (50 bước/giây)."""
         input_feature = self.feature_extractor(
-            wav_data,
+            np.asarray(wav_data, dtype=np.float32),
             return_tensors="pt",
             sampling_rate=16000
         ).input_features
-        input_feature = input_feature.to(self.device).to(self.weight_dtype)
-        whisper_feature = self.whisper.encoder(input_feature, output_hidden_states=True).hidden_states
-        whisper_feature = torch.stack(whisper_feature, dim=2)
-        return whisper_feature.squeeze(0).float().cpu().numpy()
+        input_feature = input_feature.to(self.device, self.weight_dtype)
+        layers = []
+        hooks = [self.encoder.layers[0].register_forward_pre_hook(lambda m, a, k: layers.append(a[0] if a else k["hidden_states"]), with_kwargs=True)]
+        hooks += [layer.register_forward_hook(lambda m, a, out: layers.append(out[0] if isinstance(out, tuple) else out)) for layer in self.encoder.layers]
+        try:
+            last = self.encoder(input_feature).last_hidden_state
+        finally:
+            for h in hooks:
+                h.remove()
+        if self.final_norm:
+            layers[-1] = last
+        return torch.stack(layers, dim=2).squeeze(0).float().cpu().numpy()
+
+    def audio2feat(self, wav_data):
+        """Đặc trưng của cả đoạn âm thanh. Whisper chỉ nhận 30 giây mỗi lần nên đoạn dài được chia khúc."""
+        clip = 30 * 16000
+        wav_data = np.asarray(wav_data, dtype=np.float32).reshape(-1)
+        if wav_data.size <= clip:
+            return self._encode(wav_data)
+        return np.concatenate([self._encode(wav_data[i:i + clip]) for i in range(0, wav_data.size, clip)], axis=0)
 
     # def audio2feat(self,audio_path):
     #     # get the sample rate of the audio

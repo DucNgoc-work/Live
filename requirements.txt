@@ -29,5 +29,5 @@ einops>=0.7.0
 omegaconf>=2.3.0
 safetensors>=0.4.0
 huggingface-hub>=0.24.0
-onnxruntime>=1.18.0
+onnxruntime>=1.18.0  # máy có GPU NVIDIA: gỡ gói này rồi cài onnxruntime-gpu (scripts/setup_cuda.ps1 tự làm)
 pyvirtualcam>=0.11.0

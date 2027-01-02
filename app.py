@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import os
+import shutil
 import sys
 
 # Chuẩn hóa encoding UTF-8 an toàn trên Windows UCRT64 (tránh [Errno 22] Invalid argument)
@@ -11,33 +12,59 @@ for _stream in (sys.stdout, sys.stderr):
         except Exception:
             pass
 
-# Khóa an toàn luồng CPU trước khi nạp PyTorch/OpenCV (tránh tranh chấp/Segmentation fault trên CPU)
-os.environ["OMP_NUM_THREADS"] = "2"
-os.environ["MKL_NUM_THREADS"] = "2"
-os.environ["OPENBLAS_NUM_THREADS"] = "2"
+
+
+def _relaunch_in_cuda_venv() -> None:
+    """
+    `python app.py` bằng Python cài chung (PyTorch bản CPU) thì MuseTalk bị khóa dù máy có card NVIDIA.
+    Có sẵn venv với PyTorch CUDA thì chạy lại chính lệnh này bằng venv. Đọc torch/version.py nên không phải nạp torch.
+    """
+    import importlib.util
+    import re
+    import subprocess
+    from pathlib import Path
+
+    def has_cuda_build(version_py: Path) -> bool:
+        try:
+            return bool(re.search(r"^cuda\b.*=\s*['\"]", version_py.read_text(encoding="utf-8", errors="replace"), re.M))
+        except OSError:
+            return False
+
+    if os.getenv("ENABLE_GPU_MODELS", "").strip().lower() in ("0", "false", "no", "off") or os.getenv("LIVE_VENV_RELAUNCHED"):
+        return
+    if not shutil.which("nvidia-smi"):
+        return
+    spec = importlib.util.find_spec("torch")
+    if spec and spec.origin and has_cuda_build(Path(spec.origin).with_name("version.py")):
+        return
+    venv = Path(__file__).resolve().parent / "venv"
+    python = next((p for p in (venv / "Scripts" / "python.exe", venv / "bin" / "python") if p.is_file()), None)
+    if python is None or not any(has_cuda_build(p) for pat in ("Lib/site-packages", "lib/python3*/site-packages") for p in venv.glob(f"{pat}/torch/version.py")):
+        return
+    print(f"[GPU] {sys.executable} chỉ có PyTorch bản CPU, chuyển sang {python}", flush=True)
+    proc = subprocess.Popen([str(python), *sys.argv], env={**os.environ, "LIVE_VENV_RELAUNCHED": "1"})
+    while True:
+        try:
+            sys.exit(proc.wait())
+        except KeyboardInterrupt:
+            continue  # Ctrl+C đã tới cả tiến trình con, chờ nó tắt gọn
+
+
+if __name__ == "__main__":
+    _relaunch_in_cuda_venv()
+
+# Chỉ giới hạn luồng khi chạy CPU. Phải đặt trước khi nạp PyTorch nên dò card bằng nvidia-smi thay vì torch.cuda
+if os.getenv("ENABLE_GPU_MODELS", "").strip().lower() in ("0", "false", "no", "off") or not shutil.which("nvidia-smi"):
+    for _name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        os.environ[_name] = "2"
 os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 os.environ.setdefault("COQUI_TOS_AGREED", "1")
 
-import cv2
 import torch
 
-from utils.device import get_runtime_capabilities, has_cuda
+from utils.device import configure_runtime, get_runtime_capabilities, h264_nvenc_error, release_vram
 
-if not has_cuda():
-    try:
-        torch.set_num_threads(2)
-        torch.set_num_interop_threads(1)
-    except Exception:
-        pass
-    try:
-        cv2.setNumThreads(1)
-    except Exception:
-        pass
-else:
-    try:
-        cv2.setNumThreads(2)
-    except Exception:
-        pass
+configure_runtime()
 
 from aiohttp import web
 from config import CONFIG, set_model_offset_ms
@@ -53,16 +80,12 @@ logger = get_logger("App")
 
 async def _maintenance_loop():
     """Bảo trì định kỳ mỗi 10 phút: dọn file tạm (.wav/.mp3/.mp4) và RAM cache cho chế độ chạy 24/7."""
-    import gc
-
     while True:
         try:
             await asyncio.sleep(600)
             stats = await asyncio.to_thread(cleanup_temp_media_files)
             session_manager.prune_stale(max_idle_sec=1800.0)
-            if has_cuda():
-                torch.cuda.empty_cache()
-            gc.collect()
+            release_vram()
             logger.info(
                 f"[24/7 Maintenance] cache_xoa={stats['removed_cache_files']}, "
                 f"rec_xoa={stats['removed_recordings']}, "
@@ -159,7 +182,7 @@ def _apply_cli_args():
     parser.add_argument("--sovits_url", type=str, default=None, help="URL máy chủ GPT-SoVITS nếu dùng --tts sovits")
     parser.add_argument("--llm", action="store_true", help="Bật chế độ Chat AI (LLM)")
     parser.add_argument("--offset_ms", type=float, default=None, help="Bù độ trễ khẩu hình tổng (ms)")
-    parser.add_argument("--batch_size", type=int, default=None, help="Batch size suy luận (CPU khuyến nghị 2)")
+    parser.add_argument("--batch_size", type=int, default=None, help="Batch size suy luận (0 hoặc bỏ trống = tự chọn theo VRAM)")
     parser.add_argument("--W", "--width", dest="width", type=int, default=None, help="Chiều rộng video WebRTC tối đa (VD: 512)")
     parser.add_argument("--H", "--height", dest="height", type=int, default=None, help="Chiều cao video WebRTC tối đa (VD: 512)")
     parser.add_argument("--fps", type=int, default=None, help="FPS mục tiêu của luồng video (mặc định 25)")
@@ -195,7 +218,7 @@ def _apply_cli_args():
     if args.offset_ms is not None:
         set_model_offset_ms("global", args.offset_ms)
     if args.batch_size is not None:
-        CONFIG.setdefault("avatar", {})["batch_size"] = max(1, int(args.batch_size))
+        CONFIG.setdefault("avatar", {})["batch_size"] = int(args.batch_size) if args.batch_size > 0 else "auto"
     if args.width is not None:
         CONFIG.setdefault("webrtc", {})["width"] = max(256, int(args.width))
         os.environ["WEBRTC_WIDTH"] = str(max(256, int(args.width)))
@@ -220,6 +243,14 @@ if __name__ == "__main__":
     webrtc_cfg = CONFIG.get("webrtc", {}) or {}
     caps = get_runtime_capabilities()
     device_info = f"CUDA {caps['gpu_name']} {caps['vram_gb']}GB" if caps["has_cuda"] else f"CPU ({torch.get_num_threads()} threads)"
+    if caps["has_cuda"]:
+        enc = "h264_nvenc" if caps["h264_nvenc"] else f"libx264 (NVENC không chạy được: {h264_nvenc_error()})"
+        logger.info(f"[GPU] batch={caps['batch_sizes']} | mã hóa video: {enc}")
+    elif shutil.which("nvidia-smi"):
+        logger.warning(
+            f"[GPU] Máy có card NVIDIA nhưng PyTorch {torch.__version__} của {sys.executable} không dùng được CUDA. "
+            "Hãy chạy bằng venv/Scripts/python (Windows) hoặc venv/bin/python (Linux)."
+        )
     logger.info(
         f"Khởi chạy {CONFIG['project']['name']} tại http://localhost:{port} (ALL-IN-ONE: WebRTC + TTS + viXTTS in-process) | "
         f"transport={CONFIG.get('server', {}).get('transport', 'webrtc')} | "

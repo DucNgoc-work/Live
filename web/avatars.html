@@ -254,7 +254,7 @@
             <select id="aModel" onchange="syncModelImgSize()">
               <option value="wav2lip">Wav2Lip</option>
               <option value="ultralight" title="Cần thêm ultralight.pth của nhân vật để chạy">Ultralight</option>
-              <option value="musetalk" disabled title="Cần GPU CUDA để chạy MuseTalk">MuseTalk</option>
+              <option value="musetalk" disabled title="Đang kiểm tra GPU và trọng số">MuseTalk</option>
             </select>
           </div>
           <div>
@@ -578,5 +578,12 @@ loadAvatars();
 
 
 
+<script>
+  // Mở khóa MuseTalk theo trạng thái thật của máy chủ (GPU + trọng số)
+  fetch("/api/models/status", { cache: "no-store" }).then((r) => r.json()).then((d) => {
+    const m = (d.models || {}).musetalk, o = document.querySelector('#aModel option[value="musetalk"]');
+    if (m && o) { o.disabled = !m.available; o.title = m.hint || ""; }
+  }).catch(() => {});
+</script>
 </body>
 </html>

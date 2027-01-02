@@ -29,7 +29,14 @@ DEFAULTS = {
     "feather_kernel": 9,
     "color_strength": 0.30,
     "sharpen_amount": 0.45,
-    "audio_lip_offset_frames": 0,
+    # Dịch khẩu hình riêng từng model: +k miệng sớm hơn k khung (40ms), -k trễ hơn
+    "wav2lip_lip_offset_frames": 0,
+    "ultralight_lip_offset_frames": 0,
+    "musetalk_lip_offset_frames": 0,
+    "closed_reference_frame": -1,  # khung khép môi làm ảnh tham chiếu, -1 = tự chọn
+    "speech_reference_frame": -1,  # khung đang nói bình thường làm ảnh tham chiếu lúc có tiếng, -1 = tự chọn
+    "loop_start": -1,  # đoạn khung nền ổn định để lặp lúc nói, -1 = tự chọn
+    "loop_end": -1,
 }
 PRESETS = {
     # Dán cả môi, khóe miệng và hàm dưới để cằm hạ theo khẩu hình
@@ -47,6 +54,10 @@ PRESETS = {
 }
 _RANGES = {
     "mouth_ry_top_ratio": (0.0, 0.24),
+    "closed_reference_frame": (-1, 100000),
+    "speech_reference_frame": (-1, 100000),
+    "loop_start": (-1, 100000),
+    "loop_end": (-1, 100000),
     "y_top_clip": (0.50, 0.64),
     "mouth_cy_ratio": (0.60, 0.85),
     "mouth_rx_ratio": (0.20, 0.42),
@@ -56,7 +67,9 @@ _RANGES = {
     "feather_kernel": (7, 17),
     "color_strength": (0.0, 1.0),
     "sharpen_amount": (0.0, 1.0),
-    "audio_lip_offset_frames": (-3, 3),
+    "wav2lip_lip_offset_frames": (-8, 8),
+    "musetalk_lip_offset_frames": (-8, 8),
+    "ultralight_lip_offset_frames": (-8, 8),
 }
 _lock = threading.Lock()
 _cache: tuple[float, dict] = (-1.0, {})
@@ -93,7 +106,7 @@ def _clean(key: str, val):
         return None
     if key == "feather_kernel":
         return int(val) | 1
-    return int(round(val)) if key == "audio_lip_offset_frames" else float(val)
+    return int(round(val)) if key.endswith("lip_offset_frames") else float(val)
 
 
 def get_profile(avatar_id: str) -> dict:

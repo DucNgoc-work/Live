@@ -2,7 +2,7 @@
 
   python scripts/prepare_all_7_musetalk_gpu.py             # máy có CUDA: dựng thật, lần lượt từng nhân vật
   python scripts/prepare_all_7_musetalk_gpu.py --dry-run   # chỉ kiểm tra và in kế hoạch, không nạp model
-  python scripts/prepare_all_7_musetalk_gpu.py --avatar_id minhthu tam --force
+  python scripts/prepare_all_7_musetalk_gpu.py --avatar_id minhthu chinh --force
 
 Máy không có CUDA hoặc thiếu trọng số thì tự chuyển sang dry-run và không ghi gì.
 """
@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-ALL_IDS = ("chinh", "mai", "minhthu", "phuongloan", "tam", "thu")
+ALL_IDS = ("chinh", "mai", "minhthu", "ngoclinh", "phuongloan", "thu")
 
 
 def main() -> int:

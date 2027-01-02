@@ -262,23 +262,28 @@
           <option value="sharp">Nét nhất (512, chậm)</option>
         </select>
         <span id="mwEnhanceInfo" style="color:#64748b;"></span>
+        <label for="mwPlaybackMode" style="font-weight:600;color:#334155;">Cách phát:</label>
+        <select id="mwPlaybackMode" title="muxed.playback_mode trong config.yaml" style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;">
+          <option value="preload_all">Nạp đầy đủ rồi phát liền mạch</option>
+          <option value="stream">Phát dần từng câu</option>
+        </select>
       </div>
       <div id="mwUltralightRow" style="margin-top:12px;"></div>
       <div id="mwSupportRow" style="margin-top:10px;"></div>
       <div style="margin-top:14px;padding-top:12px;border-top:1px solid #e2e8f0;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
         <select id="mwUploadTarget" style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;">
           <option value="wav2lip" title="Nhận wav2lip.pth, wav2lip_gan.pth hoặc bản 256x256 wav2lip_v2.pth">Wav2Lip</option>
-          <option value="ultralight" title="Lưu theo nhân vật data/avatars/{id}/ultralight.pth hoặc dùng chung models/ultralight.pth">Ultralight</option>
+          <option value="ultralight" title="Học riêng từng nhân vật, lưu ở data/avatars/{id}/ultralight/ultralight.pth">Ultralight</option>
           <option value="musetalk" title="Tải trước trọng số MuseTalk vào models/musetalk/musetalkV15/unet.pth">MuseTalk</option>
           <option value="scrfd_onnx" title="Lưu vào models/scrfd_2.5g_kps.onnx">SCRFD ONNX</option>
         </select>
         <select id="mwUploadAvatar" style="display:none;padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;">
-          <option value="">Dùng chung (models/ultralight.pth)</option>
+          <option value="">Chọn nhân vật</option>
           <option value="chinh">chinh</option>
           <option value="mai">mai</option>
           <option value="minhthu">minhthu</option>
+          <option value="ngoclinh">ngoclinh</option>
           <option value="phuongloan">phuongloan</option>
-          <option value="tam">tam</option>
           <option value="thu">thu</option>
         </select>
         <input type="file" id="mwUploadFile" accept=".pth,.pt,.onnx" style="font-size:12.5px;max-width:260px;" />
@@ -976,7 +981,7 @@
 
 <script>
 (function () {
-  const FALLBACK_AVATARS = ["chinh", "mai", "minhthu", "phuongloan", "tam", "thu"];
+  const FALLBACK_AVATARS = ["chinh", "mai", "minhthu", "phuongloan", "thu"];
   const STORAGE_ACTIVE = "lt_dashboard_active_avatar";
   const STORAGE_CUSTOM = "lt_dashboard_custom_avatars";
   const STORAGE_DELETED = "lt_dashboard_deleted_avatars";
@@ -1248,7 +1253,7 @@
             <div class="ds-field">
               <label for="dsNewModel">Mô hình nhép môi</label>
               <select id="dsNewModel" class="ds-input">
-                <option value="wav2lip" selected title="Nhẹ, ổn định trên CPU">Wav2Lip</option>
+                <option value="wav2lip" selected title="Nhẹ và nhanh nhất">Wav2Lip</option>
                 <option value="ultralight" title="Siêu nhẹ khi có ultralight.pth">Ultralight</option>
                 <option value="musetalk" disabled title="Cần GPU CUDA để chạy MuseTalk">MuseTalk</option>
               </select>
@@ -1966,10 +1971,14 @@
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const d = await r.json();
       const active = d.active_model || "wav2lip";
+      const mt = (d.models || {}).musetalk, mtOpt = document.querySelector('#dsNewModel option[value="musetalk"]');
+      if (mt && mtOpt) { mtOpt.disabled = !mt.available; mtOpt.title = mt.hint || ""; }
       const enh = d.enhancer || {};
       const enhSel = document.getElementById("mwEnhanceMode");
       const enhInfo = document.getElementById("mwEnhanceInfo");
       if (enhSel) enhSel.value = enh.requested_mode || "auto";
+      const playSel = document.getElementById("mwPlaybackMode");
+      if (playSel) playSel.value = d.playback_mode || "preload_all";
       if (enhInfo) enhInfo.textContent = enh.enhancer_name
         ? `Đang dùng ${enh.enhancer_name}${enh.ms_per_frame ? ` (${enh.ms_per_frame} ms/khung)` : ""}`
         : (enh.hint || "");
@@ -1977,7 +1986,7 @@
         const isAct = m.key === active;
         const sizeTxt = m.exists ? `${Number(m.size_mb || 0).toFixed(2)} MB` : "—";
         const shaTxt = m.sha256 ? `<code>${escHtml(m.sha256)}</code>` : "—";
-        const msTxt = m.cpu_ms != null ? `${m.cpu_ms} ms` : "—";
+        const msTxt = m.infer_ms != null ? `${m.infer_ms} ms` : "—";
         const updTxt = m.updated_at ? escHtml(m.updated_at) : "—";
         const actBtn = `<button type="button" class="mw-btn ${isAct ? "" : "primary"}" data-mw-activate="${escHtml(m.key)}" ${(!m.available || isAct) ? "disabled" : ""}>${isAct ? "Đang bật" : "Kích hoạt"}</button>`;
         const bakBtn = m.has_backup ? `<button type="button" class="mw-btn" data-mw-rollback="${escHtml(m.key)}">Khôi phục .bak</button>` : "";
@@ -1995,15 +2004,17 @@
         </tr>`;
       }).join("");
       wrap.innerHTML = `<table class="mw-table">
-        <thead><tr><th>Model</th><th>Trạng thái</th><th>Dung lượng</th><th>SHA256</th><th>CPU/frame</th><th>Cập nhật</th><th>Thao tác</th></tr></thead>
+        <thead><tr><th>Model</th><th>Trạng thái</th><th>Dung lượng</th><th>SHA256</th><th>ms/khung</th><th>Cập nhật</th><th>Thao tác</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>`;
 
-      const ulAvs = ((d.models || {}).ultralight || {}).avatars || {};
-      const ulChips = Object.values(ulAvs).map((a) => {
-        const ok = a.status === "ready";
-        const ep = a.epochs != null ? ` · ${a.epochs}ep` : "";
-        return `<span class="mw-chip ${ok ? "ready" : ""}" title="${escHtml(a.file_path || "")}">${escHtml(a.avatar_id)}: ${ok ? `Sẵn sàng${ep}` : "Chưa có"}</span>`;
+      const ulAvs = ((d.models || {}).ultralight || {}).per_avatar || {};
+      const ulSource = { real_video: "video thật", musetalk_bootstrap: "học từ MuseTalk", uploaded: "tải lên" };
+      const ulChips = Object.entries(ulAvs).map(([id, a]) => {
+        const weak = a.ready && a.lip_sync_ok === false;
+        const text = weak ? "Miệng chưa theo tiếng" : a.ready ? `Sẵn sàng${ulSource[a.source_type] ? " · " + ulSource[a.source_type] : ""}` : a.weight_path ? "Chưa dùng được" : "Chưa có";
+        const tip = a.missing_items.length ? "Thiếu: " + a.missing_items.join(", ") : a.error || `${a.weight_path} (${a.weight_size_mb} MB)`;
+        return `<span class="mw-chip ${a.ready && !weak ? "ready" : ""}" title="${escHtml(tip)}">${escHtml(id)}: ${text}</span>`;
       }).join("");
       if (ulRow) {
         ulRow.innerHTML = `<div style="font-size:12px;font-weight:600;color:#334155;">Ultralight theo từng nhân vật:</div><div class="mw-chips">${ulChips}</div>`;
@@ -2016,7 +2027,7 @@
         return `<span class="mw-chip ${ok ? "ready" : ""}">${escHtml(s.name || "")}${sz}</span>`;
       }).join("");
       if (supRow) {
-        supRow.innerHTML = `<div style="font-size:12px;font-weight:600;color:#334155;">Trọng số phụ trợ CPU:</div><div class="mw-chips">${supChips}</div>`;
+        supRow.innerHTML = `<div style="font-size:12px;font-weight:600;color:#334155;">Trọng số phụ trợ:</div><div class="mw-chips">${supChips}</div>`;
       }
 
       wrap.querySelectorAll("[data-mw-activate]").forEach((btn) => {
@@ -2087,6 +2098,22 @@
       }
       await loadModelWeights();
     });
+    const playSel = document.getElementById("mwPlaybackMode");
+    if (playSel) playSel.addEventListener("change", async () => {
+      try {
+        const res = await fetch("/api/models/activate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "playback_mode", mode: playSel.value }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        setMsg("Đã đổi cách phát, áp dụng từ đoạn văn bản tiếp theo.", false);
+      } catch (e) {
+        setMsg(`Lỗi: ${e.message}`, true);
+      }
+      await loadModelWeights();
+    });
     if (tgt && avSel) {
       tgt.addEventListener("change", () => {
         avSel.style.display = tgt.value === "ultralight" ? "" : "none";
@@ -2097,6 +2124,7 @@
       upBtn.addEventListener("click", async () => {
         const f = fileEl.files && fileEl.files[0];
         if (!f) { setMsg("Vui lòng chọn file .pth, .pt hoặc .onnx.", true); return; }
+        if (tgt.value === "ultralight" && avSel && !avSel.value) { setMsg("Ultralight học riêng từng nhân vật, hãy chọn nhân vật trước.", true); return; }
         const fd = new FormData();
         fd.append("target", tgt.value);
         if (tgt.value === "ultralight" && avSel && avSel.value) fd.append("avatar_id", avSel.value);

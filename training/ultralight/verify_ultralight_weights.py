@@ -1,92 +1,105 @@
 """
-Kiểm tra tính hợp lệ của file trọng số ultralight.pth trước khi nạp vào LiveTalking cổng 8030:
-  - Kiểm tra load_state_dict(strict=True) khớp 100% kiến trúc Model(6, mode='hubert').
-  - Chạy thử 1 warmup + 5 forward pass trên CPU (đo ms/frame).
-  - Xác nhận output có shape [1, 3, 160, 160], không NaN/Inf và nằm trong [0.0, 1.0].
+Kiểm định trọng số Ultralight của từng nhân vật và cập nhật data/ultralight_manifest.json.
 
-Ví dụ:
-  python training/ultralight/verify_ultralight_weights.py --weights data/avatars/tam/ultralight.pth
+  python training/ultralight/verify_ultralight_weights.py                     # cả 7 nhân vật
+  python training/ultralight/verify_ultralight_weights.py --weights file.pth  # một file bất kỳ
+
+Kiểm: nạp strict=True, chạy thử trên GPU nếu có, ms mỗi khung, NaN/Inf, coords_ultralight.json, mức miệng nghe theo âm thanh.
 """
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+os.chdir(ROOT)
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 import torch
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+from avatars.ultralight import core
 
-from avatars.ultralight.unet import Model as UltralightUNet
+ALL_IDS = ("chinh", "mai", "minhthu", "ngoclinh", "phuongloan", "thu")
 
 
-def verify_weights(weights_path: str, runs: int = 5) -> dict:
-    p = Path(weights_path).resolve()
-    if not p.is_file():
-        raise FileNotFoundError(f"Không tìm thấy file trọng số: {p}")
-
-    raw = torch.load(str(p), map_location="cpu", weights_only=False)
-    meta = {}
-    if isinstance(raw, dict) and "state_dict" in raw and isinstance(raw["state_dict"], dict):
-        meta = {k: v for k, v in raw.items() if k != "state_dict"}
-        state = raw["state_dict"]
-    elif isinstance(raw, dict) and "model" in raw and isinstance(raw["model"], dict):
-        meta = {k: v for k, v in raw.items() if k != "model"}
-        state = raw["model"]
-    elif isinstance(raw, dict):
-        state = raw
-    else:
-        raise ValueError(f"Định dạng checkpoint không hợp lệ: {type(raw)}")
-
-    clean_state = {k.replace("module.", ""): v for k, v in state.items()}
-    model = UltralightUNet(6, mode="hubert").eval()
-    incompatible = model.load_state_dict(clean_state, strict=True)
-    assert len(incompatible.missing_keys) == 0 and len(incompatible.unexpected_keys) == 0
-
-    torch.set_num_threads(2)
-    img = torch.zeros((1, 6, 160, 160), dtype=torch.float32)
-    aud = torch.zeros((1, 16, 32, 32), dtype=torch.float32)
-    with torch.inference_mode():
-        _ = model(img, aud)  # warmup
-        t0 = time.perf_counter()
-        out = None
-        for _ in range(max(1, runs)):
-            out = model(img, aud)
-        avg_ms = (time.perf_counter() - t0) * 1000.0 / float(max(1, runs))
-
-    assert out is not None and tuple(out.shape) == (1, 3, 160, 160), f"Sai output shape: {None if out is None else out.shape}"
-    assert bool(torch.isfinite(out).all()), "Output chứa NaN hoặc Inf!"
-    out_min = float(out.min().item())
-    out_max = float(out.max().item())
-    assert 0.0 <= out_min and out_max <= 1.0, f"Output ngoài [0,1]: min={out_min}, max={out_max}"
-
-    return {
-        "weights": str(p),
-        "size_mb": round(p.stat().st_size / (1024 * 1024), 2),
-        "format": "wrapped_dict" if meta else "pure_state_dict",
-        "meta": meta,
-        "num_tensors": len(clean_state),
-        "output_shape": list(out.shape),
-        "out_range": [round(out_min, 4), round(out_max, 4)],
-        "cpu_avg_ms_per_frame": round(avg_ms, 2),
-        "status": "PASS",
-    }
+def verify_weights(path: Path, runs: int = 30) -> dict:
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    res = {"strict_load_ok": False, "ms_per_frame": None, "error": "", "device": device}
+    try:
+        model, meta = core.load_ultralight_checkpoint(path, device=device)
+        x, a = torch.rand(1, 6, 160, 160, device=device), torch.randn(1, 16, 32, 32, device=device)
+        sync = torch.cuda.synchronize if device == "cuda" else (lambda: None)
+        with torch.inference_mode():
+            for i in range(runs + 5):
+                if i == 5:
+                    sync()
+                    t0 = time.perf_counter()
+                out = model(x, a)
+            sync()
+        if not bool(torch.isfinite(out).all()):
+            raise ValueError("Kết quả chứa NaN/Inf.")
+        res.update(strict_load_ok=True, ms_per_frame=round((time.perf_counter() - t0) * 1000 / runs, 2), meta=meta)
+    except Exception as exc:
+        res["error"] = str(exc)
+    return res
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Kiểm tra file trọng số ultralight.pth (strict=True)")
-    parser.add_argument("--weights", type=str, required=True)
-    parser.add_argument("--runs", type=int, default=5)
-    args = parser.parse_args()
+def check_avatar(aid: str) -> dict:
+    d = core.AVATARS_DIR / aid
+    n = next((c for s in ("frames", "full_imgs") if (c := sum(1 for _ in (d / s).glob("*.*g")))), 0)
+    boxes = core.read_json(d / "coords_ultralight.json")
+    coords_ok = bool(n) and len(boxes) == n and all(len(b) == 4 and min(b[2:]) > 24 for b in boxes)
+    weight = core.find_weight(aid)
+    row = {"coords_ultralight": f"{len(boxes)}/{n} khung", "coords_ok": coords_ok, "weight_path": "", "source_type": "", "strict_load_ok": False,
+           "val_loss": None, "ms_per_frame": None, "audio_response": None, "sha256": "", "status": "missing_weights", "error": ""}
+    if weight:
+        res = verify_weights(weight)
+        meta = res.get("meta") or {}
+        response = meta.get("audio_response")
+        if response is None:
+            response = core.read_json(Path(f"{weight}.audio.json")).get("audio_response")
+        row.update(weight_path=weight.relative_to(ROOT).as_posix(), strict_load_ok=res["strict_load_ok"], ms_per_frame=res["ms_per_frame"],
+                   error=res["error"], source_type=meta.get("source_type", ""), val_loss=meta.get("final_loss"), audio_response=response,
+                   sha256=core.file_sha256(weight))
+        row["status"] = ("invalid_weights" if not res["strict_load_ok"] else "no_lip_sync" if response is not None and response < core.MIN_AUDIO_RESPONSE
+                         else "ready")
+    if not n:
+        row["status"] = "missing_avatar_data"
+        row["error"] = f"thiếu data/avatars/{aid}/source.mp4"
+    elif weight and row["status"] == "ready" and not coords_ok:
+        row["status"] = "missing_avatar_data"
+        row["error"] = "coords_ultralight.json không khớp số khung hình"
+    return row
 
-    res = verify_weights(args.weights, runs=args.runs)
-    for k, v in res.items():
-        print(f"  {k}: {v}")
-    print("VERIFY_ULTRALIGHT_WEIGHTS: PASS")
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Kiểm định trọng số Ultralight")
+    ap.add_argument("--avatar_id", nargs="+", default=["all"])
+    ap.add_argument("--weights", default="", help="Chỉ kiểm một file, không ghi manifest")
+    args = ap.parse_args()
+    if args.weights:
+        res = verify_weights(Path(args.weights).resolve())
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["strict_load_ok"] else 1
+    ids = list(ALL_IDS) if "all" in args.avatar_id else args.avatar_id
+    manifest = core.read_json(core.MANIFEST)
+    rows = manifest.setdefault("avatars", {})
+    print(f"{'nhân vật':11s} {'coords':13s} {'strict':6s} {'ms':>6s} {'val_loss':>9s} {'nghe tiếng':>10s}  trạng thái / trọng số")
+    for aid in ids:
+        r = rows[aid] = check_avatar(aid)
+        show = lambda v, f: "-" if v is None else format(v, f)
+        print(f"{aid:11s} {r['coords_ultralight']:13s} {'có' if r['strict_load_ok'] else '-':6s} {show(r['ms_per_frame'], '.1f'):>6s} "
+              f"{show(r['val_loss'], '.4f'):>9s} {show(r['audio_response'], '.3f'):>10s}  {r['status']} {r['weight_path']} {r['error']}")
+    manifest["updated_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    core.MANIFEST.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return 0 if all(rows[a]["status"] == "ready" for a in ids) else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

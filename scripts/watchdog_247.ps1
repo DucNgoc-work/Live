@@ -1,12 +1,12 @@
 param(
     [string]$AvatarId = "minhthu",
-    [string]$Model = "wav2lip",
+    [string]$Model = "",
     [string]$Transport = "webrtc",
     [int]$ListenPort = 8030,
     [int]$Width = 512,
     [int]$Height = 512,
     [int]$Fps = 25,
-    [int]$BatchSize = 2,
+    [int]$BatchSize = 0,
     [string]$Tts = "xtts",
     [int]$Bitrate = 3000000,
     [int]$RestartDelaySec = 5
@@ -30,9 +30,6 @@ function Write-WatchdogLog([string]$Message, [string]$Color = "Cyan") {
 $PythonExe = Join-Path $Root "venv\Scripts\python.exe"
 if (-not (Test-Path $PythonExe)) { $PythonExe = "python" }
 
-$env:OMP_NUM_THREADS = "2"
-$env:MKL_NUM_THREADS = "2"
-$env:OPENBLAS_NUM_THREADS = "2"
 $env:TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD = "1"
 $env:COQUI_TOS_AGREED = "1"
 $env:WEBRTC_WIDTH = "$Width"
@@ -50,17 +47,19 @@ $AppArgs = @(
     "--host", "0.0.0.0",
     "--transport", $Transport,
     "--listenport", "$ListenPort",
-    "--model", $Model,
     "--avatar_id", $AvatarId,
     "--W", "$Width",
     "--H", "$Height",
     "--fps", "$Fps",
-    "--batch_size", "$BatchSize",
     "--tts", $Tts,
     "--REF_FILE", $RefFile,
     "--bitrate", "$Bitrate",
     "--llm"
 )
+
+# Bo trong thi app.py lay model trong config.yaml va tu chon batch theo VRAM
+if ($Model) { $AppArgs += @("--model", $Model) }
+if ($BatchSize -gt 0) { $AppArgs += @("--batch_size", "$BatchSize") }
 
 $HealthUrl = "http://127.0.0.1:$ListenPort/health"
 $script:OpenedBrowser = $false
@@ -74,7 +73,7 @@ function Test-AppReady {
     }
 }
 
-Write-WatchdogLog "Khoi dong LiveTalking 24/7 Watchdog (All-in-One port=$ListenPort, avatar=$AvatarId, model=$Model, tts=$Tts in-process, fps=$Fps)"
+Write-WatchdogLog "Khoi dong LiveTalking 24/7 Watchdog (All-in-One port=$ListenPort, avatar=$AvatarId, model=$(if ($Model) { $Model } else { "config.yaml" }), tts=$Tts in-process, fps=$Fps)"
 
 try {
     while ($true) {

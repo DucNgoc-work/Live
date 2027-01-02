@@ -59,3 +59,9 @@ test_vi.wav
 debug_all_avatars/
 debug_wav2lip/
 debug_sharp_fix/
+
+# Ultralight training data
+data/raw_videos/
+data/ultralight_train/
+data/ultralight_manifest.json
+data/avatars/*/ultralight/

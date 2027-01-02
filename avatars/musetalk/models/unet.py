@@ -9,7 +9,7 @@ import time
 import numpy as np
 import os
 
-from utils.device import has_cuda
+from utils.device import has_cuda, load_state_dict_mmap
 
 class PositionalEncoding(nn.Module):
     def __init__(self, d_model=384, max_len=5000):
@@ -48,9 +48,7 @@ class UNet():
         try:
             with torch.device("meta"):
                 self.model = UNet2DConditionModel(**unet_config)
-            weights = torch.load(model_path, map_location="cpu", weights_only=False, mmap=True)
-            if isinstance(weights, dict) and "state_dict" in weights:
-                weights = weights["state_dict"]
+            weights = load_state_dict_mmap(model_path)
             self.model.load_state_dict(weights, assign=True)
             loaded_via_meta = True
         except Exception:
@@ -70,9 +68,9 @@ class UNet():
                 self.model.load_state_dict(weights)
 
         del weights
-        if use_float16:
-            self.model = self.model.half()
-        self.model.to(self.device).eval()
+        # Chuyển kiểu và thiết bị từng tensor một, không tạo bản fp16 trọn vẹn trong RAM trước
+        self.model.to(device=self.device, dtype=torch.float16 if use_float16 else torch.float32).eval()
+        self.model.requires_grad_(False)
     
 if __name__ == "__main__":
     unet = UNet()

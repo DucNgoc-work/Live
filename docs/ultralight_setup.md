@@ -1,12 +1,12 @@
-# Ultralight trên máy CPU
+# Ultralight riêng cho từng nhân vật
 
 Ultralight cần một tệp `ultralight.pth` huấn luyện riêng cho từng nhân vật. Thiếu tệp thì mục Ultralight bị khóa,
 hệ thống không tự đổi sang model khác.
 
 ## Nơi đặt tệp
 
-Tìm theo thứ tự: `data/avatars/<id>/ultralight.pth`, `models/ultralight/<id>.pth`,
-`models/ultralight/<id>/ultralight.pth`, `models/ultralight.pth`.
+Chỗ chuẩn: `data/avatars/<id>/ultralight/ultralight.pth`, kèm `meta.json` ghi nguồn dữ liệu, số lượt học và sai số.
+Vẫn đọc được chỗ cũ: `data/avatars/<id>/ultralight.pth`, `models/ultralight/<id>.pth`. Không dùng trọng số của nhân vật khác.
 Cần thêm HuBERT ở `models/hubert-large-ls960-ft/`.
 
 ## Quy ước
@@ -23,9 +23,14 @@ Cần thêm HuBERT ở `models/hubert-large-ls960-ft/`.
 ## Các bước
 
 ```
-python training/ultralight/prepare_dataset.py --avatar_id all
-python training/ultralight/train_ultralight.py --help
-python training/ultralight/verify_ultralight_weights.py --weights data/avatars/<id>/ultralight.pth
+python scripts/train_ultralight.py --avatar_id all --bootstrap-from-musetalk
+python scripts/train_ultralight.py --avatar_id all --verify-only
 ```
+
+Lệnh đầu làm trọn: chuẩn bị dữ liệu, huấn luyện, kiểm định. Nhân vật đã có bản tốt thì được bỏ qua.
+
+- Tốt nhất là có video quay thật 1-5 phút ở `data/raw_videos/<id>.mp4` (mặt thẳng, giọng rõ), rồi chạy lại với `--avatar_id <id> --force`.
+- Chưa có video thì `--bootstrap-from-musetalk` cho viXTTS đọc và MuseTalk dựng hình để làm dữ liệu. Khẩu hình khi đó tốt nhất cũng chỉ bằng MuseTalk.
+- Bản học xong mà miệng không nghe theo âm thanh (`audio_response` dưới 0,1) thì không được đưa vào sử dụng.
 
 Bước huấn luyện cần GPU. Không có GPU thì mở `training/ultralight/train_ultralight_colab.ipynb` trên Google Colab.

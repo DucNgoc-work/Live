@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 os.chdir(str(ROOT))
 
+from avatars.ultralight.core import find_weight
 from server.model_weights import (
     get_models_status,
     validate_onnx_weight,
@@ -135,7 +136,7 @@ def measure_quality(aid: str) -> dict | None:
 def run_quality() -> None:
     path = ROOT / "data" / "avatar_profiles.json"
     data = json.loads(path.read_text(encoding="utf-8"))
-    for aid in ("chinh", "mai", "minhthu", "phuongloan", "tam", "thu"):
+    for aid in ("chinh", "mai", "minhthu", "phuongloan", "thu"):
         q = measure_quality(aid)
         print(f"  {aid:10s} {q if q else 'thiếu dữ liệu'}")
         if q:
@@ -154,9 +155,12 @@ def main():
     print("  wav2lip.pth:", w2l)
     assert w2l["ok"], f"wav2lip.pth failed: {w2l}"
 
-    tam_ul = validate_ultralight_weight(ROOT / "data" / "avatars" / "tam" / "ultralight.pth", force=True)
-    print("  tam/ultralight.pth:", tam_ul)
-    assert tam_ul["ok"], f"tam/ultralight.pth failed: {tam_ul}"
+    for d in sorted((ROOT / "data" / "avatars").iterdir()):
+        weight = find_weight(d.name)
+        if weight:
+            ul = validate_ultralight_weight(weight, force=True)
+            print(f"  {d.name}/ultralight:", ul)
+            assert ul["ok"], f"{weight} failed: {ul}"
 
     scrfd = validate_onnx_weight(ROOT / "models" / "scrfd_2.5g_kps.onnx", force=True)
     print("  scrfd_2.5g_kps.onnx:", scrfd)
@@ -179,7 +183,7 @@ def main():
     assert len({c1, c2, c3, c4}) == 4, "Cache keys collided!"
 
     print("\n=== 3. AVATAR COMPLETENESS AUDIT ===")
-    expected = ["chinh", "mai", "minhthu", "phuongloan", "tam", "thu"]
+    expected = ["chinh", "mai", "minhthu", "phuongloan", "thu"]
     all_ok = True
     for aid in expected:
         d = ROOT / "data" / "avatars" / aid
@@ -190,7 +194,7 @@ def main():
         cpkl = (d / "coords.pkl").is_file()
         cjson = (d / "coords.json").is_file()
         idle_n = len(json.loads((d / "idle_indices.json").read_text(encoding="utf-8"))) if (d / "idle_indices.json").is_file() else 0
-        ul_ok = (d / "ultralight.pth").is_file()
+        ul_ok = find_weight(aid) is not None
         row_ok = wav["ok"] and mp4["ok"] and frames_n > 0 and faces_n > 0 and cpkl and cjson and idle_n > 0
         if not row_ok:
             all_ok = False

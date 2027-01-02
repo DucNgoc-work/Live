@@ -138,7 +138,7 @@ def generate_avatar(
     - face_imgs/*.jpg (khung mặt cắt vuông 1:1 theo landmark chuẩn Ultralight, mặc định 168x168)
     - coords_ultralight.json (khung vuông mũi-cằm [x, y, w, h])
     - coords.pkl (tọa độ (xmin, ymin, xmax, ymax) tương thích chuẩn Ultralight)
-    - ultralight.pth (nếu cung cấp đường dẫn checkpoint)
+    - ultralight/ultralight.pth (nếu cung cấp đường dẫn checkpoint)
 
     Dữ liệu cũ chỉ được thay thế sau khi xử lý video thành công.
     """
@@ -304,7 +304,8 @@ def generate_avatar(
                 json.dump(full_boxes_xywh, f)
 
         if checkpoint and os.path.isfile(checkpoint):
-            pth_path = os.path.join(avatar_dir, "ultralight.pth")
+            pth_path = os.path.join(avatar_dir, "ultralight", "ultralight.pth")
+            os.makedirs(os.path.dirname(pth_path), exist_ok=True)
             shutil.copy2(checkpoint, pth_path)
 
         print(

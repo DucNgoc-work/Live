@@ -28,6 +28,13 @@ def _frame_paths(avatar_dir: Path) -> list[str]:
     return sorted(str(p) for ext in ("*.jpg", "*.png") for p in folder.glob(ext)) if folder.is_dir() else []
 
 
+def _coords_count(path: Path) -> int:
+    try:
+        return len(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return -1
+
+
 def _extract_frames(video: Path, out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     cap = cv2.VideoCapture(str(video))
@@ -56,8 +63,12 @@ def generate_avatar(video_path: str = "", avatar_id: str = "", save_path: str = 
         paths = _frame_paths(avatar_dir)
     if progress_callback:
         progress_callback(20)
-    boxes = build_coords(paths, ("musetalk",))["musetalk"]
-    out = save_coords(str(avatar_dir), "musetalk", boxes)
+    out = str(avatar_dir / "coords_musetalk.json")
+    if not Path("models/scrfd_2.5g_kps.onnx").is_file() and _coords_count(Path(out)) == len(paths):
+        # Máy không có bộ dò mặt để dựng lại, nhưng tọa độ sẵn có đã khớp số khung thì dùng tiếp
+        print(f"Thiếu models/scrfd_2.5g_kps.onnx, dùng lại {out} ({len(paths)} khung)")
+    else:
+        out = save_coords(str(avatar_dir), "musetalk", build_coords(paths, ("musetalk",))["musetalk"])
     if progress_callback:
         progress_callback(100)
     return {"avatar_id": avatar_id, "model": "musetalk", "frames": len(paths), "coords_path": out}

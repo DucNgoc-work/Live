@@ -60,26 +60,22 @@ def get_model_offset_ms(model_name: str) -> float:
     return base_offset + model_offset
 
 
-def get_audio_lip_offset_frames(avatar_id: str = "") -> int:
+def get_lip_offset_frames(model_name: str, avatar_id: str = "") -> int:
     """
-    Trả về độ dịch tinh khẩu hình theo số frame (-3 đến +3 @ 25fps):
-      Dương (+) => lấy âm thanh sớm hơn (khi miệng trễ hơn tiếng)
-      Âm    (-) => lấy âm thanh lùi lại (khi miệng sớm hơn tiếng)
-    Có avatar_id thì cộng thêm audio_lip_offset_frames của nhân vật trong data/avatar_profiles.json.
-    Cấu hình qua biến môi trường AUDIO_LIP_OFFSET_FRAMES hoặc config.yaml (avatar.audio_lip_offset_frames).
+    Độ dịch khẩu hình riêng của từng model, từ -8 đến +8 khung @ 25fps (1 khung = 40ms, tối đa ±320ms).
+    Biến môi trường WAV2LIP_/ULTRALIGHT_/MUSETALK_LIP_OFFSET_FRAMES, nếu không có thì
+    wav2lip_/ultralight_/musetalk_lip_offset_frames của nhân vật trong data/avatar_profiles.json, mặc định 0.
+      +k: miệng cử động SỚM hơn k khung (dùng khi miệng đang trễ hơn tiếng)
+      -k: miệng cử động TRỄ hơn k khung (dùng khi miệng đang sớm hơn tiếng)
     """
-    raw = os.getenv("AUDIO_LIP_OFFSET_FRAMES")
-    if raw is None or str(raw).strip() == "":
-        raw = (CONFIG.get("avatar", {}) or {}).get("audio_lip_offset_frames", 0)
-    try:
-        val = int(round(float(raw)))
-    except Exception:
-        val = 0
-    if avatar_id:
-        from utils.avatar_profiles import get_profile
+    from utils.avatar_profiles import get_profile
 
-        val += int(get_profile(avatar_id)["audio_lip_offset_frames"])
-    return max(-3, min(3, val))
+    key = (model_name or "wav2lip").strip().lower()
+    try:
+        val = int(round(float(os.environ[f"{key.upper()}_LIP_OFFSET_FRAMES"])))
+    except (KeyError, ValueError):
+        val = int(get_profile(avatar_id).get(f"{key}_lip_offset_frames", 0))
+    return max(-8, min(8, val))
 
 
 def get_gesture_speed() -> float:

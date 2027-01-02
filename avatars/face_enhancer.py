@@ -84,12 +84,13 @@ def apply_lab_color_transfer(
         transferred = (src_lab[:, :, c_idx] - s_mean) * scale + d_mean
         w = cs if c_idx == 0 else max(0.0, cs - 0.05)
         out_lab[:, :, c_idx] = w * transferred + (1.0 - w) * src_lab[:, :, c_idx]
-    out_lab = np.clip(out_lab, 0.0, 255.0).astype(np.uint8)
+    out_lab = np.rint(np.clip(out_lab, 0.0, 255.0)).astype(np.uint8)
     return cv2.cvtColor(out_lab, cv2.COLOR_LAB2BGR)
 
 
 def match_local_skin(
-    pred_bgr: np.ndarray, roi_bgr: np.ndarray, lip_mask: np.ndarray, scale: float, luma: float = 0.5, chroma: float = 0.9
+    pred_bgr: np.ndarray, roi_bgr: np.ndarray, lip_mask: np.ndarray, scale: float, luma: float = 0.5, chroma: float = 0.9,
+    face: np.ndarray | None = None,
 ) -> np.ndarray:
     """
     Khử mảng da xám/tím quanh khóe miệng. apply_lab_color_transfer chỉ dời màu đều cho cả vùng, còn sai lệch của
@@ -114,6 +115,9 @@ def match_local_skin(
         return red * dark
 
     base = np.where(ref, 1.0, 0.0).astype(np.float32) * skin_weight(r, 10.0) * skin_weight(p, 8.0)
+    if face is not None:  # chỉ học màu từ da trên mặt, không lấy phông nền sau viền má; bỏ vệt sáng ven mặt kẻo loang thành đốm ở khóe miệng
+        base *= cv2.resize(face, small, interpolation=cv2.INTER_AREA) > 0.4
+        base *= np.clip((skin[0] + 2.5 * spread_l - r[:, :, 0]) / spread_l, 0.0, 1.0)
     sig = max(3.0, 5.0 * float(scale) / 3.0)
     den = cv2.GaussianBlur(base, (0, 0), sig) + 0.02 * cv2.GaussianBlur(base, (0, 0), 3.0 * sig) + 1e-4
     delta = (r - p) * base[:, :, None]
@@ -122,7 +126,7 @@ def match_local_skin(
     corr = np.clip(corr, -30.0, 30.0) * cv2.GaussianBlur(skin_weight(p, 8.0), (0, 0), 1.0)[:, :, None]
     corr *= np.array([luma, chroma, chroma], dtype=np.float32)
     lab = cv2.cvtColor(pred_bgr, cv2.COLOR_BGR2LAB).astype(np.float32) + cv2.resize(corr, (w, h), interpolation=cv2.INTER_LINEAR)
-    return cv2.cvtColor(np.clip(lab, 0.0, 255.0).astype(np.uint8), cv2.COLOR_LAB2BGR)
+    return cv2.cvtColor(np.rint(np.clip(lab, 0.0, 255.0)).astype(np.uint8), cv2.COLOR_LAB2BGR)
 
 
 def suppress_mouth_purple(
@@ -157,7 +161,7 @@ def suppress_mouth_purple(
     lab[:, :, 1] = 128.0 + a_new
     lab[:, :, 2] = 128.0 + np.maximum(b_new, np.maximum(lip_ba * a_new, 0.35 * skin_b))  # viền tím ở khóe môi: môi thật luôn có sắc vàng đi kèm sắc đỏ
     lab[:, :, 0] += 0.3 * w * np.maximum(0.0, 62.0 - lab[:, :, 0])
-    return cv2.cvtColor(np.clip(lab, 0.0, 255.0).astype(np.uint8), cv2.COLOR_LAB2BGR)
+    return cv2.cvtColor(np.rint(np.clip(lab, 0.0, 255.0)).astype(np.uint8), cv2.COLOR_LAB2BGR)
 
 
 def _lip_weight(lab: np.ndarray, skin_a: float) -> np.ndarray:
@@ -183,7 +187,7 @@ def shift_lip_color(img_bgr: np.ndarray, zone: np.ndarray, delta: np.ndarray, sk
     lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
     w = cv2.GaussianBlur(_lip_weight(lab, skin_a) * np.clip(zone * 1.5, 0.0, 1.0), (0, 0), 1.2)
     lab += delta[None, None, :] * w[:, :, None]
-    return cv2.cvtColor(np.clip(lab, 0.0, 255.0).astype(np.uint8), cv2.COLOR_LAB2BGR)
+    return cv2.cvtColor(np.rint(np.clip(lab, 0.0, 255.0)).astype(np.uint8), cv2.COLOR_LAB2BGR)
 
 
 def face_only_weight(roi_bgr: np.ndarray, pred_bgr: np.ndarray, cheek: np.ndarray, keep: np.ndarray) -> np.ndarray:
@@ -224,7 +228,7 @@ def restore_skin_texture(
     roi_f = roi_bgr.astype(np.float32)
     detail = np.clip(roi_f - cv2.GaussianBlur(roi_f, (0, 0), sigma), -14.0, 14.0)
     out = pred_bgr.astype(np.float32) + detail * (amount * skin)[:, :, None]
-    return np.clip(out, 0.0, 255.0).astype(np.uint8)
+    return np.rint(np.clip(out, 0.0, 255.0)).astype(np.uint8)
 
 
 def enhance_mouth_roi_cv(
@@ -276,7 +280,7 @@ def enhance_mouth_roi_cv(
         thr = max(1.0, float(threshold))
         edge_mask = np.clip((np.abs(diff) - thr) / thr, 0.0, 1.0)
         y_sharp = y_f + float(strength) * diff * edge_mask
-        ycrcb[:, :, 0] = np.clip(y_sharp, 0.0, 255.0).astype(np.uint8)
+        ycrcb[:, :, 0] = np.rint(np.clip(y_sharp, 0.0, 255.0)).astype(np.uint8)
         sub = cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2BGR)
 
     out[my1:my2, mx1:mx2] = sub
@@ -404,7 +408,7 @@ def apply_y_unsharp_mask(
     if detail_strength > 0.0:
         blur2 = cv2.GaussianBlur(y_ch, (0, 0), sigma * 2.0)
         y_ch = y_ch + float(detail_strength) * (y_ch - blur2)
-    ycrcb[:, :, 0] = np.clip(y_ch, 0.0, 255.0).astype(np.uint8)
+    ycrcb[:, :, 0] = np.rint(np.clip(y_ch, 0.0, 255.0)).astype(np.uint8)
     return cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2BGR)
 
 

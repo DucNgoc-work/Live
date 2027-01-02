@@ -38,6 +38,10 @@ from streamout.virtualcam import virtualcam_streamer
 from server.muxed_renderer import (
     MUXED_SAMPLE_RATE,
     average_chunk_seconds,
+    session_key,
+    session_status,
+    session_video,
+    start_session,
     cleanup_muxed_cache,
     clear_muxed_cache,
     get_chunk_status,
@@ -48,7 +52,7 @@ from server.muxed_renderer import (
 from utils.audio import decode_bytes_to_pcm16, pcm16_to_wav_bytes
 from utils.logger import get_logger
 from utils.ref_voice import REF_NAME, check_wav, find_ref_wav
-from utils.text_split import split_text
+from utils.text_split import split_sentences, split_text
 
 logger = get_logger("Routes")
 
@@ -588,7 +592,9 @@ async def offer(request):
 
 def _split_sentences(text: str) -> list[str]:
     """Tách văn bản thành từng câu ngắn (quy tắc chung ở utils/text_split.py)."""
-    return [part for part, _pause in split_text(text)]
+    parts = [part for part, _pause in split_text(text)]
+    logger.info(f"[TTS_TEXT] raw={text!r} clean={' '.join(parts)!r}")
+    return parts
 
 
 def _analyze_expression_audiotype(text: str) -> int:
@@ -687,12 +693,14 @@ def cleanup_temp_media_files(
 
 
 def _prebuffer_chunks(total: int) -> int:
-    """Số câu phải xong trước khi trang tự phát: config.yaml muxed.prebuffer_chunks, hoặc auto (1 câu nếu đoạn có 1-2 câu, dài hơn thì 2)."""
+    """Số câu phải xong trước khi trang tự phát: config.yaml muxed.prebuffer_chunks, hoặc auto (GPU: 1 câu; CPU: 1 câu nếu đoạn có 1-2 câu, dài hơn thì 2)."""
     raw = (CONFIG.get("muxed", {}) or {}).get("prebuffer_chunks", "auto")
     try:
         want = int(raw)
     except (TypeError, ValueError):
-        want = 1 if total <= 2 else 2
+        from utils.device import has_cuda
+
+        want = 1 if total <= 2 or has_cuda() else 2
     return max(1, min(max(1, total), want))
 
 
@@ -807,10 +815,14 @@ async def human(request):
                     status=503,
                 )
 
-        sentences = _split_sentences(reply)
-        if not sentences:
-            sentences = [reply]
-        logger.info(f"[SentenceSplit] count={len(sentences)} chunks={sentences}")
+        from server.model_weights import PLAYBACK_MODES, get_playback_mode
+
+        playback_mode = str(params.get("playback_mode") or "").strip().lower()
+        if playback_mode not in PLAYBACK_MODES:
+            playback_mode = get_playback_mode()
+        parts = split_sentences(reply) or [(reply, True)]
+        sentences = [p for p, _ends in parts]
+        logger.info(f"[SentenceSplit] playback_mode={playback_mode} count={len(sentences)} raw={reply!r} chunks={sentences}")
 
         def _make_synth_factory(sent_text: str):
             async def _factory():
@@ -841,7 +853,19 @@ async def human(request):
             weight_tag = get_avatar_weight_tag(avatar)
         except Exception:
             weight_tag = actual_model
-        for idx_s, sent_s in enumerate(sentences):
+        session_out = None
+        if playback_mode == "preload_all":
+            def _segment_id(sent: str, start: int = 0, pause: int = 0, before: float = 0.0, after: float = 0.0) -> str:
+                return make_chunk_id(
+                    avatar_id, actual_model, sent, voice_key, fps=fps_cfg, weight_name=weight_tag,
+                    affine_align=bool(getattr(avatar, "affine_align", True)), place=f"session:{start}:{pause}:{before:.2f}:{after:.2f}",
+                )
+
+            key = session_key([f"{_segment_id(p)}{int(ends)}" for p, ends in parts])
+            start_session(key, avatar, parts, _segment_id, _make_synth_factory, _still_wanted)
+            session_out = {"key": key, "video_url": f"/api/muxed_session/{key}", "status_url": f"/api/muxed_session/{key}/status", **session_status(key)}
+            chunks_out = [{"index": k, "text": p, "ready": k < session_out["done"], "cached": False} for k, p in enumerate(sentences)]
+        for idx_s, sent_s in enumerate(sentences if session_out is None else []):
             is_last_chunk = (idx_s == len(sentences) - 1)
             cid = make_chunk_id(
                 avatar_id,
@@ -852,6 +876,7 @@ async def human(request):
                 tail_idle_crossfade=is_last_chunk,
                 weight_name=weight_tag,
                 is_first_chunk=(idx_s == 0),
+                affine_align=bool(getattr(avatar, "affine_align", True)),
             )
             mp4_fp = os.path.join("data", "muxed_cache", f"{cid}.mp4")
             is_cached = os.path.isfile(mp4_fp) and os.path.getsize(mp4_fp) > 4096
@@ -882,7 +907,7 @@ async def human(request):
         if pending_specs:
             schedule_background_chunks(pending_specs)
 
-        cached_first = bool(chunks_out[0]["cached"])
+        cached_first = bool(chunks_out[0]["cached"]) or bool(session_out and session_out["state"] == "ready")
         used_engine = "mp4_cache" if cached_first else ("vixtts_inprocess" if voice_mode != "custom" else "edge_custom")
         audio_feed_url = f"/audio_feed?sessionid={urllib.parse.quote(session_id)}&t={int(_time.time() * 1000)}"
 
@@ -921,8 +946,10 @@ async def human(request):
             "cached_first": cached_first,
             "audio_url": audio_feed_url,
             "prebuffer_chunks": _prebuffer_chunks(len(chunks_out)),
-            "avg_chunk_s": average_chunk_seconds(),
+            "avg_chunk_s": average_chunk_seconds(actual_model),
             "chunks": chunks_out,
+            "playback_mode": playback_mode,
+            "session": session_out,
             "has_ref_audio": bool(_resolve_avatar_ref_wav(avatar_id, voice)),
         })
 
@@ -1807,6 +1834,37 @@ async def api_muxed_chunk_status(request):
     )
 
 
+def _session_request(request) -> str:
+    import re as _re
+
+    key = request.match_info.get("key", "").strip().lower()
+    return key if _re.fullmatch(r"[a-f0-9]{24}", key) else ""
+
+
+async def api_muxed_session_status(request):
+    """Tiến độ dựng cả đoạn và phụ đề theo thời gian thật."""
+    key = _session_request(request)
+    if not key:
+        return web.json_response({"error": "Mã phiên không hợp lệ."}, status=400)
+    return web.json_response(session_status(key), headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"})
+
+
+async def api_muxed_session(request):
+    """Video cả phiên; ?part=K là phần ghép từ K câu đầu đã xong."""
+    key = _session_request(request)
+    part = request.query.get("part", "0")
+    if not key or not part.isdigit():
+        return web.json_response({"error": "Mã phiên không hợp lệ."}, status=400)
+    try:
+        path = await session_video(key, int(part))
+    except Exception as exc:
+        logger.error(f"[SESSION] Không ghép được phần đã xong: {exc}")
+        return web.json_response({"error": "Chưa ghép được phần đã xong, hãy thử lại."}, status=500)
+    if path is None:
+        return web.json_response({"error": "Video chưa sẵn sàng hoặc đã hết hạn."}, status=404)
+    return web.FileResponse(path, headers={"Content-Type": "video/mp4", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"})
+
+
 async def api_muxed_chunk(request):
     """Phục vụ tệp video .mp4 (H.264 + AAC) đã ghép cứng đồng bộ tuyệt đối cho từng câu."""
     import re as _re
@@ -1894,6 +1952,8 @@ def setup_routes(app: web.Application):
     app.router.add_post("/api/upload_ref_voice", api_upload_ref_voice)
     app.router.add_get("/api/muxed_chunk/{chunk_id}/status", api_muxed_chunk_status)
     app.router.add_get("/api/muxed_chunk/{chunk_id}", api_muxed_chunk)
+    app.router.add_get("/api/muxed_session/{key}/status", api_muxed_session_status)
+    app.router.add_get("/api/muxed_session/{key}", api_muxed_session)
     app.router.add_get("/api/tts_play", api_tts_play)
     app.router.add_post("/api/tts_play", api_tts_play)
     app.router.add_get("/api/session_audio/{session_id}", api_session_audio)
@@ -1988,7 +2048,7 @@ async def api_sessions_cleanup(request: web.Request) -> web.Response:
 async def api_global_config(request: web.Request) -> web.Response:
     """Single Source of Truth cho Bảng điều khiển / Phòng điều khiển."""
     from avatars import get_available_models
-    from config import get_audio_lip_offset_frames, get_gesture_speed
+    from config import get_gesture_speed, get_lip_offset_frames
     from server.model_weights import get_cpu_model_info as _get_cpu_model_info
     from tts.local_vixtts import get_status as _vixtts_status
 
@@ -2003,6 +2063,8 @@ async def api_global_config(request: web.Request) -> web.Response:
     vx = _vixtts_status()
     cpu_models = await asyncio.to_thread(_get_cpu_model_info, default_id)
     active_model = str(avatar_cfg.get("model") or "wav2lip").strip().lower()
+    from utils.device import auto_batch_size as _auto_batch_size
+
     active_info = cpu_models.get(active_model) or {}
     return web.json_response({
         "avatar_model": active_model,
@@ -2015,10 +2077,10 @@ async def api_global_config(request: web.Request) -> web.Response:
         "ref_voice": str(tts_cfg.get("ref_file") or tts_cfg.get("voice") or "").replace("\\", "/"),
         "transport": str(server_cfg.get("transport") or "webrtc"),
         "port": int(server_cfg.get("port") or 8030),
-        "batch_size": int(avatar_cfg.get("batch_size") or 2),
+        "batch_size": _auto_batch_size(active_model, avatar_cfg.get("batch_size")),
         "fps": int(webrtc_cfg.get("video_fps") or avatar_cfg.get("fps") or 25),
         "push_url": str(stream_cfg.get("push_url") or ""),
-        "audio_lip_offset_frames": get_audio_lip_offset_frames(),
+        "lip_offset_frames": {m: get_lip_offset_frames(m, default_id) for m in ("wav2lip", "ultralight", "musetalk")},
         "gesture_speed": get_gesture_speed(),
         "vixtts_ready": bool(vx.get("ready")),
     })
@@ -2324,7 +2386,7 @@ async def api_health(request):
 
 
 async def api_models_status(request: web.Request) -> web.Response:
-    """GET /api/models/status: trạng thái thật các trọng số chạy CPU (strict=True, có cache)."""
+    """GET /api/models/status: trạng thái thật của các trọng số (strict=True, có cache)."""
     from server.model_weights import get_models_status
 
     avatar_id = (request.query.get("avatar_id") or "").strip() or None
@@ -2418,11 +2480,12 @@ async def api_models_upload(request: web.Request) -> web.Response:
 async def api_models_activate(request: web.Request) -> web.Response:
     """
     POST /api/models/activate:
-      - action='activate' (mặc định): chuyển đổi model CPU an toàn bằng lock, KHÔNG fallback âm thầm.
+      - action='activate' (mặc định): chuyển đổi model an toàn bằng lock, KHÔNG fallback âm thầm.
       - action='rollback': khôi phục trọng số từ bản sao lưu .bak.
       - action='enhance_mode': đổi ENHANCE_MODE (mode = auto, off, fast, sharp).
+      - action='playback_mode': đổi cách phát (mode = preload_all, stream).
     """
-    from server.model_weights import activate_model_sync, rollback_weight_sync, set_enhance_mode_sync
+    from server.model_weights import activate_model_sync, rollback_weight_sync, set_enhance_mode_sync, set_playback_mode_sync
 
     try:
         body = await request.json() if request.can_read_body else {}
@@ -2436,6 +2499,8 @@ async def api_models_activate(request: web.Request) -> web.Response:
     try:
         if action == "enhance_mode":
             return web.json_response(await asyncio.to_thread(set_enhance_mode_sync, body.get("mode")))
+        if action == "playback_mode":
+            return web.json_response(await asyncio.to_thread(set_playback_mode_sync, body.get("mode")))
         if action == "rollback":
             target = str(body.get("target") or body.get("model") or "wav2lip").strip().lower()
             res = await asyncio.to_thread(rollback_weight_sync, target, avatar_id)

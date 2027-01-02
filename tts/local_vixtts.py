@@ -3,7 +3,7 @@ Module Voice Cloning viXTTS chạy trực tiếp IN-PROCESS bên trong tiến tr
 Không còn phụ thuộc server rời cổng 8020 hay 8091.
 
 Tính năng:
-  - Tự bổ sung venv_xtts/Lib/site-packages vào cuối sys.path nếu môi trường chính chưa cài coqui-tts.
+  - Nếu venv chưa cài coqui-tts thì lấy bản trong venv_xtts hoặc trong Python gốc (thêm vào cuối sys.path).
   - Vá torchaudio.load (soundfile -> wave stdlib -> ffmpeg CLI) tránh lỗi libtorchcodec trên Windows.
   - Vá hỗ trợ tiếng Việt ('vi') cho VoiceBpeTokenizer của coqui-tts 0.28.0 (giữ nguyên dấu tiếng Việt).
   - Tách câu thuần Python (không cần spacy) và cache speaker latent theo (abs_path, mtime).
@@ -18,13 +18,14 @@ import sys
 import threading
 import time
 import traceback
-import warnings
 import wave
 from pathlib import Path
 
 import numpy as np
 import torch
 
+from utils.audio import EDGE_FADE_MS, EDGE_LEAD_MS, EDGE_TAIL_MS
+from utils.device import MODEL_BUILD_LOCK, get_device
 from utils.logger import get_logger
 from utils.text_split import split_text
 
@@ -48,15 +49,13 @@ _LATENT_CACHE: dict[tuple[str, float], tuple] = {}
 _TORCHAUDIO_PATCHED = False
 
 # Tham số giọng. TTS_VERSION nằm trong khóa cache .wav nên đổi tham số thì phải tăng số này.
-TTS_VERSION = "v4"
-TTS_SPEED = 0.94
-TTS_TEMPERATURE = 0.55
+TTS_VERSION = "v5"
+TTS_SPEED = 0.96
+TTS_TEMPERATURE = 0.6
+TTS_TOP_P = 0.85
 TTS_REPETITION_PENALTY = 2.0
-KEEP_LEAD_MS = 60
-KEEP_TRAIL_MS = 120
-# Khoảng lặng thêm vào hai đầu của cả câu sau khi cắt lặng, để lúc nối video câu sau không bị mất âm đầu
-PAD_LEAD_MS = 60
-PAD_TRAIL_MS = 100
+KEEP_LEAD_MS = EDGE_LEAD_MS
+KEEP_TRAIL_MS = EDGE_TAIL_MS
 
 
 class LanguagePackMissingError(RuntimeError):
@@ -69,11 +68,18 @@ def _ensure_tts_import_path() -> None:
         return
     except Exception:
         pass
-    extra_site = _PROJECT_ROOT / "venv_xtts" / "Lib" / "site-packages"
-    if extra_site.is_dir():
-        extra_str = str(extra_site)
-        if extra_str not in sys.path:
-            sys.path.append(extra_str)
+    # Thêm vào CUỐI sys.path: torch bản CUDA và mọi gói của venv vẫn được ưu tiên, chỉ gói còn thiếu mới lấy ở đây
+    ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    for extra_site in (
+        _PROJECT_ROOT / "venv_xtts" / "Lib" / "site-packages",
+        _PROJECT_ROOT / "venv_xtts" / "lib" / ver / "site-packages",
+        Path(sys.base_prefix) / "Lib" / "site-packages",
+        Path(sys.base_prefix) / "lib" / ver / "site-packages",
+    ):
+        if (extra_site / "TTS").is_dir() and str(extra_site) not in sys.path:
+            sys.path.append(str(extra_site))
+            logger.info(f"[LocalViXTTS] venv chưa có coqui-tts, dùng bản trong {extra_site}")
+            return
 
 
 def _install_safe_torchaudio_load() -> None:
@@ -216,8 +222,8 @@ def _trim_clause_silence(
     rms_thresh: float | None = None,
 ) -> np.ndarray:
     """
-    VAD/Energy trim mạnh tay cắt sạch khoảng im lặng thừa đầu (>60ms) và cuối (>120ms),
-    thu gọn khoảng lặng giữa câu bất thường (>0.45s -> 0.18s) và giữ fade-in/out mềm 15ms.
+    VAD/Energy trim mạnh tay cắt sạch khoảng im lặng thừa đầu (>40ms) và cuối (>90ms),
+    thu gọn khoảng lặng giữa câu bất thường (>0.45s -> 0.18s) và giữ fade-in/out mềm 12ms.
     """
     arr = np.asarray(wav_arr, dtype=np.float32).reshape(-1)
     if arr.size < 256:
@@ -235,11 +241,11 @@ def _trim_clause_silence(
         return arr
     lead_pad = max(0, int(round(sample_rate * keep_lead_ms / 1000.0)))
     trail_pad = max(0, int(round(sample_rate * keep_trail_ms / 1000.0)))
-    start = max(0, int(active[0]) * win - lead_pad)
-    end = min(arr.size, (int(active[-1]) + 1) * win + trail_pad)
-    out = arr[start:end].copy()
+    # Bản thô ngắn hơn phần đệm thì thêm số 0, để mọi câu luôn có đúng chừng ấy khoảng lặng ở hai đầu
+    start, end = int(active[0]) * win - lead_pad, (int(active[-1]) + 1) * win + trail_pad
+    out = np.pad(arr[max(0, start) : end], (max(0, -start), max(0, end - arr.size)))
     out = _collapse_internal_silence(out, sample_rate=sample_rate, rms_thresh=thresh, max_gap_sec=0.45, keep_gap_sec=0.18)
-    fade = min(out.size // 4, max(1, int(round(sample_rate * 0.015))))
+    fade = min(out.size // 4, max(1, int(round(sample_rate * EDGE_FADE_MS / 1000.0))))
     if fade > 1:
         ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
         out[:fade] *= ramp
@@ -284,26 +290,11 @@ def _get_latents(wav_path: str):
 
 
 def _load_checkpoint_mmap(model_path) -> dict:
-    """
-    state_dict trỏ thẳng vào tệp qua ánh xạ CHỈ ĐỌC. torch.load(mmap=True) dùng copy-on-write nên trên Windows
-    vẫn bị tính đủ 1.8GB bộ nhớ ảo; ánh xạ chỉ đọc thì không.
-    """
-    from torch._subclasses.fake_tensor import FakeTensorMode
+    """Đọc checkpoint 1.8 GB qua ánh xạ chỉ đọc để không tốn gấp đôi bộ nhớ."""
+    from utils.device import load_state_dict_mmap
 
     try:
-        with FakeTensorMode():
-            fake = torch.load(str(model_path), map_location="cpu", weights_only=False)["model"]
-        data = np.memmap(str(model_path), dtype=np.uint8, mode="r")
-        out = {}
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)  # mảng chỉ đọc: load_state_dict chỉ sao chép từ đây ra
-            for name, t in fake.items():
-                begin = int(t.untyped_storage()._checkpoint_offset) + t.storage_offset() * t.element_size()
-                if t.numel() == 0 or not t.is_contiguous() or begin % t.element_size():
-                    raise ValueError(f"tensor {name} không đọc trực tiếp được")
-                flat = torch.from_numpy(data[begin:begin + t.numel() * t.element_size()])
-                out[name] = flat.view(t.dtype).view(tuple(t.shape))
-        return out
+        return load_state_dict_mmap(model_path, key="model")
     except Exception as exc:
         logger.warning(f"[LocalViXTTS] Không ánh xạ được {model_path} ({exc}); nạp theo cách thường, tốn RAM hơn.")
         return torch.load(str(model_path), map_location="cpu", weights_only=False)["model"]
@@ -344,27 +335,28 @@ def ensure_loaded(model_dir: str = "", default_speaker_wav: str = "") -> bool:
             from TTS.tts.configs.xtts_config import XttsConfig
             from TTS.tts.models.xtts import Xtts
 
-            _DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+            _DEVICE = get_device()
             logger.info(f"[LocalViXTTS] Đang nạp viXTTS in-process từ {target_dir} trên {_DEVICE.upper()}...")
             t0 = time.perf_counter()
-            cfg = XttsConfig()
-            cfg.load_json(str(target_dir / "config.json"))
-            model = Xtts(cfg) if "config" in Xtts.__init__.__code__.co_varnames else Xtts.init_from_config(cfg)
-            # Coqui dựng toàn bộ mạng 2 lần (trong __init__ rồi lại trong load_checkpoint) và giữ thêm bản sao
-            # checkpoint: đỉnh RAM 6.3GB, máy 16GB cạn bộ nhớ ảo và tiến trình chết mà không ghi lỗi nào.
-            model._load_checkpoint = _load_checkpoint_mmap
-            if getattr(model, "gpt", None) is not None and getattr(model, "hifigan_decoder", None) is not None:
-                model.init_models = lambda: None
-            vocab_file = target_dir / "vocab.json"
-            model.load_checkpoint(
-                cfg,
-                checkpoint_dir=str(target_dir),
-                vocab_path=str(vocab_file) if vocab_file.is_file() else None,
-                use_deepspeed=False,
-                eval=True,
-            )
-            _patch_vixtts_vietnamese(model)
-            model.to(_DEVICE)
+            with MODEL_BUILD_LOCK:
+                cfg = XttsConfig()
+                cfg.load_json(str(target_dir / "config.json"))
+                model = Xtts(cfg) if "config" in Xtts.__init__.__code__.co_varnames else Xtts.init_from_config(cfg)
+                # Coqui dựng toàn bộ mạng 2 lần (trong __init__ rồi lại trong load_checkpoint) và giữ thêm bản sao
+                # checkpoint: đỉnh RAM 6.3GB, máy 16GB cạn bộ nhớ ảo và tiến trình chết mà không ghi lỗi nào.
+                model._load_checkpoint = _load_checkpoint_mmap
+                if getattr(model, "gpt", None) is not None and getattr(model, "hifigan_decoder", None) is not None:
+                    model.init_models = lambda: None
+                vocab_file = target_dir / "vocab.json"
+                model.load_checkpoint(
+                    cfg,
+                    checkpoint_dir=str(target_dir),
+                    vocab_path=str(vocab_file) if vocab_file.is_file() else None,
+                    use_deepspeed=False,
+                    eval=True,
+                )
+                _patch_vixtts_vietnamese(model)
+                model.to(_DEVICE)
             _MODEL = model
             _MODEL_SR = int(getattr(cfg.audio, "output_sample_rate", 24000) or 24000)
             logger.info(
@@ -449,7 +441,7 @@ def _infer_clause(text: str, lang: str, gpt_cond_latent, speaker_embedding) -> t
         length_penalty=1.0,
         repetition_penalty=TTS_REPETITION_PENALTY,
         top_k=45,
-        top_p=0.82,
+        top_p=TTS_TOP_P,
         speed=TTS_SPEED,
         enable_text_splitting=False,
     )
@@ -515,8 +507,6 @@ def synthesize_wav_bytes(text: str, speaker_wav: str, language: str = "vi") -> b
                         wav_parts.append(np.zeros(int(round(_MODEL_SR * gap_ms / 1000.0)), dtype=np.float32))
             wav_arr = np.concatenate(wav_parts, axis=0) if wav_parts else np.zeros(0, dtype=np.float32)
 
-        if wav_arr.size:
-            wav_arr = np.pad(wav_arr, (int(_MODEL_SR * PAD_LEAD_MS / 1000), int(_MODEL_SR * PAD_TRAIL_MS / 1000)))
         if wav_arr.size == 0:
             raise RuntimeError("viXTTS trả về mảng âm thanh rỗng (0 mẫu).")
         raw_wav_s = raw_total_samples / float(_MODEL_SR) if _MODEL_SR else 0.0

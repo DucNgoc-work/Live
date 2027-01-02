@@ -3,6 +3,9 @@ import os
 import wave
 import numpy as np
 
+# Khoảng lặng giữ lại ở hai đầu mỗi câu, dùng chung cho mọi giọng
+EDGE_LEAD_MS, EDGE_TAIL_MS, EDGE_FADE_MS = 40, 90, 12
+
 
 def load_wav_pcm16(path: str) -> tuple[np.ndarray, int]:
     """Đọc file WAV PCM 16-bit và trả về mảng float32 trong khoảng [-1, 1]."""
@@ -64,6 +67,13 @@ def _resample_int16(samples: np.ndarray, src_rate: int, dst_rate: int) -> np.nda
     return np.clip(out, -32768.0, 32767.0).astype(np.int16)
 
 
+def level_speech(wav: np.ndarray, peak: float = 0.92, max_gain: float = 20.0) -> np.ndarray:
+    """Đưa đỉnh âm thanh về `peak` trước khi trích mel/HuBERT/Whisper, để giọng nhỏ vẫn cho khẩu hình rõ. Không khuếch đại tiếng nền."""
+    wav = np.asarray(wav, dtype=np.float32)
+    top = float(np.max(np.abs(wav))) if wav.size else 0.0
+    return wav if top < 1e-3 else np.clip(wav * min(peak / top, max_gain), -1.0, 1.0)
+
+
 def to_float16k(pcm: np.ndarray, sample_rate: int) -> np.ndarray:
     """PCM int16 (hoặc float) ở sample_rate bất kỳ -> float32 mono 16 kHz trong [-1, 1], dùng cho mel/HuBERT."""
     raw = np.asarray(pcm).reshape(-1)
@@ -84,8 +94,8 @@ def trim_edge_silence(
     pcm: np.ndarray,
     sample_rate: int = 48000,
     threshold: int = 180,
-    keep_lead_ms: int = 60,
-    keep_tail_ms: int = 120,
+    keep_lead_ms: int = EDGE_LEAD_MS,
+    keep_tail_ms: int = EDGE_TAIL_MS,
 ) -> np.ndarray:
     """
     Cắt khoảng lặng chết ở đầu/cuối luồng MP3 từ Edge TTS (encoder delay ~30-80ms đầu
@@ -102,7 +112,13 @@ def trim_edge_silence(
     tail_samples = max(0, int(round(sample_rate * keep_tail_ms / 1000.0)))
     start = max(0, int(active[0]) - lead_samples)
     end = min(arr.size, int(active[-1]) + 1 + tail_samples)
-    return arr[start:end].copy()
+    out = arr[start:end].astype(np.float32)
+    fade = min(out.size // 4, int(round(sample_rate * EDGE_FADE_MS / 1000.0)))
+    if fade > 1:
+        ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+        out[:fade] *= ramp
+        out[-fade:] *= ramp[::-1]
+    return (normalize_audio(out, 0.90) * 32767.0).astype(np.int16)
 
 
 def decode_bytes_to_pcm16(

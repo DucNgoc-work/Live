@@ -6,7 +6,8 @@ import cv2
 import numpy as np
 import torch
 from avatars import create_avatar
-from config import CONFIG, get_model_offset_ms
+from config import CONFIG, get_lip_offset_frames, get_model_offset_ms
+from utils.device import auto_batch_size, has_cuda
 from utils.logger import get_logger
 
 logger = get_logger("StreamWebRTC")
@@ -119,7 +120,7 @@ def _get_target_bounds() -> tuple[int, int]:
     if env_dim.isdigit():
         d = max(320, min(1280, int(env_dim)))
         return d, d
-    d = 960 if torch.cuda.is_available() else 512
+    d = 960 if has_cuda() else 512
     return d, d
 
 
@@ -162,6 +163,7 @@ class AvatarAudioTrack(MediaStreamTrack):
         self.latest_chunk = np.zeros(self.samples_per_frame, dtype=np.int16)
 
         self._pts = 0
+        self.flush_id = 0  # tăng mỗi lần xóa hàng đợi, để luồng hình bỏ luôn các khung đã dựng cho tiếng cũ
         self.master_start: float | None = None
         self.webrtc_active = False
         self._last_recv_ts = 0.0
@@ -346,6 +348,7 @@ class AvatarAudioTrack(MediaStreamTrack):
         return out, active
 
     def clear(self):
+        self.flush_id += 1
         self._clock_playing = False
         self._active_until = 0.0
         while not self.queue.empty():
@@ -444,7 +447,7 @@ class AvatarVideoTrack(VideoStreamTrack):
         )
         self._sent_first = False
         # Khởi tạo ước lượng thời gian suy luận sát thực tế (CPU vs GPU)
-        if torch.cuda.is_available():
+        if has_cuda():
             init_infer = {"ultralight": 0.025, "wav2lip": 0.035, "musetalk": 0.045}
         else:
             init_infer = {"ultralight": 0.140, "wav2lip": 0.090, "musetalk": 0.180}
@@ -453,8 +456,9 @@ class AvatarVideoTrack(VideoStreamTrack):
         self._last_pts: int = -1
         self._rec_writer: cv2.VideoWriter | None = None
         self._rec_path: str = ""
-        self._batch_size = max(1, min(4, int((CONFIG.get("avatar", {}) or {}).get("batch_size", 2) or 1)))
+        self._batch_size = max(1, min(4, auto_batch_size(self.model_name, (CONFIG.get("avatar", {}) or {}).get("batch_size")))) if has_cuda() else 2
         self._prefetched_frames: list[np.ndarray] = []
+        self._flush_id = 0
         self._last_step_ts: float = 0.0
         self._last_output_frame: np.ndarray | None = None
         self._idle_poster_frame: np.ndarray | None = None
@@ -491,9 +495,17 @@ class AvatarVideoTrack(VideoStreamTrack):
         khung hình hoàn tất render & hiển thị:
           target_offset = thời gian suy luận trung bình + offset_ms cấu hình cho model.
         """
-        offset_ms = get_model_offset_ms(self.model_name)
+        avatar_id = str(getattr(self.avatar, "avatar_id", "") or "")
+        offset_ms = get_model_offset_ms(self.model_name) + 40.0 * get_lip_offset_frames(self.model_name, avatar_id)
         lead = self._avg_infer_sec + (offset_ms / 1000.0)
         return max(-0.45, min(0.45, lead))
+
+    def _grid_pts(self, elapsed: float) -> int:
+        """PTS hình nằm đúng trên lưới 40ms (bằng 2 gói tiếng 20ms) của đồng hồ chung với luồng tiếng."""
+        step = VIDEO_CLOCK_RATE // self.fps
+        pts = max(int(round(elapsed * self.fps)) * step, self._last_pts + step if self._last_pts >= 0 else 0)
+        self._last_pts = pts
+        return pts
 
     def poster_frame(self) -> np.ndarray:
         """Ảnh tĩnh gốc (preview.jpg) gửi đi lúc không nói."""
@@ -517,6 +529,10 @@ class AvatarVideoTrack(VideoStreamTrack):
         try:
             # Chống tua nhanh khi có nhiều lời gọi liên tiếp trong < 30ms ở trạng thái nghỉ (khóa chuẩn 25fps)
             now_step = time.perf_counter()
+            flush_id = getattr(self.audio_track, "flush_id", 0)
+            if flush_id != self._flush_id:
+                self._flush_id = flush_id
+                self._prefetched_frames.clear()
             if (
                 self._last_output_frame is not None
                 and not self._prefetched_frames
@@ -574,6 +590,8 @@ class AvatarVideoTrack(VideoStreamTrack):
             else:
                 window, active_speech = None, False
 
+            if not active_speech and (self.audio_track is None or not self.audio_track.has_active_audio()):
+                window = None  # hết lượt nói; các quãng nghỉ bên trong lời nói vẫn suy luận để miệng tự khép
             try:
                 frame = self.avatar.get_frame(window, force_lip=active_speech)
             except TypeError:
@@ -622,10 +640,7 @@ class AvatarVideoTrack(VideoStreamTrack):
             self._last_output_frame = None
             self._next_frame_at = None
             elapsed = max(0.0, time.perf_counter() - master)
-            pts = int(round(elapsed * VIDEO_CLOCK_RATE))
-            if pts <= self._last_pts:
-                pts = self._last_pts + 1
-            self._last_pts = pts
+            pts = self._grid_pts(elapsed)
             video_frame = VideoFrame.from_ndarray(self.poster_frame(), format="bgr24")
             video_frame.pts = pts
             video_frame.dts = pts
@@ -652,10 +667,7 @@ class AvatarVideoTrack(VideoStreamTrack):
 
         # Tính PTS/DTS từ đồng hồ thực chung với Audio Track -> triệt tiêu 100% trôi nhịp WebRTC
         elapsed = max(0.0, time.perf_counter() - master)
-        pts = int(round(elapsed * VIDEO_CLOCK_RATE))
-        if pts <= self._last_pts:
-            pts = self._last_pts + 1
-        self._last_pts = pts
+        pts = self._grid_pts(elapsed)
 
         if not self._sent_first:
             self._sent_first = True

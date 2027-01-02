@@ -73,7 +73,8 @@
   let isLive = false, els = {}, savedFeedSrc = "", liveSeconds = 0, timerId = null;
   let playbackRate = 1.0, lastRefLang = null;
   let currentVolume = loadNum(STORE_VOL, 0.8);
-  let lastNonZeroVolume = Math.max(0.05, loadNum(STORE_LAST_VOL, currentVolume > 0.01 ? currentVolume : 0.8));
+  if (currentVolume < 0.2) currentVolume = 0.8; // mức quá nhỏ còn lưu từ lần trước (ví dụ 4%)
+  let lastNonZeroVolume = Math.max(0.05, currentVolume);
   let isMuted = loadBool(STORE_MUTED, false);
   let gestureUnlocked = false;
   let applyingAudio = false;

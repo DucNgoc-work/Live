@@ -38,7 +38,7 @@ cv2.setNumThreads(1)
 
 from avatars.wav2lip import audio as w2l_audio
 from avatars.wav2lip_avatar import Wav2LipAvatar
-from config import get_audio_lip_offset_frames
+from config import get_lip_offset_frames
 from server.muxed_renderer import _resize_frame_keep_hd
 from tts.local_vixtts import ensure_loaded, synthesize_wav_bytes
 from utils.audio import decode_bytes_to_pcm16
@@ -100,7 +100,7 @@ def main():
     pcm_48k = decode_bytes_to_pcm16(wav_bytes, target_rate=48000, trim_silence=False)
     fps = 25
     n_frames = max(1, int(round((pcm_48k.size / 48000.0) * fps)))
-    offset_f = get_audio_lip_offset_frames()
+    offset_f = get_lip_offset_frames("wav2lip", "minhthu")
 
     av = Wav2LipAvatar(avatar_id="minhthu", fps=fps)
     weight_file = os.path.basename(av.checkpoint_path)

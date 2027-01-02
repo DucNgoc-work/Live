@@ -4,6 +4,7 @@ import uuid
 from typing import Dict, Any, Optional
 
 from avatars import create_avatar
+from avatars.base_avatar import release_other_models
 from config import CONFIG
 from server.admin_db import list_avatars as db_list_avatars
 from server.rtc_manager import rtc_manager
@@ -61,6 +62,10 @@ async def _get_or_create_avatar(avatar_id: str, model: str, video_path: str, fps
         cached = _PREWARMED_AVATARS.get(key)
         if cached is not None:
             return cached
+        # Chỉ giữ nhân vật dùng cùng model, để hai model khẩu hình không cùng chiếm VRAM
+        for other in [k for k in _PREWARMED_AVATARS if k[1] != model]:
+            del _PREWARMED_AVATARS[other]
+        release_other_models(keep=model)
         av = await asyncio.to_thread(_build_and_warmup_avatar, avatar_id, model, video_path, fps)
         # Mỗi nhân vật giữ ~0.7GB khung hình trong RAM nên chỉ giữ 2 người dùng gần nhất
         while len(_PREWARMED_AVATARS) >= 2:

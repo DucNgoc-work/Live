@@ -135,6 +135,16 @@
     menu.className = "ap-menu";
     (host || document.body).appendChild(menu);
 
+    // W · U · M: đậm là model chạy được với nhân vật này, mờ là còn thiếu file (rê chuột để xem thiếu gì)
+    function modelDots(av) {
+      return ["wav2lip", "ultralight", "musetalk"].map((k) => {
+        const m = (av.models || {})[k] || {};
+        const tip = `${m.label || k}: ${m.ready ? m.hint || "sẵn sàng" : m.hint || "chưa sẵn sàng"}`.replace(/"/g, "'");
+        const style = m.ready ? "color:#15803d;font-weight:700" : "color:#cbd5e1";
+        return `<span title="${tip}" style="${style}">${(m.label || k)[0].toUpperCase()}</span>`;
+      }).join(" · ");
+    }
+
     function renderMenu() {
       const current = (input.value || "").trim();
       menu.innerHTML = "";
@@ -145,7 +155,7 @@
           <img class="ap-thumb" src="${av.thumb}" onerror="this.style.visibility='hidden'" alt="${av.id}" />
           <div class="ap-meta">
             <div class="ap-name">${av.id}</div>
-            <div class="ap-sub">${av.model || "wav2lip"}</div>
+            <div class="ap-sub">${modelDots(av)}</div>
           </div>
           <span class="ap-check">${av.id === current ? "✓" : ""}</span>
         `;

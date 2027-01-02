@@ -1,17 +1,17 @@
 import json
 import os
-import threading
 import time
 import cv2
 import numpy as np
 import torch
-from avatars.base_avatar import BaseAvatar
+from avatars.base_avatar import BaseAvatar, shared_lip_nets
 from avatars.wav2lip import audio as w2l_audio
 from avatars.wav2lip.models import build_model, clean_state, find_weight, variant_label
 from avatars.wav2lip.mouth_masks import wav2lip_box
-from config import CONFIG, get_audio_lip_offset_frames
+from config import CONFIG
 from registry import AVATAR_REGISTRY
-from utils.audio import to_float16k
+from utils.audio import level_speech, to_float16k
+from utils.device import run_split_on_oom
 from utils.face_enhancer import log_model
 from utils.logger import get_logger
 
@@ -19,13 +19,10 @@ logger = get_logger("Wav2LipAvatar")
 
 # Khi huấn luyện, Wav2Lip ghép khung f với cửa sổ mel bắt đầu từ khung f-1 (hàm get_segmented_mels),
 # còn inference.py gốc lấy từ khung f nên miệng luôn sớm hơn tiếng 1 khung (40ms). Bù lại tại đây;
-# AUDIO_LIP_OFFSET_FRAMES của người dùng (mặc định 0) được cộng thêm vào.
+# wav2lip_lip_offset_frames của người dùng (mặc định 0) được cộng thêm vào.
 # Bù đủ 1 khung thì môi lại chậm: so với chuyển động miệng thật trong video gốc của 5 nhân vật, bản -1 chậm
 # trung bình khoảng nửa khung, nên dùng -0.5 (mel 80 bước/giây nên dịch được dưới 1 khung).
 MEL_ALIGN_FRAMES = -0.5
-# Mọi nhân vật dùng chung một bản trọng số trong RAM (trước đây mỗi người nạp riêng ~145 MB)
-_SHARED_MODELS: dict[tuple, tuple[torch.nn.Module, int]] = {}
-_SHARED_LOCK = threading.Lock()
 # Mặt nạ dán không bao giờ lên quá nửa trên hộp mặt, nên 2 tầng giải mã cuối chỉ cần tính phần dưới.
 DECODER_CROPS = {
     96: {5: 7, 6: 19},  # tầng: số hàng bỏ ở đầu vào
@@ -45,7 +42,7 @@ class Wav2LipAvatar(BaseAvatar):
         self.prefer_gan = bool(w2l_cfg.get("prefer_gan", False))
         self.unsharp_strength = float(self.profile["sharpen_amount"])
         self.detail_unsharp = float(w2l_cfg.get("detail_unsharp", 0.0))
-        self.upright_face = bool(w2l_cfg.get("upright_face", True))
+        self.affine_align = self.affine_align and bool(w2l_cfg.get("upright_face", True))
         self.temporal_smooth = max(0.0, min(0.35, float(w2l_cfg.get("temporal_smooth", 0.0))))
         self._in_muxed_sentence: bool = False
         self.ref_frames: list[int] = []  # Khung tham chiếu cho từng khung nền, từ ref_frames.json
@@ -58,7 +55,6 @@ class Wav2LipAvatar(BaseAvatar):
                     self.ref_frames = [int(r) for r in refs]
             except Exception as exc:
                 logger.warning(f"Không đọc được {ref_path}: {exc}")
-        self._sentence_fades: bool = False
         self._ref_faces: dict[int, np.ndarray] = {}
         self.last_timing: dict[str, float] = {}
         self.last_lip_diffs: list[float] = []
@@ -81,21 +77,19 @@ class Wav2LipAvatar(BaseAvatar):
             return
         try:
             st = os.stat(self.checkpoint_path)
-            key = (os.path.abspath(self.checkpoint_path), st.st_mtime_ns, st.st_size, str(self.device))
-            with _SHARED_LOCK:
-                shared = _SHARED_MODELS.get(key)
-                if shared is None:
-                    ckpt = torch.load(self.checkpoint_path, map_location=self.device, weights_only=True)
-                    model, size = build_model(clean_state(ckpt))
-                    for p_name, p_val in model.named_parameters():
-                        if p_val.is_floating_point() and not bool(torch.isfinite(p_val).all()):
-                            raise ValueError(f"Tham số '{p_name}' chứa NaN/Inf.")
-                    model = model.to(self.device).eval()
-                    _SHARED_MODELS.clear()  # chỉ giữ bản trọng số mới nhất
-                    shared = _SHARED_MODELS[key] = (model, size)
-            self.model, self.img_size = shared
+            key = ("wav2lip", os.path.abspath(self.checkpoint_path), st.st_mtime_ns, st.st_size, str(self.device))
+
+            def _load():
+                ckpt = torch.load(self.checkpoint_path, map_location="cpu", weights_only=True)
+                model, size = build_model(clean_state(ckpt))
+                for p_name, p_val in model.named_parameters():
+                    if p_val.is_floating_point() and not bool(torch.isfinite(p_val).all()):
+                        raise ValueError(f"Tham số '{p_name}' chứa NaN/Inf.")
+                return model.to(self.device).eval(), size
+
+            self.model, self.img_size = shared_lip_nets(key, _load)
             variant = variant_label(os.path.basename(self.checkpoint_path), self.img_size)
-            log_model(self.checkpoint_path, int(self.img_size))
+            log_model(self.checkpoint_path, int(self.img_size), self.device)
             logger.info(
                 f"Đã nạp Wav2Lip strict=True ({variant}, pads={self.pads}, mel_step={self.mel_step_size}, unsharp={self.unsharp_strength:.2f}) "
                 f"từ {self.checkpoint_path} trên {self.device.upper()}"
@@ -114,10 +108,6 @@ class Wav2LipAvatar(BaseAvatar):
             return wav2lip_box(self.coords[idx], H, W, self.pads)
         return self.get_face_yxyx(idx, frame_shape, add_default_bottom_pad=False)
 
-    def _roll_deg(self, idx: int) -> float:
-        roll = self.face_rolls[idx] if self.upright_face and 0 <= idx < len(self.face_rolls) else 0.0
-        return roll if abs(roll) >= 1.0 else 0.0
-
     def _ref_face(self, idx: int) -> np.ndarray | None:
         """
         Khuôn mặt tham chiếu (3 kênh sau của đầu vào). Khi huấn luyện Wav2Lip luôn lấy khung khác làm tham chiếu;
@@ -133,14 +123,21 @@ class Wav2LipAvatar(BaseAvatar):
             self._ref_faces[ref] = face
         return face
 
-    def _face_input(self, frame: np.ndarray, box: tuple[int, int, int, int], idx: int) -> np.ndarray:
+    def _face_input(self, frame: np.ndarray, box: tuple[int, int, int, int], idx: int, closed: float = 0.0) -> np.ndarray:
         """Nửa trên khuôn mặt cần vẽ + khuôn mặt tham chiếu -> tensor [6, sz, sz] BGR trong dải [0, 1]."""
         sz = int(self.img_size)
         face = self._crop_face(frame, box, idx)
         ref = self._ref_face(idx)
+        ref = face if ref is None else ref
+        shut = self.closed_reference() if closed > 0.0 else None
+        if shut is not None:  # khoảng lặng: chuyển dần sang ảnh tham chiếu khép môi
+            if shut not in self._ref_faces:
+                img = self.frames[shut]
+                self._ref_faces[shut] = self._crop_face(img, self._get_wav2lip_box(shut, img.shape[:2]), shut)
+            ref = cv2.addWeighted(ref, 1.0 - closed, self._ref_faces[shut], closed, 0)
         masked = face.copy()
         masked[sz // 2 :, :] = 0
-        stacked = np.concatenate((masked, face if ref is None else ref), axis=2)
+        stacked = np.concatenate((masked, ref), axis=2)
         return np.transpose(stacked.astype(np.float32) / 255.0, (2, 0, 1))
 
     def _infer(self, mel_t: torch.Tensor, img_t: torch.Tensor) -> np.ndarray:
@@ -170,28 +167,11 @@ class Wav2LipAvatar(BaseAvatar):
     def _crop_face(self, frame: np.ndarray, box: tuple[int, int, int, int], idx: int) -> np.ndarray:
         """Cắt mặt về sz x sz, xoay thẳng nếu đầu nghiêng."""
         sz = int(self.img_size)
-        y1, y2, x1, x2 = box
-        roll = self._roll_deg(idx)
-        if roll:
-            fw, fh = x2 - x1, y2 - y1
-            m = cv2.getRotationMatrix2D(((x1 + x2) * 0.5, (y1 + y2) * 0.5), roll, 1.0)
-            m[0, 2] -= x1
-            m[1, 2] -= y1
-            crop = cv2.warpAffine(frame, m, (fw, fh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        else:
-            crop = frame[y1:y2, x1:x2]
-        return cv2.resize(crop, (sz, sz), interpolation=cv2.INTER_AREA)
+        return cv2.resize(self.upright_crop(frame, box, idx), (sz, sz), interpolation=cv2.INTER_AREA)
 
-    def _paste(self, frame: np.ndarray, pred: np.ndarray, box: tuple[int, int, int, int], idx: int, scale: float = 1.0) -> np.ndarray:
+    def _paste(self, frame: np.ndarray, pred: np.ndarray, box: tuple[int, int, int, int], idx: int) -> np.ndarray:
         """Phóng to (và xoay trả lại góc nghiêng) rồi dán vùng miệng. Dùng chung cho mọi đường chạy."""
-        roll = self._roll_deg(idx)
-        face = pred = self.sentence_enhancer.upscale(pred)
-        if roll:
-            y1, y2, x1, x2 = box
-            fw, fh = x2 - x1, y2 - y1
-            face = cv2.resize(pred, (fw, fh), interpolation=cv2.INTER_LANCZOS4)
-            m = cv2.getRotationMatrix2D((fw * 0.5, fh * 0.5), -roll, 1.0)
-            face = cv2.warpAffine(face, m, (fw, fh), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        face = self.tilt_back(self.sentence_enhancer.upscale(pred), box, idx)
         pf = self.profile
         return self._blend_lower_face(
             frame,
@@ -208,8 +188,7 @@ class Wav2LipAvatar(BaseAvatar):
             unsharp_strength=self.unsharp_strength,
             detail_unsharp=self.detail_unsharp,
             suppress_magenta=True,
-            blend_scale=scale,
-            enhance_roll=roll,
+            enhance_roll=self.roll_deg(idx),
         )
 
     def _mel_window(self, mel: np.ndarray, start: int) -> np.ndarray:
@@ -227,13 +206,10 @@ class Wav2LipAvatar(BaseAvatar):
         Mel 80 bước/giây nên 1 khung 25fps = 3.2 bước.
         """
         wav = np.asarray(audio_16k, dtype=np.float32).reshape(-1)
-        peak = float(np.max(np.abs(wav))) if wav.size else 0.0
-        if peak > 1e-3:
-            wav = wav * (0.90 / peak)
-        mel = w2l_audio.melspectrogram(np.clip(wav, -1.0, 1.0))
+        mel = w2l_audio.melspectrogram(level_speech(wav))
         half_frame = 1.6
         center = wav.size / float(w2l_audio.hp.hop_size) / 2.0
-        shift = (MEL_ALIGN_FRAMES + get_audio_lip_offset_frames(self.avatar_id)) * 3.2
+        shift = MEL_ALIGN_FRAMES * 3.2
         return self._mel_window(mel, int(round(center - half_frame + shift)))
 
     @torch.inference_mode()
@@ -249,8 +225,8 @@ class Wav2LipAvatar(BaseAvatar):
         sample_rate: int = 48000,
     ) -> tuple[list[np.ndarray], int]:
         """
-        Render toàn bộ clip đồng bộ chuẩn Wav2Lip trên CPU (nhanh, KHÔNG trôi nhịp ở câu dài):
-        - Resample PCM (sample_rate) -> 16kHz mono float32 [-1.0, 1.0] và peak normalize về ~0.90.
+        Render toàn bộ clip đồng bộ chuẩn Wav2Lip (nhanh, KHÔNG trôi nhịp ở câu dài):
+        - Resample PCM (sample_rate) -> 16kHz mono float32 [-1.0, 1.0] và đưa đỉnh về 0.92.
         - Tính Mel-spectrogram TOÀN BỘ clip 1 lần: [80, T_mel].
         - Khung i lấy cửa sổ mel bắt đầu tại int((i + offset_frames + MEL_ALIGN_FRAMES) * 80.0 / fps).
         - should_stop(): gọi trước mỗi lô, trả True thì dừng ngay (dùng cho giới hạn thời gian).
@@ -265,15 +241,11 @@ class Wav2LipAvatar(BaseAvatar):
         if pcm_16k.size < 640:
             pcm_16k = np.pad(pcm_16k, (0, 640 - pcm_16k.size))
 
-        peak_16k = float(np.max(np.abs(pcm_16k))) if pcm_16k.size else 0.0
-        if peak_16k > 1e-4:
-            pcm_16k = pcm_16k * (0.90 / peak_16k)
-        pcm_16k = np.clip(pcm_16k, -1.0, 1.0)
-
-        mel = w2l_audio.melspectrogram(pcm_16k)
+        mel = w2l_audio.melspectrogram(level_speech(pcm_16k))
         mel_total = int(mel.shape[1])
         mel_idx_multiplier = 80.0 / float(max(1, fps))
         bs = max(1, int(batch_size or 4))
+        closed = self.silence_weights(raw, sample_rate, int(n_frames) + abs(int(offset_frames)), fps)
         out_frames: list[np.ndarray] = []
         infer_s = blend_s = 0.0
         lip_diffs: list[float] = []
@@ -291,17 +263,18 @@ class Wav2LipAvatar(BaseAvatar):
                 f_i = start_f + j
                 idx, frame = self.next_base_frame()
                 box = self._get_wav2lip_box(idx, frame.shape[:2])
-                img_batch.append(self._face_input(frame, box, idx))
+                c = float(closed[max(0, f_i + int(offset_frames))])
+                img_batch.append(self._face_input(frame, box, idx, c))
                 mel_start = int(np.floor((f_i + int(offset_frames) + MEL_ALIGN_FRAMES) * mel_idx_multiplier))
-                chunk = self._mel_window(mel, mel_start)
-                mel_batch.append(chunk[None, :, :])
+                chunk = self._mel_window(mel, mel_start) * (1.0 - c) + MEL_SILENCE * c
+                mel_batch.append(chunk[None, :, :].astype(np.float32))
                 meta.append((f_i, idx, frame, box))
 
             img_t = torch.from_numpy(np.stack(img_batch, axis=0)).to(self.device)
             mel_t = torch.from_numpy(np.stack(mel_batch, axis=0)).to(self.device)
             t_inf = time.perf_counter()
             blend_s += t_inf - t_prep  # cắt mặt + giải nén khung gốc tính chung vào phần xử lý ảnh
-            preds = self._infer(mel_t, img_t)
+            preds = run_split_on_oom(self._infer, mel_t, img_t)
             t_blend = time.perf_counter()
             infer_s += t_blend - t_inf
 
@@ -310,7 +283,6 @@ class Wav2LipAvatar(BaseAvatar):
                 if self.temporal_smooth > 0.0 and self._prev_pred is not None and self._prev_pred.shape == pred.shape:
                     pred = cv2.addWeighted(pred, 1.0 - self.temporal_smooth, self._prev_pred, self.temporal_smooth, 0)
                 self._prev_pred = pred.copy()
-                self._last_fade_pred = pred
                 orig_roi_dbg = None
                 if debug_capture is not None:
                     y1, y2, x1, x2 = box
@@ -321,9 +293,7 @@ class Wav2LipAvatar(BaseAvatar):
                 if prev_lip is not None:
                     lip_diffs.append(float(cv2.absdiff(lip, prev_lip).max()))
                 prev_lip = lip
-                # 60ms đầu và 100ms cuối là khoảng lặng: chuyển dần từ/về miệng gốc để khớp ảnh preview.jpg
-                scale = min(1.0, (f_i + 1) / 2.0, (int(n_frames) - 1 - f_i) / 5.0) if self._sentence_fades else 1.0
-                blended = self._paste(frame, pred, box, idx, scale)
+                blended = self._paste(frame, pred, box, idx)
                 if debug_capture is not None and orig_roi_dbg is not None:
                     y1, y2, x1, x2 = box
                     debug_capture.append((f_i, idx, box, orig_roi_dbg, pred.copy(), blended[y1:y2, x1:x2].copy()))
@@ -349,35 +319,24 @@ class Wav2LipAvatar(BaseAvatar):
 
         for i, w in enumerate(audio_windows_48k):
             idx, frame = self.next_base_frame()
-            rms = self.update_audio_48k(w)
-            speaking, alpha = self._step_speech_state(rms, force_lip)
-            if alpha <= 0.01 and not getattr(self, "_in_muxed_sentence", False):
-                self._prev_pred = None
-                out_frames[i] = frame
-                continue
+            self.update_audio_48k(w)
             box = self._get_wav2lip_box(idx, frame.shape[:2])
-            if not speaking and not getattr(self, "_in_muxed_sentence", False) and self._last_fade_pred is not None:
-                out_frames[i] = self._paste(frame, self._last_fade_pred, box, idx, alpha)
-                continue
             img_batch.append(self._face_input(frame, box, idx))
             mel_batch.append(self._extract_center_mel(self.audio_16k)[None, :, :])
             active_indices.append(i)
-            active_meta.append((idx, frame, box, alpha))
+            active_meta.append((idx, frame, box))
 
         if active_meta:
             img_t = torch.from_numpy(np.stack(img_batch, axis=0)).to(self.device)
             mel_t = torch.from_numpy(np.stack(mel_batch, axis=0)).to(self.device)
             preds = self._infer(mel_t, img_t)
 
-            for j, (idx, frame, box, alpha) in enumerate(active_meta):
+            for j, (idx, frame, box) in enumerate(active_meta):
                 pred = np.clip(np.transpose(preds[j], (1, 2, 0)) * 255.0, 0, 255).astype(np.uint8)
                 if self.temporal_smooth > 0.0 and self._prev_pred is not None and self._prev_pred.shape == pred.shape:
                     pred = cv2.addWeighted(pred, 1.0 - self.temporal_smooth, self._prev_pred, self.temporal_smooth, 0)
                 self._prev_pred = pred.copy()
-                self._last_fade_pred = pred
-                out_frames[active_indices[j]] = self._paste(
-                    frame, pred, box, idx, 1.0 if getattr(self, "_in_muxed_sentence", False) else alpha
-                )
+                out_frames[active_indices[j]] = self._paste(frame, pred, box, idx)
         return [f for f in out_frames if f is not None]
 
     @torch.inference_mode()
@@ -388,28 +347,23 @@ class Wav2LipAvatar(BaseAvatar):
         if self.model is None:
             return self._audio_reactive_mouth(frame, idx, rms)
 
-        speaking, alpha = self._step_speech_state(rms, force_lip)
-        if alpha <= 0.01 and not getattr(self, "_in_muxed_sentence", False):
+        if audio_chunk is None:  # không trong lượt nói
             self._prev_pred = None
             return frame
 
         try:
             box = self._get_wav2lip_box(idx, frame.shape[:2])
-            if not speaking and not getattr(self, "_in_muxed_sentence", False) and self._last_fade_pred is not None:
-                pred = self._last_fade_pred
-            else:
-                mel_chunk = self._extract_center_mel(self.audio_16k)
-                mel_t = torch.from_numpy(mel_chunk).unsqueeze(0).unsqueeze(0).to(self.device)
-                img_t = torch.from_numpy(self._face_input(frame, box, idx)).unsqueeze(0).to(self.device)
-                pred = self._infer(mel_t, img_t)[0]
-                pred = np.clip(np.transpose(pred, (1, 2, 0)) * 255.0, 0, 255).astype(np.uint8)
+            mel_chunk = self._extract_center_mel(self.audio_16k)
+            mel_t = torch.from_numpy(mel_chunk).unsqueeze(0).unsqueeze(0).to(self.device)
+            img_t = torch.from_numpy(self._face_input(frame, box, idx)).unsqueeze(0).to(self.device)
+            pred = self._infer(mel_t, img_t)[0]
+            pred = np.clip(np.transpose(pred, (1, 2, 0)) * 255.0, 0, 255).astype(np.uint8)
 
-                if self.temporal_smooth > 0.0 and self._prev_pred is not None and self._prev_pred.shape == pred.shape:
-                    pred = cv2.addWeighted(pred, 1.0 - self.temporal_smooth, self._prev_pred, self.temporal_smooth, 0)
-                self._prev_pred = pred.copy()
-                self._last_fade_pred = pred
+            if self.temporal_smooth > 0.0 and self._prev_pred is not None and self._prev_pred.shape == pred.shape:
+                pred = cv2.addWeighted(pred, 1.0 - self.temporal_smooth, self._prev_pred, self.temporal_smooth, 0)
+            self._prev_pred = pred.copy()
 
-            return self._paste(frame, pred, box, idx, 1.0 if getattr(self, "_in_muxed_sentence", False) else alpha)
+            return self._paste(frame, pred, box, idx)
         except Exception as exc:
             if not self._err_logged:
                 self._err_logged = True

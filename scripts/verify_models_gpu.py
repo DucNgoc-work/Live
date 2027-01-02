@@ -5,7 +5,7 @@ Kiểm tra trạng thái CUDA/GPU và chạy suy luận thật (không fallback)
   - ultralight
 
 Chạy trên máy dev hoặc máy GPU NVIDIA:
-  python scripts/verify_models_gpu.py --avatar_id tam
+  python scripts/verify_models_gpu.py --avatar_id minhthu
 """
 import argparse
 import gc
@@ -96,7 +96,7 @@ def bench_model(name: str, cls, avatar_id: str, seg: np.ndarray, runs: int = 3):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--avatar_id", default="tam")
+    parser.add_argument("--avatar_id", default="minhthu")
     parser.add_argument("--runs", type=int, default=3)
     args = parser.parse_args()
 

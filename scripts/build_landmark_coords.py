@@ -1,7 +1,7 @@
 """Dựng coords_ultralight.json và coords_musetalk.json từ frames/ của các nhân vật (CPU).
 
   python scripts/build_landmark_coords.py            # tất cả
-  python scripts/build_landmark_coords.py minhthu tam
+  python scripts/build_landmark_coords.py minhthu chinh
 """
 import os
 import sys

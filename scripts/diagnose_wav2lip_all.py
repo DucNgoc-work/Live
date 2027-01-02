@@ -52,7 +52,7 @@ from utils.audio import decode_bytes_to_pcm16
 
 TEST_TEXT = "Xin chào mọi người, hôm nay mình bán bộ mỹ phẩm mới."
 TEST_AVATARS = ["chinh", "minhthu"]
-ALL_AVATARS = ["chinh", "mai", "minhthu", "phuongloan", "tam", "thu"]
+ALL_AVATARS = ["chinh", "mai", "minhthu", "phuongloan", "thu"]
 OUT_DIR = ROOT / "debug_wav2lip"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 

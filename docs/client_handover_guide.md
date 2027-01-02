@@ -22,7 +22,7 @@ Mở trình duyệt: `http://localhost:8030` (nhấn **Ctrl + F5** lần đầu 
 ---
 
 ## 3. Quy trình vận hành Livestream AI 24/7
-1. **Chọn nhân vật & mô hình:** Chọn nhân vật (`chinh`, `mai`, `minhthu`, `ngoclinh`, `phuongloan`, `thu`, `tam` hoặc tạo mới tại `/avatars`) → chọn **Wav2Lip** (trên CPU) hoặc **MuseTalk 1.5** (trên GPU).
+1. **Chọn nhân vật & mô hình:** Chọn nhân vật (`chinh`, `mai`, `minhthu`, `ngoclinh`, `phuongloan`, `thu` hoặc tạo mới tại `/avatars`) → chọn **Wav2Lip** (trên CPU) hoặc **MuseTalk 1.5** (trên GPU).
 2. **Bật sân khấu 9:16:** Bấm **📱 Khung dọc 9:16** và **🛍️ Lớp phủ Shopee Live**.
 3. **Cập nhật giỏ hàng & kịch bản:** Thêm/ghim sản phẩm ở mục **📦 Giỏ hàng sản phẩm ghim**, chỉnh tên shop / mã giảm giá / các câu kịch bản rồi bấm **💾 Lưu cấu hình**.
 4. **Bắt đầu phát Live:** Bấm **▶ Bật Live** (chờ 2–3 giây chuyển `/video_feed`), sau đó bấm **▶ Chạy Live 24/7**.

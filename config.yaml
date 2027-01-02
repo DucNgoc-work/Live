@@ -9,9 +9,11 @@ server:
   max_sessions: 4
   cors_origins: '*'
 runtime:
-  enable_gpu_models: auto
+  enable_gpu_models: true
+  cudnn_benchmark: false
 muxed:
-  prebuffer_chunks: auto
+  prebuffer_chunks: 1
+  playback_mode: preload_all
 avatar:
   name: minhthu
   default_id: minhthu
@@ -21,19 +23,18 @@ avatar:
   models_dir: models
   fps: 25
   img_size: 96
-  batch_size: 2
+  batch_size: auto
   device: auto
-  gesture_speed: 1.0
+  gesture_speed: 0.7
   face_enhance: none
   enhance_mode: auto
   mouth_only_enhance: true
   use_mouth_face_parsing: false
   blend_mode: feather
   audio_video_offset_ms: 0
-  audio_lip_offset_frames: 0
   model_offsets_ms:
-    ultralight: 20
-    musetalk: 60
+    ultralight: 0
+    musetalk: 0
     wav2lip: 0
   ultralight:
     img_size: 168
@@ -42,7 +43,7 @@ avatar:
     extra_margin: 10
     audio_padding_length_left: 2
     audio_padding_length_right: 2
-    batch_size: 4
+    batch_size: auto
     use_fp16: true
     use_face_parsing: true
     parsing_mode: jaw
@@ -88,7 +89,6 @@ webrtc:
   mjpeg_quality: 90
   audio_video_offset_ms: 0
   silence_rms_threshold: 0.008
-  silence_fade_frames: 5
   ice_gather_timeout: 3.0
 llm:
   enabled: false

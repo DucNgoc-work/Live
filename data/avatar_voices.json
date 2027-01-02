@@ -44,15 +44,6 @@
     "ref_wav": "data/avatars/phuongloan/ref.wav",
     "ref_text_file": "data/avatars/phuongloan/ref_text.txt"
   },
-  "tam": {
-    "vi": "vi-VN-HoaiMyNeural",
-    "en": "en-US-JennyNeural",
-    "zh": "zh-CN-XiaoxiaoNeural",
-    "model": "wav2lip",
-    "ref_voice": "data/avatars/tam/ref.wav",
-    "ref_wav": "data/avatars/tam/ref.wav",
-    "ref_text_file": "data/avatars/tam/ref_text.txt"
-  },
   "thu": {
     "vi": "vi-VN-HoaiMyNeural",
     "en": "en-US-JennyNeural",

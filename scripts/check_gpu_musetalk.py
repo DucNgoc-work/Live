@@ -15,27 +15,24 @@ os.chdir(ROOT)
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 MIN_VRAM_GB = 6.0
-WEIGHTS = {
-    "UNet MuseTalk": ["models/musetalk/musetalkV15/unet.pth", "models/musetalk/musetalk/pytorch_model.bin"],
-    "Cấu hình UNet": ["models/musetalk/musetalkV15/musetalk.json", "models/musetalk/musetalk/musetalk.json"],
-    "VAE": ["models/sd-vae-ft-mse/diffusion_pytorch_model.bin", "models/sd-vae-ft-mse/diffusion_pytorch_model.safetensors"],
-    "Whisper": ["models/whisper/pytorch_model.bin", "models/whisper/model.safetensors"],
-    "Mặt nạ mặt (BiSeNet)": ["models/face-parse-bisent/79999_iter.pth"],
-}
 PACKAGES = ("torch", "torchvision", "diffusers", "transformers", "accelerate", "einops", "omegaconf")
 
 
 def main() -> int:
+    from avatars.musetalk.weights import find_weights
     from utils.device import get_runtime_capabilities
 
     caps = get_runtime_capabilities()
     print("Phần cứng:", json.dumps(caps, ensure_ascii=False))
-    missing = []
-    for name, options in WEIGHTS.items():
-        hit = next((p for p in options if Path(p).is_file()), None)
-        print(f"  [{'OK' if hit else 'THIẾU'}] {name}: {hit or options[0]}" + (f" ({Path(hit).stat().st_size / 1048576:.1f} MB)" if hit else ""))
-        if not hit:
-            missing.append(name)
+    found = find_weights()
+    missing = list(found["missing"])
+    for name in ("unet", "config", "vae", "whisper"):
+        print(f"  [{'OK' if found[name] else 'THIẾU'}] {name}: {found[name] or ''}")
+    if found["unet"]:
+        print(f"  Phiên bản MuseTalk: {'V1.5' if found['v15'] else 'V1.0 (chưa có models/musetalk/musetalkV15/unet.pth)'}")
+    print(f"  [{'OK' if found['parsing'] else 'THIẾU, sẽ dùng mặt nạ elip'}] face-parsing (BiSeNet)")
+    for p in missing:
+        print(f"  [THIẾU] {p}")
     for pkg in PACKAGES:
         if importlib.util.find_spec(pkg) is None:
             print(f"  [THIẾU] gói Python {pkg}")
